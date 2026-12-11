@@ -58,7 +58,7 @@ try {
     const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve); });
     process.exitCode = code ?? 1;
   } else {
-    console.log('BetterPhoenix 0.1.0\n\nnode scripts/cli.mjs desktop [--page appearance|background|plugins|client]\nnode scripts/cli.mjs studio [--port 4317] (development prototype)\nnode scripts/cli.mjs inspect [--client C:\\absolute\\Phoenix.exe]\nnode scripts/cli.mjs validate [--theme themes/ember.theme.json]\nnode scripts/cli.mjs export [--theme themes/ember.theme.json]\nnode scripts/cli.mjs launch --client C:\\absolute\\Phoenix.exe [--dry-run]');
+    console.log('BetterPhoenix 0.1.0\n\nnode scripts/cli.mjs desktop [--page appearance|background|plugins|client|updates]\nnode scripts/cli.mjs studio [--port 4317] (development prototype)\nnode scripts/cli.mjs inspect [--client C:\\absolute\\Phoenix.exe]\nnode scripts/cli.mjs validate [--theme themes/ember.theme.json]\nnode scripts/cli.mjs export [--theme themes/ember.theme.json]\nnode scripts/cli.mjs launch --client C:\\absolute\\Phoenix.exe [--dry-run]');
     if (command !== 'help') process.exitCode = 1;
   }
 } catch (error) {
