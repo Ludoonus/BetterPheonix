@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3 — 2026-12-11
+
+- Oneko overlay z-order fixed: the cat stays topmost but is occlusion-culled against every foreign top-level window and clipped to the Discord client bounds, so it renders inside Discord, hides behind other windows and stops chasing the pointer off-window. Mousemove is now dispatched only while the cursor is inside the client viewport, matching BetterDiscord document semantics.
+
 ## 0.1.2 — 2026-12-11
 
 - Update manifest and portable package stay on the eight-file distribution contract so installed clients verify every release; the QuickJS-NG licence attribution lives in THIRD_PARTY_NOTICES.md and vendor/.
