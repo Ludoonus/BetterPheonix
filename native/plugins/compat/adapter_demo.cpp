@@ -14,20 +14,37 @@
 #pragma comment(lib, "windowscodecs.lib")
 
 int main(int argc, char** argv) {
-    if (argc < 3) { std::printf("usage: adapter-demo <sprite.gif> <oneko.js> [seconds]\n"); return 2; }
+    if (argc < 3) { std::printf("usage: adapter-demo <sprite.gif> <oneko.js> [seconds] [client-pid]\n"); return 2; }
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) { std::printf("CoInitializeEx failed\n"); return 1; }
     const std::filesystem::path sprite = argv[1];
     const std::filesystem::path source = argv[2];
     const int seconds = argc > 3 ? std::atoi(argv[3]) : 12;
+    const DWORD clientPid = argc > 4 ? (DWORD)std::strtoul(argv[4], nullptr, 10) : 0;
 
-    // Dummy client window so overlay coordinates resolve like the gate tests.
-    WNDCLASSEXW wc{ sizeof(WNDCLASSEXW) };
-    wc.lpfnWndProc = DefWindowProcW;
-    wc.hInstance = GetModuleHandleW(nullptr);
-    wc.lpszClassName = L"AdapterDemoClient";
-    RegisterClassExW(&wc);
-    HWND client = CreateWindowExW(WS_EX_TOOLWINDOW, L"AdapterDemoClient", L"", WS_POPUP,
-        100, 100, 800, 600, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    // Client window: the real app when a pid is supplied (attach mode),
+    // otherwise a small dummy window purely for coordinate resolution.
+    HWND client = nullptr;
+    if (clientPid) {
+        struct Find { DWORD pid; HWND hwnd; } find{ clientPid, nullptr };
+        EnumWindows([](HWND hwnd, LPARAM lp) -> BOOL {
+            auto* f = reinterpret_cast<Find*>(lp);
+            DWORD pid = 0;
+            GetWindowThreadProcessId(hwnd, &pid);
+            if (pid == f->pid && IsWindowVisible(hwnd) && GetWindow(hwnd, GW_OWNER) == nullptr) { f->hwnd = hwnd; return FALSE; }
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&find));
+        if (!find.hwnd) { std::printf("no visible top-level window for pid %lu\n", (unsigned long)clientPid); return 1; }
+        client = find.hwnd;
+        std::printf("attached to real client window %p of pid %lu\n", (void*)client, (unsigned long)clientPid);
+    } else {
+        WNDCLASSEXW wc{ sizeof(WNDCLASSEXW) };
+        wc.lpfnWndProc = DefWindowProcW;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"AdapterDemoClient";
+        RegisterClassExW(&wc);
+        client = CreateWindowExW(WS_EX_TOOLWINDOW, L"AdapterDemoClient", L"", WS_POPUP,
+            100, 100, 800, 600, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    }
 
     bp::compat::JsCompatRuntime runtime(nullptr, sprite, source);
     runtime.setClientWindowResolver([client] { return client; });
