@@ -332,7 +332,7 @@ async function build(config) {
         const spotifyLiveTests = path.join(stage, 'spotify-js-live-tests.exe');
         await run('compile-spotify-js-live-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'spotify-js-live-tests.obj'), path.join(project, 'native', 'plugins', 'compat', 'spotify_js_live_tests.cpp'), '/Fe' + spotifyLiveTests, ...desktopObjects.slice(4, 7), ...desktopLibs]);
         const spotifyLiveWorkspace = await safeDirectory(stage, path.join(stage, 'spotify-js-live-workspace', 'plugins', 'spotify-controls-js'));
-        for (const rel of ['plugin.json', 'bundle/spotify-controls-bundle.js']) {
+        for (const rel of ['plugin.json', 'bundle/spotify-controls-js-bundle.js']) {
           const target = path.join(spotifyLiveWorkspace, rel); await safeFile(stage, target);
           await fs.mkdir(path.dirname(target), { recursive: true });
           await fs.copyFile(path.join(project, 'plugins', 'spotify-controls-js', rel), target);
@@ -340,6 +340,18 @@ async function build(config) {
         const spotifyLive = await run('test-spotify-js-live-adapter', spotifyLiveTests, [path.join(stage, 'spotify-js-live-workspace')], [0], 60000);
         if (!spotifyLive.stdout.includes('PASS')) throw new Error('Spotify JS live adapter did not report PASS; inspect the retained log.');
         receipt.checks.push({ name: 'spotify-js-live-adapter', passed: true, metrics: spotifyLive.stdout.trim() });
+        // Same live gate for the ORIGINAL SpotifyCrack bundle (webpack-patch
+        // plugin: starts/ticks/stops clean; patch application is reported,
+        // never faked).
+        const crackWorkspace = await safeDirectory(stage, path.join(stage, 'spotify-crack-live-workspace', 'plugins', 'spotify-crack-js'));
+        for (const rel of ['plugin.json', 'bundle/spotify-crack-js-bundle.js']) {
+          const target = path.join(crackWorkspace, rel); await safeFile(stage, target);
+          await fs.mkdir(path.dirname(target), { recursive: true });
+          await fs.copyFile(path.join(project, 'plugins', 'spotify-crack-js', rel), target);
+        }
+        const crackLive = await run('test-spotify-crack-js-live-adapter', spotifyLiveTests, [path.join(stage, 'spotify-crack-live-workspace'), 'spotify-crack-js'], [0], 60000);
+        if (!crackLive.stdout.includes('PASS')) throw new Error('SpotifyCrack JS live adapter did not report PASS; inspect the retained log.');
+        receipt.checks.push({ name: 'spotify-crack-js-live-adapter', passed: true, metrics: crackLive.stdout.trim() });
         // Shared BD/Vencord package gate: generic discovery of
         // manifest.json + index.js packages, shared console/timer/storage
         // contracts, actionable rejection of BdApi and TypeScript sources.

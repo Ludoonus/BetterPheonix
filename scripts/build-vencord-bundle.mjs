@@ -21,7 +21,9 @@ if (!esbuildRoot) {
 }
 const { build } = createRequire(path.join(esbuildRoot, "noop.js"))("esbuild");
 
-const shim = path.join(project, "plugins", "spotify-controls-js", "shim");
+// Which plugin package to bundle; defaults to spotify-controls-js.
+const pluginId = read("--plugin", "spotify-controls-js");
+const shim = path.join(project, "plugins", pluginId, "shim");
 const alias = {
     "@api/Settings": path.join(shim, "api-Settings.js"),
     "@api/Styles": path.join(shim, "api-Styles.js"),
@@ -79,7 +81,7 @@ const result = await build({
     jsx: "automatic",
     define: { "process.env.NODE_ENV": '"production"' },
     logLevel: "info",
-    outfile: read("--out", path.join(project, "plugins", "spotify-controls-js", "bundle", "spotify-controls-bundle.js")),
+    outfile: read("--out", path.join(project, "plugins", pluginId, "bundle", pluginId + "-bundle.js")),
     nodePaths: [path.join(esbuildRoot, "node_modules")],
     plugins: shimPlugin(),
 });

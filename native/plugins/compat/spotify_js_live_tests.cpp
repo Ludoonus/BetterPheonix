@@ -52,7 +52,13 @@ LRESULT CALLBACK dummyProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2) { std::printf("usage: spotify-js-live-tests <workspace>\n"); return 2; }
+    if (argc < 2) { std::printf("usage: spotify-js-live-tests <workspace> [plugin-id]\n"); return 2; }
+    std::wstring pluginId = L"spotify-controls-js";
+    if (argc >= 3) {
+        int n = MultiByteToWideChar(CP_UTF8, 0, argv[2], -1, nullptr, 0);
+        pluginId.resize(n > 0 ? n - 1 : 0);
+        if (n > 0) MultiByteToWideChar(CP_UTF8, 0, argv[2], -1, pluginId.data(), n);
+    }
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) { std::printf("FAIL: CoInitializeEx\n"); return 1; }
     const bp::fs::path workspace = bp::fs::path(argv[1]);
 
@@ -72,12 +78,12 @@ int main(int argc, char** argv) {
     bp::PluginHost host(workspace, client);
     host.setClientWindowResolver([client] { return client; });
     bool found = false;
-    for (const auto& p : host.scan()) if (p.id == L"spotify-controls-js") found = true;
-    if (!found) { std::printf("FAIL: spotify-controls-js not scanned\n"); return 1; }
+    for (const auto& p : host.scan()) if (p.id == pluginId) found = true;
+    if (!found) { std::printf("FAIL: plugin not scanned\n"); return 1; }
 
     const auto memBaseline = workingSetKb();
-    host.setEnabled(L"spotify-controls-js", true);
-    if (!host.start(L"spotify-controls-js")) {
+    host.setEnabled(pluginId, true);
+    if (!host.start(pluginId)) {
         std::printf("FAIL: host start\n");
         DestroyWindow(client); CoUninitialize();
         return 1;
@@ -89,10 +95,10 @@ int main(int argc, char** argv) {
     const auto cpuAfter = processCpuMs();
     const auto memSteady = workingSetKb();
 
-    host.stop(L"spotify-controls-js");
+    host.stop(pluginId);
     const auto memAfterStop = workingSetKb();
     bool stoppedClean = false;
-    for (const auto& p : host.scan()) if (p.id == L"spotify-controls-js") stoppedClean = !p.running;
+    for (const auto& p : host.scan()) if (p.id == pluginId) stoppedClean = !p.running;
     if (!stoppedClean) { std::printf("FAIL: cleanup (still running after stop)\n"); DestroyWindow(client); CoUninitialize(); return 1; }
 
     DestroyWindow(client);
