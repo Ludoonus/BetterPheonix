@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "core.hpp"
+#include "updates.hpp"
+#include <commctrl.h>
+#include <psapi.h>
+#include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <thread>
+
+namespace {
+using namespace bp;
+unsigned checks = 0;
+void require(bool condition, const char* message) {
+    ++checks;
+    if (!condition) throw std::runtime_error(message);
+}
+std::wstring quote(const std::wstring& input) {
+    std::wstring result = L"\""; std::size_t slashes = 0;
+    for (wchar_t c : input) {
+        if (c == L'\\') { ++slashes; continue; }
+        result.append(c == L'"' ? slashes * 2 + 1 : slashes, L'\\'); result.push_back(c); slashes = 0;
+    }
+    result.append(slashes * 2, L'\\'); return result + L'"';
+}
+struct OwnedApp {
+    HANDLE process = nullptr;
+    DWORD pid = 0;
+    HWND window = nullptr;
+    ~OwnedApp() {
+        if (!process) return;
+        if (window && IsWindow(window)) PostMessageW(window, WM_CLOSE, 0, 0);
+        if (WaitForSingleObject(process, 3000) != WAIT_OBJECT_0) { TerminateProcess(process, 1); WaitForSingleObject(process, 1000); }
+        CloseHandle(process);
+    }
+};
+BOOL CALLBACK findWindow(HWND window, LPARAM parameter) {
+    auto& app = *reinterpret_cast<OwnedApp*>(parameter);
+    DWORD pid = 0; GetWindowThreadProcessId(window, &pid);
+    if (pid != app.pid) return TRUE;
+    wchar_t name[128]{}; GetClassNameW(window, name, static_cast<int>(std::size(name)));
+    if (std::wstring(name) != L"BetterPhoenix.Desktop") return TRUE;
+    app.window = window; return FALSE;
+}
+LRESULT send(HWND window, UINT message, WPARAM wparam = 0, LPARAM lparam = 0) {
+    DWORD_PTR result = 0;
+    if (!SendMessageTimeoutW(window, message, wparam, lparam, SMTO_ABORTIFHUNG | SMTO_BLOCK, 2500, &result))
+        throw std::runtime_error("The owned desktop window did not respond");
+    return static_cast<LRESULT>(result);
+}
+HWND control(const OwnedApp& app, int id) {
+    HWND window = GetDlgItem(app.window, id);
+    if (!window) throw std::runtime_error("An expected native desktop control is missing");
+    return window;
+}
+std::wstring text(HWND window) {
+    const auto length = send(window, WM_GETTEXTLENGTH);
+    if (length < 0 || length > 8192) throw std::runtime_error("Unexpected desktop control text length");
+    std::wstring value(static_cast<std::size_t>(length) + 1, L'\0');
+    const auto copied = send(window, WM_GETTEXT, value.size(), reinterpret_cast<LPARAM>(value.data()));
+    if (copied < 0) throw std::runtime_error("Desktop control text could not be read");
+    value.resize(static_cast<std::size_t>(copied)); return value;
+}
+struct WindowDiagnostic {
+    DWORD pid = 0;
+    std::wstring details;
+};
+BOOL CALLBACK describeChild(HWND window, LPARAM parameter) {
+    auto& diagnostic = *reinterpret_cast<WindowDiagnostic*>(parameter);
+    if (diagnostic.details.size() > 6000) return FALSE;
+    try {
+        const auto value = text(window);
+        if (!value.empty()) diagnostic.details += L" [" + value.substr(0, 1000) + L"]";
+    } catch (const std::exception&) {}
+    return TRUE;
+}
+BOOL CALLBACK describeWindow(HWND window, LPARAM parameter) {
+    auto& diagnostic = *reinterpret_cast<WindowDiagnostic*>(parameter);
+    DWORD pid = 0; GetWindowThreadProcessId(window, &pid);
+    if (pid != diagnostic.pid || diagnostic.details.size() > 6000) return TRUE;
+    wchar_t name[128]{}; GetClassNameW(window, name, static_cast<int>(std::size(name)));
+    diagnostic.details += L" class=" + std::wstring(name) + (IsWindowVisible(window) ? L" visible" : L" hidden");
+    try { diagnostic.details += L" title=[" + text(window).substr(0, 1000) + L"]"; } catch (const std::exception&) {}
+    if (std::wstring(name) == L"#32770") EnumChildWindows(window, describeChild, parameter);
+    return TRUE;
+}
+std::string startupDiagnostics(const OwnedApp& app) {
+    WindowDiagnostic diagnostic; diagnostic.pid = app.pid;
+    EnumWindows(describeWindow, reinterpret_cast<LPARAM>(&diagnostic));
+    if (diagnostic.details.empty()) diagnostic.details = L" no top-level window owned by the launched PID";
+    return utf8(diagnostic.details);
+}
+void wait(OwnedApp& app, const std::function<bool()>& ready, const char* failure, unsigned timeout = 5000) {
+    const auto deadline = GetTickCount64() + timeout;
+    do {
+        if (WaitForSingleObject(app.process, 0) == WAIT_OBJECT_0) throw std::runtime_error("The owned desktop process exited before the test finished");
+        if (ready()) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    } while (GetTickCount64() < deadline);
+    std::string diagnostic;
+    if (app.window && IsWindow(app.window)) {
+        try { diagnostic = "; footer=[" + utf8(text(control(app, 700))) + "]; connection=[" + utf8(text(control(app, 701))) + "]"; }
+        catch (const std::exception&) { diagnostic = "; footer unavailable"; }
+    }
+    throw std::runtime_error(std::string(failure) + diagnostic);
+}
+ULONGLONG launch(OwnedApp& app, const fs::path& executable, const fs::path& workspace, const fs::path& image = {}) {
+    require(!app.process, "Close the previous owned desktop process before relaunching");
+    auto command = quote(executable.wstring()) + L" --workspace " + quote(workspace.wstring()) + L" --quit-after-ms 25000";
+    if (!image.empty()) command += L" --import-image " + quote(image.wstring());
+    STARTUPINFOW startup{}; startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESHOWWINDOW; startup.wShowWindow = SW_SHOWNOACTIVATE;
+    PROCESS_INFORMATION process{}; const auto started = GetTickCount64();
+    if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, workspace.c_str(), &startup, &process))
+        throw std::runtime_error("The owned desktop executable could not be started");
+    app.process = process.hProcess; app.pid = process.dwProcessId; CloseHandle(process.hThread);
+    try {
+        wait(app, [&] { EnumWindows(findWindow, reinterpret_cast<LPARAM>(&app)); return app.window && IsWindowVisible(app.window) && GetDlgItem(app.window, 500); }, "The owned desktop window did not appear", 6000);
+    } catch (const std::exception& error) {
+        throw std::runtime_error(std::string(error.what()) + "; owned PID " + std::to_string(app.pid) + ":" + startupDiagnostics(app));
+    }
+    return GetTickCount64() - started;
+}
+void close(OwnedApp& app) {
+    require(app.process && app.window, "Only the current owned desktop process can be closed");
+    PostMessageW(app.window, WM_CLOSE, 0, 0);
+    require(WaitForSingleObject(app.process, 4000) == WAIT_OBJECT_0, "The owned desktop app did not close cleanly");
+    DWORD exit = 1; GetExitCodeProcess(app.process, &exit); require(exit == 0, "The owned desktop app returned an error");
+    CloseHandle(app.process); app.process = nullptr; app.window = nullptr; app.pid = 0;
+}
+void click(const OwnedApp& app, int id) {
+    const auto window = control(app, id);
+    require(IsWindowEnabled(window) != FALSE, "The target desktop control is unexpectedly disabled");
+    send(window, BM_CLICK);
+}
+void noFalseReceipt(const OwnedApp& app) {
+    const auto footer = text(control(app, 700)), connection = text(control(app, 701));
+    require(footer.find(L"applied") == std::wstring::npos && footer.find(L"presented") == std::wstring::npos && connection.find(L"presented") == std::wstring::npos,
+            "The UI claimed application without a live matching renderer receipt");
+}
+void save(OwnedApp& app, const Model& model, const std::function<bool(const Theme&)>& expected) {
+    click(app, 500);
+    wait(app, [&] {
+        if (!IsWindowEnabled(control(app, 500))) return false;
+        try { return expected(model.load()); } catch (const std::exception&) { return false; }
+    }, "The desktop save did not publish the expected theme");
+    noFalseReceipt(app);
+}
+void makeBmp(const fs::path& path) {
+    BITMAPFILEHEADER file{}; BITMAPINFOHEADER image{};
+    constexpr DWORD width = 8, height = 4, pixelBytes = width * height * 3;
+    file.bfType = 0x4d42; file.bfOffBits = sizeof(file) + sizeof(image); file.bfSize = file.bfOffBits + pixelBytes;
+    image.biSize = sizeof(image); image.biWidth = width; image.biHeight = height; image.biPlanes = 1; image.biBitCount = 24; image.biCompression = BI_RGB; image.biSizeImage = pixelBytes;
+    std::string pixels(pixelBytes, static_cast<char>(160));
+    std::ofstream output(path, std::ios::binary);
+    if (!output || !output.write(reinterpret_cast<const char*>(&file), sizeof(file)) || !output.write(reinterpret_cast<const char*>(&image), sizeof(image)) || !output.write(pixels.data(), pixels.size()))
+        throw std::runtime_error("The owned BMP fixture could not be written");
+}
+}
+
+int wmain(int argc, wchar_t** argv) {
+    if (argc != 3) { std::cerr << "Usage: desktop-ui-tests <betterphoenix.exe> <isolated-project-test-workspace>\n"; return 2; }
+    try {
+        const fs::path executable(argv[1]), inputWorkspace(argv[2]);
+        require(executable.is_absolute() && fs::is_regular_file(executable), "Pass the absolute built desktop executable");
+        require(inputWorkspace.is_absolute() && fs::is_directory(inputWorkspace), "Pass an existing absolute project-owned test workspace");
+        const auto parent = fs::canonical(inputWorkspace);
+        const auto workspace = parent / (L"owned-ui-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+        require(fs::create_directory(workspace), "The isolated owned-app workspace already exists");
+        Model model(workspace);
+        updates::Manager updateManager(workspace, executable.parent_path(), BETTERPHOENIX_VERSION);
+        updates::Settings updateSettings; updateSettings.automatic = false; updateManager.saveSettings(updateSettings);
+        OwnedApp app;
+        const auto startupMs = launch(app, executable, workspace);
+        require(IsWindowVisible(control(app, 120)) && !IsWindowVisible(control(app, 400)), "Appearance controls should be visible at startup");
+        click(app, 131);
+        const std::wstring name = L"UI smoke — 夜の部屋";
+        send(control(app, 120), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(name.c_str()));
+        send(control(app, 300), TBM_SETPOS, TRUE, 0);
+        send(app.window, WM_HSCROLL, MAKEWPARAM(TB_THUMBPOSITION, 0), reinterpret_cast<LPARAM>(control(app, 300)));
+        save(app, model, [&](const Theme& theme) { return theme.name == name && theme.colors == preset(1).colors && theme.radiusScale == 0; });
+
+        click(app, 101);
+        require(IsWindowVisible(control(app, 400)) && !IsWindowVisible(control(app, 120)), "Background navigation should switch native controls");
+        const auto bmp = workspace / L"native image fixture.bmp"; makeBmp(bmp);
+        close(app);
+        // The explicit CLI path invokes the same App::importImage callback as the
+        // file picker/drop handler. This smoke does not synthesize Explorer drops.
+        launch(app, executable, workspace, bmp);
+        wait(app, [&] { return IsWindowEnabled(control(app, 500)) && text(control(app, 700)).find(L"Image ready:") != std::wstring::npos; }, "The startup image import did not finish decoding");
+        save(app, model, [](const Theme& theme) { return !theme.wallpaperAsset.empty(); });
+        const auto asset = model.load().wallpaperAsset;
+        const auto info = model.imageInfo(asset);
+        require(info.width == 8 && info.height == 4 && info.displayName == bmp.filename().wstring() && info.file.extension() == L".png", "The UI image import did not retain normalized PNG metadata");
+        const auto malformed = workspace / L"malformed.png";
+        { std::ofstream output(malformed, std::ios::binary); output << "not an image"; }
+        close(app);
+        launch(app, executable, workspace, malformed);
+        wait(app, [&] { const auto value = text(control(app, 700)); return IsWindowEnabled(control(app, 500)) && value.find(L"damaged") != std::wstring::npos; }, "Malformed startup image import did not show a decode error");
+        save(app, model, [&](const Theme& theme) { return theme.wallpaperAsset == asset; });
+        require(model.imageInfo(asset).width == 8, "Failed image upload must preserve the last good asset");
+        click(app, 401);
+        save(app, model, [](const Theme& theme) { return theme.wallpaperAsset.empty(); });
+
+        click(app, 102);
+        require(IsWindowVisible(control(app, 503)) && !IsWindowVisible(control(app, 500)), "Plugins navigation should show its native page");
+        click(app, 103);
+        require(IsWindowVisible(control(app, 603)) && !IsWindowVisible(control(app, 503)), "Client navigation should show native client controls");
+        wait(app, [&] { return IsWindowEnabled(control(app, 600)) != FALSE; }, "Bounded client inventory did not finish");
+        click(app, 100);
+        require(IsWindowVisible(control(app, 120)) && !IsWindowVisible(control(app, 603)), "Appearance navigation should restore the theme editor");
+        click(app, 104);
+        require(IsWindowVisible(control(app, 800)) && IsWindowVisible(control(app, 801)) && !IsWindowVisible(control(app, 603)), "Updates navigation should show native update controls");
+        wait(app, [&] { return IsWindowEnabled(control(app, 801)) != FALSE; }, "Offline updater initialization did not finish");
+        require(send(control(app, 800), BM_GETCHECK) == BST_UNCHECKED, "Disabled automatic-update preference should persist");
+        noFalseReceipt(app);
+        PROCESS_MEMORY_COUNTERS memory{}; memory.cb = sizeof(memory);
+        require(GetProcessMemoryInfo(app.process, &memory, sizeof(memory)) != FALSE, "Owned process memory metrics are unavailable");
+        close(app);
+        const auto physical = fs::canonical(workspace);
+        require(physical.parent_path() == parent && physical.filename().wstring().rfind(L"owned-ui-", 0) == 0, "Owned-app cleanup left the isolated workspace");
+        fs::remove_all(physical);
+        std::cout << "Native desktop UI: PASS (" << checks << " checks; startup " << startupMs << " ms; working set " << memory.WorkingSetSize / 1024 << " KiB; CLI import callback).\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "Native desktop UI failed: " << error.what() << "\n"; return 1;
+    }
+}

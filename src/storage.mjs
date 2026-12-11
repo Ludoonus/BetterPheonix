@@ -41,9 +41,10 @@ export async function saveTheme(root, input) {
   const theme = validateTheme(input);
   const wallpaper = await resolveAsset(root, theme.wallpaper.path);
   const native = path.join(root, '.local/native');
+  const revision = randomUUID();
   // Publish the complete theme before switching config to it. The renderer reloads files live.
-  await writeAtomic(path.join(native, 'themes/betterpheonix.theme.css'), compileNativeCss(theme, wallpaper));
-  await writeAtomic(path.join(native, 'config.json'), json(nativeConfig(theme, wallpaper)));
+  await writeAtomic(path.join(native, 'themes/betterphoenix.theme.css'), compileNativeCss(theme, wallpaper));
+  await writeAtomic(path.join(native, 'config.json'), json({ ...nativeConfig(theme, wallpaper), betterphoenix_revision: revision }));
   await writeAtomic(path.join(root, '.local/theme.json'), json(theme));
   return theme;
 }
@@ -58,9 +59,9 @@ export async function exportTheme(root, input) {
     relativeWallpaper = `./wallpaper${path.extname(wallpaper)}`;
     await copyFile(wallpaper, path.join(output, 'themes', relativeWallpaper));
   }
-  await writeAtomic(path.join(output, 'themes/betterpheonix.theme.css'), compileNativeCss(theme, relativeWallpaper));
+  await writeAtomic(path.join(output, 'themes/betterphoenix.theme.css'), compileNativeCss(theme, relativeWallpaper));
   // In an exported bundle the CSS owns the portable image path; don't override it in config.
   await writeAtomic(path.join(output, 'config.json'), json(nativeConfig(theme, '')));
-  await writeAtomic(path.join(output, 'betterpheonix.theme.json'), json(theme));
-  return { directory: output, css: path.join(output, 'themes/betterpheonix.theme.css') };
+  await writeAtomic(path.join(output, 'betterphoenix.theme.json'), json(theme));
+  return { directory: output, css: path.join(output, 'themes/betterphoenix.theme.css') };
 }

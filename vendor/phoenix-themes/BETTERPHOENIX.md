@@ -1,10 +1,10 @@
-# BetterPheonix native theme backend
+# BetterPhoenix native theme backend
 
 Vendored from sh-ayu/phoenix-themes at commit 19233b0dfca14658b2b4787169493660af5a655b. SOURCE.json records upstream and retained file hashes. MIT and bundled MinHook licences are retained.
 
 Changes: the upstream installer/updater launcher is replaced by a console launcher accepting an explicit client executable and private theme data directory. There are no shortcut writes, appdata installs, download calls, Sunbird injection, or account-access patches in that launcher. Defaults disable optional Sunbird and font override behavior. DLL relaunch handling targets only its own selected executable and no longer injects Sunbird. Loading primary configuration no longer merges a default Sunbird adapter file. The upstream build entry forwards to scripts/build-native.ps1, whose output and temporary files remain under build/native.
 
-Run build/native/dist/betterpheonix-native.exe --help for arguments. Initial Ember colors have been observed on the native Friends screen in Windows Phoenix build 2.0.101321; broad rendering compatibility remains unverified. A successful --dry-run validates file format and rejects obvious Electron installations; it does not establish Phoenix identity or rendering compatibility. The DLL uses D3D11 buffer transformations and geometry/color heuristics, not a DOM or general CSS engine.
+Run build/native/dist/betterphoenix-native.exe --help for arguments. Initial Ember colors have been observed on the native Friends screen in Windows Phoenix build 2.0.101321; broad rendering compatibility remains unverified. A successful --dry-run validates file format and rejects obvious Electron installations; it does not establish Phoenix identity or rendering compatibility. The DLL uses D3D11 buffer transformations and geometry/color heuristics, not a DOM or general CSS engine.
 
 All three upstream native test modes passed: cjk_fallback, all, custom_file. The launcher help, Electron-marker rejection and installation-bootstrap rejection checks passed. Those build checks did not launch Discord.
 

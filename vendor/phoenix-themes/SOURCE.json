@@ -65,57 +65,57 @@
       "path": "src/config.hpp",
       "bytes": 24052,
       "upstreamSha256": "d74ceb4e3d5d5447827d3a299894f0f2d9ba3863116488565a84b3ac51fe4505",
-      "retainedBytes": 23973,
-      "retainedSha256": "35ce12d6f63002425c241e9266fefd0dbe290aea4eb2bf56f99e429ec808138b",
+      "retainedBytes": 24317,
+      "retainedSha256": "31bd90e6e223c00fddffd5f1c3d81d88bb5fc9b189721bc96ca58e294dd5bb04",
       "modified": true
     },
     {
       "path": "src/d3d_theme_hook.hpp",
       "bytes": 61239,
       "upstreamSha256": "595bd6dcc72d3a9f2bdbed4150fe451b35c7bd0ae66a694ab38991a107bb0470",
-      "retainedBytes": 61239,
-      "retainedSha256": "595bd6dcc72d3a9f2bdbed4150fe451b35c7bd0ae66a694ab38991a107bb0470",
-      "modified": false
+      "retainedBytes": 81321,
+      "retainedSha256": "b839c746562be84ca64c50916fded03a3b9b697aad01588850ce12e519823f23",
+      "modified": true
     },
     {
       "path": "src/launcher.cpp",
       "bytes": 21906,
       "upstreamSha256": "3f510c6805612120cb5d2aa615c8a4d6ea0843afabbe43268ab26f8df9f4e1b3",
-      "retainedBytes": 7319,
-      "retainedSha256": "e311d91008a126a939e3587c856b65204518ed7ee1421e8a45469e0254b5260c",
+      "retainedBytes": 7554,
+      "retainedSha256": "745a902bac4740ac71a8c1e70f900c169dd2be462a836b41a5ac2c970baf7263",
       "modified": true
     },
     {
       "path": "src/phoenix_themes.cpp",
       "bytes": 45893,
       "upstreamSha256": "bc3fb84dd8ebd9d8a4ec663beef86dc5c901c20228c53738db118f3b302110ac",
-      "retainedBytes": 45458,
-      "retainedSha256": "df3b9ec98870c988fbaf0b4365a671c94bb6f3a9e2c68c1e7626897f41f39b7b",
+      "retainedBytes": 54570,
+      "retainedSha256": "267a65be59e507d5ed19ba9c01a694140a86c6b80946932e08070d84e23323a1",
       "modified": true
     },
     {
       "path": "src/theme_css.hpp",
       "bytes": 21749,
       "upstreamSha256": "b909192634c7e2fb62951720de0034315a3c7f231f1f38cffb935ce4226a363b",
-      "retainedBytes": 21749,
-      "retainedSha256": "b909192634c7e2fb62951720de0034315a3c7f231f1f38cffb935ce4226a363b",
-      "modified": false
+      "retainedBytes": 22055,
+      "retainedSha256": "b377887b4ad1e9370781b46d60ef5bbb2153911f4da073abf39cd5e1ff68c038",
+      "modified": true
     },
     {
       "path": "src/wallpaper_d3d.hpp",
       "bytes": 21861,
       "upstreamSha256": "50a3d489f168de70af186631efbc8591c7feeef9cfe9320cc1298cf724b0d4c9",
-      "retainedBytes": 21861,
-      "retainedSha256": "50a3d489f168de70af186631efbc8591c7feeef9cfe9320cc1298cf724b0d4c9",
-      "modified": false
+      "retainedBytes": 25228,
+      "retainedSha256": "9e0378765dead7704750180f5f77f7572a1e03e0d3a237bda2cc23f5636bf8d6",
+      "modified": true
     },
     {
       "path": "tests/test_themes.cpp",
       "bytes": 18205,
       "upstreamSha256": "c79d2c0ce4525816f50a256910f906486c71ef313fe5ba3717ae346d598bf403",
-      "retainedBytes": 18205,
-      "retainedSha256": "c79d2c0ce4525816f50a256910f906486c71ef313fe5ba3717ae346d598bf403",
-      "modified": false
+      "retainedBytes": 18645,
+      "retainedSha256": "a7b1ea3a747ba81962b712e00aef724a9c65f281a5b9d494c80947d57cd35391",
+      "modified": true
     },
     {
       "path": "themes/catppuccin-mocha.theme.css",
@@ -268,13 +268,27 @@
       "retainedBytes": 3795,
       "retainedSha256": "27426751dde36cdd8346469e61cdcca47950b1056a69f21cc63f4b41743faf6a",
       "modified": false
+    },
+    {
+      "path": "tests/test_theme_controls.cpp",
+      "bytes": 0,
+      "upstreamSha256": null,
+      "origin": "BetterPhoenix added native control/resource contract tests",
+      "retainedBytes": 6373,
+      "retainedSha256": "9e9ffa70882085644c4c821e9917d563da72869822bf6dabba197ed2b86795a5",
+      "modified": true
     }
   ],
   "modifiedFiles": [
     "build.ps1",
     "src/config.hpp",
+    "src/d3d_theme_hook.hpp",
     "src/launcher.cpp",
-    "src/phoenix_themes.cpp"
+    "src/phoenix_themes.cpp",
+    "src/theme_css.hpp",
+    "src/wallpaper_d3d.hpp",
+    "tests/test_themes.cpp",
+    "tests/test_theme_controls.cpp"
   ],
   "unchangedFiles": [
     ".github/workflows/release.yml",
@@ -283,10 +297,6 @@
     "README.ja.md",
     "README.md",
     "adapters/sunbird/phoenix-themes.js",
-    "src/d3d_theme_hook.hpp",
-    "src/theme_css.hpp",
-    "src/wallpaper_d3d.hpp",
-    "tests/test_themes.cpp",
     "themes/catppuccin-mocha.theme.css",
     "themes/dracula.theme.css",
     "themes/emerald-oled.theme.css",
@@ -309,7 +319,7 @@
   ],
   "hashDefinitions": {
     "upstreamSha256": "SHA-256 of the file fetched from the exact upstream commit before modification",
-    "retainedSha256": "SHA-256 of the vendored file after BetterPheonix adaptation",
+    "retainedSha256": "SHA-256 of the vendored file after BetterPhoenix adaptation",
     "modified": "Whether retainedSha256 differs from upstreamSha256"
   }
 }

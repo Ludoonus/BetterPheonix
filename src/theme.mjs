@@ -1,4 +1,4 @@
-/** Renderer-independent BetterPheonix theme document. No filesystem or browser dependencies. */
+/** Renderer-independent BetterPhoenix theme document. No filesystem or browser dependencies. */
 export const SCHEMA_VERSION = 1;
 export const COLOR_KEYS = ['rail', 'sidebar', 'chat', 'elevated', 'accent', 'border', 'text', 'muted'];
 export const CAPABILITIES = Object.freeze({
@@ -77,7 +77,7 @@ export function compileNativeCss(input, wallpaperPath = input.wallpaper?.path ??
   const t = validateTheme(input);
   if (/[\x00-\x1f\x7f]/.test(wallpaperPath)) throw new Error('Invalid wallpaper export path.');
   const mapping = { rail: 'bg-tertiary', sidebar: 'bg-secondary', chat: 'bg-primary', elevated: 'bg-elevated', accent: 'accent-color', border: 'ui-border-color', text: 'text-normal', muted: 'text-muted' };
-  const lines = ['/* BetterPheonix theme format v1', `   @name ${t.name.replaceAll('*/', '* /')}`, '   Preview blur, density and text size are intentionally excluded.', '*/', ':root {'];
+  const lines = ['/* BetterPhoenix theme format v1', `   @name ${t.name.replaceAll('*/', '* /')}`, '   Preview blur, density and text size are intentionally excluded.', '*/', ':root {'];
   for (const key of COLOR_KEYS) lines.push(`  --${mapping[key]}: ${t.colors[key]};`);
   lines.push(`  --radius-scale: ${t.radiusScale};`, `  --background-opacity: ${t.wallpaper.opacity};`, `  --panel-opacity: ${t.wallpaper.panelOpacity};`);
   if (wallpaperPath) lines.push(`  --background-image: url(${cssString(wallpaperPath)});`);
@@ -87,7 +87,7 @@ export function compileNativeCss(input, wallpaperPath = input.wallpaper?.path ??
 export function nativeConfig(input, wallpaperPath = input.wallpaper?.path ?? '') {
   const t = validateTheme(input);
   return {
-    active_theme: 'betterpheonix.theme.css',
+    active_theme: 'betterphoenix.theme.css',
     wallpaper_file: wallpaperPath,
     wallpaper_opacity: t.wallpaper.opacity,
     panel_opacity: t.wallpaper.panelOpacity,

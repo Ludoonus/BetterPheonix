@@ -5,7 +5,7 @@
 #include <d3d11.h>
 #include <d3d11_1.h>
 #include <d3d11shader.h>
-#include <dxgi1_2.h>
+#include <dxgi1_6.h>
 #include <atomic>
 #include <cstdio>
 #include <cstdint>
@@ -27,21 +27,26 @@ namespace phoenix_d3d {
 //                       [25] VSSetShaderResources, [50] ClearRenderTargetView
 // ID3D11DeviceContext1: [132] ClearView
 // ID3D10Multithread:    [5] SetMultithreadProtected
-// IDXGIFactory2:        [15] CreateSwapChainForHwnd, [24] CreateSwapChainForComposition
+// IDXGIFactory:         [10] CreateSwapChain
+// IDXGIFactory2..7:     [15] CreateSwapChainForHwnd, [24] CreateSwapChainForComposition
 // IDXGISwapChain:       [8] Present
 constexpr size_t kIdxDevCreateBuffer = 3;
 constexpr size_t kIdxDevCreateVertexShader = 12;
 constexpr size_t kIdxDevGetImmediateContext = 40;
 constexpr size_t kIdxCtxVSSetShader = 11;
+constexpr size_t kIdxCtxDraw = 13;
+constexpr size_t kIdxCtxDrawInstanced = 21;
 constexpr size_t kIdxCtxMap = 14;
 constexpr size_t kIdxCtxUnmap = 15;
 constexpr size_t kIdxCtxVSSetShaderResources = 25;
 constexpr size_t kIdxCtxClearRenderTargetView = 50;
 constexpr size_t kIdxCtx1ClearView = 132;
 constexpr size_t kIdxMtSetMultithreadProtected = 5;
+constexpr size_t kIdxFactoryCreateSwapChain = 10;
 constexpr size_t kIdxFactoryCreateSwapChainForHwnd = 15;
 constexpr size_t kIdxFactoryCreateSwapChainForComposition = 24;
 constexpr size_t kIdxSwapChainPresent = 8;
+constexpr size_t kIdxSwapChainPresent1 = 22;
 
 constexpr size_t kMaxDetourSlots = 16;
 
@@ -125,6 +130,7 @@ using PFN_SetMultithreadProtected = BOOL(STDMETHODCALLTYPE*)(
     IUnknown*, BOOL);
 using PFN_CreateDXGIFactory1 = HRESULT(WINAPI*)(REFIID, void**);
 using PFN_CreateDXGIFactory2 = HRESULT(WINAPI*)(UINT, REFIID, void**);
+using PFN_CreateSwapChain = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory*, IUnknown*, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**);
 using PFN_CreateSwapChainForHwnd = HRESULT(STDMETHODCALLTYPE*)(
     IDXGIFactory2*, IUnknown*, HWND, const DXGI_SWAP_CHAIN_DESC1*,
     const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*, IDXGISwapChain1**);
@@ -132,6 +138,11 @@ using PFN_CreateSwapChainForComposition = HRESULT(STDMETHODCALLTYPE*)(
     IDXGIFactory2*, IUnknown*, const DXGI_SWAP_CHAIN_DESC1*, IDXGIOutput*, IDXGISwapChain1**);
 using PFN_SwapChainPresent = HRESULT(STDMETHODCALLTYPE*)(
     IDXGISwapChain*, UINT, UINT);
+
+using PFN_SwapChainPresent1 = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain1*, UINT, UINT, const DXGI_PRESENT_PARAMETERS*);
+
+using PFN_Draw = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT);
+using PFN_DrawInstanced = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, UINT, UINT);
 
 using PFN_D3DReflect = HRESULT(WINAPI*)(LPCVOID, SIZE_T, REFIID, void**);
 
@@ -142,8 +153,11 @@ struct DevOrigVtbl {
 };
 
 struct FactoryOrigVtbl {
+    PFN_CreateSwapChain createLegacy = nullptr;
     PFN_CreateSwapChainForHwnd createForHwnd = nullptr;
     PFN_CreateSwapChainForComposition createForComp = nullptr;
+    bool legacyAttempted = false;
+    bool modernAttempted = false;
 };
 
 namespace detail {
@@ -170,8 +184,10 @@ inline std::unordered_map<void**, DevOrigVtbl> g_devOrigs;
 inline std::unordered_map<void**, PFN_SetMultithreadProtected> g_mtOrigs;
 inline std::unordered_map<void**, FactoryOrigVtbl> g_factoryOrigs;
 inline std::unordered_map<void**, PFN_SwapChainPresent> g_presentOrigs;
+inline std::unordered_map<void**, PFN_SwapChainPresent1> g_present1Origs;
 
 // MinHook detour slot tables for d3d11.dll CContext methods (immune to CContext vtable rewrites!)
+inline std::unordered_set<void*> g_hookedDrawFns, g_hookedDrawInstancedFns;
 inline std::unordered_set<void*> g_hookedMapFns;
 inline std::unordered_set<void*> g_hookedUnmapFns;
 inline std::unordered_set<void*> g_hookedVsFns;
@@ -186,6 +202,9 @@ inline std::atomic<PFN_VSSetShader> g_vsOrigs[kMaxDetourSlots] = {};
 inline std::atomic<PFN_VSSetShaderResources> g_srvOrigs[kMaxDetourSlots] = {};
 inline std::atomic<PFN_ClearRenderTargetView> g_clearOrigs[kMaxDetourSlots] = {};
 inline std::atomic<PFN_ClearView> g_clearViewOrigs[kMaxDetourSlots] = {};
+inline std::atomic<PFN_Draw> g_drawOrigs[kMaxDetourSlots] = {};
+inline std::atomic<PFN_DrawInstanced> g_drawInstancedOrigs[kMaxDetourSlots] = {};
+inline size_t g_drawCount = 0, g_drawInstancedCount = 0;
 inline size_t g_mapCount = 0;
 inline size_t g_unmapCount = 0;
 inline size_t g_vsCount = 0;
@@ -199,12 +218,31 @@ inline QuadLayout g_quadLayout;
 inline MonoLayout g_monoLayout;
 
 inline std::unordered_map<ID3D11VertexShader*, BufferKind> g_vsKinds;
+inline std::unordered_map<ID3D11VertexShader*, UINT> g_quadShaderSlots;
+inline std::unordered_map<ID3D11DeviceContext*, UINT> g_boundQuadSlots;
 inline std::unordered_map<ID3D11DeviceContext*, BufferKind> g_boundVsKind;
 inline std::unordered_map<ID3D11Resource*, UINT> g_monoBufferByteWidths;
 inline std::unordered_map<ActiveMapKey, ActiveMap, ActiveMapKeyHash> g_activeMaps;
 
 inline phoenix_theme::Theme g_theme;
 inline float g_effectiveWallpaperOpacity = 0.35f;
+inline std::atomic<uint64_t> g_generation{0}, g_presentedGeneration{0};
+inline std::atomic<uint64_t> g_requiredImageGeneration{0}, g_presentErrorGeneration{0};
+inline std::atomic<HRESULT> g_presentErrorHr{S_OK};
+inline std::atomic<bool> g_requiresQuads{false}, g_requiresWallpaper{false};
+inline std::atomic<HWND> g_statusWindow{nullptr};
+inline std::atomic<uint64_t> g_presentCalls{0}, g_present1Calls{0}, g_hwndChains{0}, g_compositionChains{0};
+inline std::atomic<uint64_t> g_legacyChains{0};
+inline std::atomic<uint64_t> g_factoryHookAttempts{0}, g_factoryHooks{0}, g_factoryHookFailures{0};
+inline std::atomic<const char*> g_frameWaitReason{"no-native-present"};
+struct FrameEvidence { uint64_t quad = 0, wallpaper = 0, image = 0, imageRevision = 0; int imageError = 0; HRESULT imageHr = S_OK; };
+inline std::unordered_map<ID3D11Resource*, FrameEvidence> g_frameEvidence;
+inline std::unordered_map<IDXGISwapChain*, HWND> g_swapChainWindows;
+inline std::unordered_map<ID3D11Resource*, uint64_t> g_quadBufferGeneration;
+inline std::unordered_map<ID3D11DeviceContext*, std::unordered_map<UINT, ID3D11Resource*>> g_boundResources;
+inline std::atomic<uint64_t> g_primaryImageErrorGeneration{0};
+inline std::atomic<int> g_primaryImageErrorCode{0};
+inline std::atomic<HRESULT> g_primaryImageErrorHr{S_OK};
 inline volatile LONG g_diagQuadLogs = 0;
 
 // Per-swapchain backbuffer tracking: evicts stale backbuffer pointers on ResizeBuffers so
@@ -285,7 +323,8 @@ inline bool InBounds(UINT stride, UINT off, UINT sz) {
     return off <= stride && (stride - off) >= sz;
 }
 
-inline BufferKind InspectVertexShader(const void* bytecode, SIZE_T bytecodeLen) {
+inline BufferKind InspectVertexShader(const void* bytecode, SIZE_T bytecodeLen, UINT* quadSlot = nullptr) {
+    if (quadSlot) *quadSlot = D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
     auto reflectFn = ResolveD3DReflect();
     if (!reflectFn || !bytecode || bytecodeLen < 32) return BufferKind::Unknown;
 
@@ -306,6 +345,7 @@ inline BufferKind InspectVertexShader(const void* bytecode, SIZE_T bytecodeLen) 
 
             if (strcmp(bdesc.Name, "quads") == 0) {
                 detected = BufferKind::Quads;
+                if (quadSlot) *quadSlot = bdesc.BindPoint;
                 auto* cb = refl->GetConstantBufferByName("quads");
                 if (cb) {
                     auto* var = cb->GetVariableByIndex(0);
@@ -407,6 +447,7 @@ inline void TransformBufferData(BufferKind kind, uint8_t* data, UINT byteSize,
                                        InBounds(ql.stride, ql.offBgColor1, 16);
         const UINT count = byteSize / ql.stride;
 
+
         // Use exact swapchain viewport dimensions (immune to 10,000px tall scroll containers!)
         AcquireSRWLockShared(&g_d3dLock);
         float vpW = static_cast<float>(g_viewportW);
@@ -425,7 +466,6 @@ inline void TransformBufferData(BufferKind kind, uint8_t* data, UINT byteSize,
 
         UINT touched = 0;
         UINT changedColors = 0;
-        bool seenFullWindowRoot = false;
         bool wantLog = (InterlockedCompareExchange(&g_diagQuadLogs, 0, 0) > 0);
         std::string sampleDiag;
 
@@ -512,24 +552,16 @@ inline void TransformBufferData(BufferKind kind, uint8_t* data, UINT byteSize,
                         touched++;
                         continue;
                     }
-                    bool isPrimaryFullRoot = false;
-                    if (effectiveFullRoot && !seenFullWindowRoot) {
-                        seenFullWindowRoot = true;
-                        isPrimaryFullRoot = true;
-                    }
                     phoenix_theme::Hsla before = solid;
                     if (theme.active) {
                         phoenix_theme::RemapQuadColor(theme, solid, isLargePanel, false, hasWallpaper, effectiveFullRoot, role);
-                        if (hasWallpaper && isPrimaryFullRoot) {
-                            solid.a = phoenix_theme::Clamp01(theme.panel_opacity * 0.38f);
-                        }
                     } else if (hasWallpaper) {
                         if (effectiveFullRoot) {
-                            solid.a = isPrimaryFullRoot ? phoenix_theme::Clamp01(theme.panel_opacity * 0.38f) : 0.0f;
+                            solid.a = 0.0f;
                         } else if (role == phoenix_theme::QuadRole::MainPane) {
-                            solid.a = (std::min)(solid.a, theme.panel_opacity * 0.25f);
+                            solid.a = (std::min)(solid.a, theme.panel_opacity);
                         } else if (role == phoenix_theme::QuadRole::ServerRail || role == phoenix_theme::QuadRole::Sidebar || role == phoenix_theme::QuadRole::HeaderBar) {
-                            solid.a = (std::min)(solid.a, theme.panel_opacity * 0.42f);
+                            solid.a = (std::min)(solid.a, theme.panel_opacity);
                         } else if (isLargePanel && solid.a >= 0.35f) {
                             solid.a = (std::min)(solid.a, theme.panel_opacity);
                         }
@@ -553,18 +585,12 @@ inline void TransformBufferData(BufferKind kind, uint8_t* data, UINT byteSize,
                 phoenix_theme::Hsla c0{}, c1{};
                 memcpy(&c0, q + ql.offBgColor0, sizeof(c0));
                 memcpy(&c1, q + ql.offBgColor1, sizeof(c1));
-                bool isPrimaryFullRoot = false;
-                if (isFullWindowRoot && !seenFullWindowRoot && (c0.a > 0.005f || c1.a > 0.005f)) {
-                    seenFullWindowRoot = true;
-                    isPrimaryFullRoot = true;
-                }
                 if (c0.a > 0.005f && c0.a <= 1.001f) {
                     phoenix_theme::Hsla before = c0;
                     if (theme.active) {
                         phoenix_theme::RemapQuadColor(theme, c0, isLargePanel, isHugeGradient, hasWallpaper, isFullWindowRoot, role);
-                        if (hasWallpaper && isPrimaryFullRoot) c0.a = phoenix_theme::Clamp01(theme.panel_opacity * 0.38f);
                     } else if (hasWallpaper && isFullWindowRoot) {
-                        c0.a = isPrimaryFullRoot ? phoenix_theme::Clamp01(theme.panel_opacity * 0.38f) : 0.0f;
+                        c0.a = 0.0f;
                     }
                     if (before.h != c0.h || before.s != c0.s || before.l != c0.l || before.a != c0.a) changedColors++;
                     memcpy(q + ql.offBgColor0, &c0, sizeof(c0));
@@ -574,9 +600,8 @@ inline void TransformBufferData(BufferKind kind, uint8_t* data, UINT byteSize,
                     phoenix_theme::Hsla before = c1;
                     if (theme.active) {
                         phoenix_theme::RemapQuadColor(theme, c1, isLargePanel, isHugeGradient, hasWallpaper, isFullWindowRoot, role);
-                        if (hasWallpaper && isPrimaryFullRoot) c1.a = phoenix_theme::Clamp01(theme.panel_opacity * 0.38f);
                     } else if (hasWallpaper && isFullWindowRoot) {
-                        c1.a = isPrimaryFullRoot ? phoenix_theme::Clamp01(theme.panel_opacity * 0.38f) : 0.0f;
+                        c1.a = 0.0f;
                     }
                     if (before.h != c1.h || before.s != c1.s || before.l != c1.l || before.a != c1.a) changedColors++;
                     memcpy(q + ql.offBgColor1, &c1, sizeof(c1));
@@ -598,7 +623,7 @@ inline void TransformBufferData(BufferKind kind, uint8_t* data, UINT byteSize,
                     bool changed = false;
                     for (int r = 0; r < 4; ++r) {
                         if (radii[r] > 0.5f && radii[r] < 24.0f) {
-                            radii[r] *= theme.radius_scale;
+                            radii[r] = phoenix_theme::ScaleEligibleCornerRadius(radii[r], theme.radius_scale);
                             changed = true;
                         }
                     }
@@ -750,6 +775,11 @@ inline void HandleUnmapCommon(
             bool hasWp = phoenix_wallpaper::HasLoadedWallpaper();
             TransformBufferData(am.kind, am.staging.data(), am.byteWidth, theme, hasWp);
             memcpy(am.realMapped.pData, am.staging.data(), am.byteWidth);
+            if (am.kind == BufferKind::Quads && theme.runtime_generation && GetQuadLayoutSnapshot().reflected) {
+                AcquireSRWLockExclusive(&g_d3dLock);
+                g_quadBufferGeneration[pResource] = theme.runtime_generation;
+                ReleaseSRWLockExclusive(&g_d3dLock);
+            }
         }
     }
     origFn(self, pResource, subresource);
@@ -777,6 +807,8 @@ inline void HandleVSSetShaderCommon(
     }
     AcquireSRWLockExclusive(&g_d3dLock);
     g_boundVsKind[self] = kind;
+    const auto slot = g_quadShaderSlots.find(pVertexShader);
+    g_boundQuadSlots[self] = slot != g_quadShaderSlots.end() ? slot->second : D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
     ReleaseSRWLockExclusive(&g_d3dLock);
 }
 
@@ -793,6 +825,15 @@ inline void HandleVSSetSRVsCommon(
     }
     HookDepthGuard guard;
     origFn(self, startSlot, numViews, ppShaderResourceViews);
+    for (UINT index = 0; index < numViews && startSlot + index < D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT; ++index) {
+        ID3D11Resource* resource = nullptr;
+        if (ppShaderResourceViews && ppShaderResourceViews[index]) ppShaderResourceViews[index]->GetResource(&resource);
+        AcquireSRWLockExclusive(&g_d3dLock);
+        if (resource) g_boundResources[self][startSlot + index] = resource;
+        else g_boundResources[self].erase(startSlot + index);
+        ReleaseSRWLockExclusive(&g_d3dLock);
+        if (resource) resource->Release(); // The context's bound SRV retains lifetime.
+    }
     if (ppShaderResourceViews && numViews > 0 && startSlot <= 1 && (startSlot + numViews) > 1) {
         ID3D11ShaderResourceView* srv = ppShaderResourceViews[1 - startSlot];
         if (srv) {
@@ -830,6 +871,41 @@ inline void HandleVSSetSRVsCommon(
     }
 }
 
+inline void RecordQuadDraw(ID3D11DeviceContext* context) {
+    const uint64_t generation = g_generation.load(); bool current = false;
+    AcquireSRWLockShared(&g_d3dLock);
+    const auto shader = g_boundVsKind.find(context);
+    const auto bindings = g_boundResources.find(context);
+    const auto slot = g_boundQuadSlots.find(context);
+    if (shader != g_boundVsKind.end() && shader->second == BufferKind::Quads && bindings != g_boundResources.end() && slot != g_boundQuadSlots.end()) {
+        const auto binding = bindings->second.find(slot->second);
+        if (binding != bindings->second.end()) {
+            const auto transformed = g_quadBufferGeneration.find(binding->second);
+            current = transformed != g_quadBufferGeneration.end() && transformed->second == generation;
+        }
+    }
+    ReleaseSRWLockShared(&g_d3dLock);
+    if (!current || !generation) return;
+    ID3D11RenderTargetView* target = nullptr; context->OMGetRenderTargets(1, &target, nullptr);
+    if (!target) return;
+    ID3D11Resource* resource = nullptr; target->GetResource(&resource); target->Release();
+    if (!resource) return;
+    AcquireSRWLockExclusive(&g_d3dLock);
+    if (generation == g_generation.load() && g_swapChainBackBuffers.count(resource)) g_frameEvidence[resource].quad = generation;
+    ReleaseSRWLockExclusive(&g_d3dLock); resource->Release();
+}
+inline void RecordWallpaperDraw(ID3D11RenderTargetView* target, const phoenix_theme::Theme& theme, bool drawn, uint64_t image, const phoenix_wallpaper::RenderResult& outcome) {
+    if (!theme.runtime_generation || theme.runtime_generation != g_generation.load()) return;
+    ID3D11Resource* resource = nullptr; target->GetResource(&resource); if (!resource) return;
+    AcquireSRWLockExclusive(&g_d3dLock);
+    if (theme.runtime_generation == g_generation.load() && g_swapChainBackBuffers.count(resource)) {
+        auto& evidence = g_frameEvidence[resource]; evidence.image = outcome.resourceGeneration; evidence.imageRevision = theme.runtime_generation;
+        evidence.wallpaper = drawn && image == g_requiredImageGeneration.load() ? theme.runtime_generation : 0;
+        evidence.imageError = outcome.errorCode; evidence.imageHr = outcome.errorHr;
+    }
+    ReleaseSRWLockExclusive(&g_d3dLock); resource->Release();
+}
+
 inline void HandleClearRtvCommon(
     PFN_ClearRenderTargetView origFn,
     ID3D11DeviceContext* self,
@@ -857,7 +933,9 @@ inline void HandleClearRtvCommon(
         if (isSwapChainBackBuf) {
             float wpOpacity = 0.35f;
             phoenix_theme::Theme theme = GetActiveThemeSnapshot(&wpOpacity);
-            phoenix_wallpaper::RenderWallpaperToRtv(self, pRtv, theme, wpOpacity);
+            uint64_t drawnImage = 0; phoenix_wallpaper::RenderResult outcome;
+            const bool drawn = phoenix_wallpaper::RenderWallpaperToRtv(self, pRtv, theme, wpOpacity, nullptr, 0, &drawnImage, &outcome);
+            RecordWallpaperDraw(pRtv, theme, drawn, drawnImage, outcome);
         }
     }
 }
@@ -894,11 +972,34 @@ inline void HandleClearViewCommon(
                 }
                 float wpOpacity = 0.35f;
                 phoenix_theme::Theme theme = GetActiveThemeSnapshot(&wpOpacity);
-                phoenix_wallpaper::RenderWallpaperToRtv(self, rtv, theme, wpOpacity, pRects, numRects);
+                uint64_t drawnImage = 0; phoenix_wallpaper::RenderResult outcome;
+                const bool drawn = phoenix_wallpaper::RenderWallpaperToRtv(self, rtv, theme, wpOpacity, pRects, numRects, &drawnImage, &outcome);
+                RecordWallpaperDraw(rtv, theme, drawn, drawnImage, outcome);
             }
             rtv->Release();
         }
     }
+}
+
+template <size_t Slot>
+void STDMETHODCALLTYPE DrawDetour(ID3D11DeviceContext* self, UINT vertices, UINT start) {
+    auto original = g_drawOrigs[Slot].load(std::memory_order_acquire); if (!original) return;
+    if (g_hookDepth > 0) { original(self, vertices, start); return; }
+    HookDepthGuard guard; original(self, vertices, start); if (vertices) RecordQuadDraw(self);
+}
+template <size_t Slot>
+void STDMETHODCALLTYPE DrawInstancedDetour(ID3D11DeviceContext* self, UINT vertices, UINT instances, UINT startVertex, UINT startInstance) {
+    auto original = g_drawInstancedOrigs[Slot].load(std::memory_order_acquire); if (!original) return;
+    if (g_hookDepth > 0) { original(self, vertices, instances, startVertex, startInstance); return; }
+    HookDepthGuard guard; original(self, vertices, instances, startVertex, startInstance); if (vertices && instances) RecordQuadDraw(self);
+}
+inline PFN_Draw GetDrawDetourFn(size_t index) {
+    static constexpr PFN_Draw table[kMaxDetourSlots] = { &DrawDetour<0>, &DrawDetour<1>, &DrawDetour<2>, &DrawDetour<3>, &DrawDetour<4>, &DrawDetour<5>, &DrawDetour<6>, &DrawDetour<7>, &DrawDetour<8>, &DrawDetour<9>, &DrawDetour<10>, &DrawDetour<11>, &DrawDetour<12>, &DrawDetour<13>, &DrawDetour<14>, &DrawDetour<15> };
+    return index < kMaxDetourSlots ? table[index] : nullptr;
+}
+inline PFN_DrawInstanced GetDrawInstancedDetourFn(size_t index) {
+    static constexpr PFN_DrawInstanced table[kMaxDetourSlots] = { &DrawInstancedDetour<0>, &DrawInstancedDetour<1>, &DrawInstancedDetour<2>, &DrawInstancedDetour<3>, &DrawInstancedDetour<4>, &DrawInstancedDetour<5>, &DrawInstancedDetour<6>, &DrawInstancedDetour<7>, &DrawInstancedDetour<8>, &DrawInstancedDetour<9>, &DrawInstancedDetour<10>, &DrawInstancedDetour<11>, &DrawInstancedDetour<12>, &DrawInstancedDetour<13>, &DrawInstancedDetour<14>, &DrawInstancedDetour<15> };
+    return index < kMaxDetourSlots ? table[index] : nullptr;
 }
 
 template <size_t Slot>
@@ -1037,6 +1138,8 @@ inline bool PatchSlot(void** vtable, size_t idx, void* hookFn, void*& prevOut) {
 inline void HookContextMethods(ID3D11DeviceContext* ctx) {
     if (!ctx) return;
     void** vtbl = *reinterpret_cast<void***>(ctx);
+    void* fnDraw = vtbl[kIdxCtxDraw];
+    void* fnDrawInstanced = vtbl[kIdxCtxDrawInstanced];
     void* fnMap = vtbl[kIdxCtxMap];
     void* fnUnmap = vtbl[kIdxCtxUnmap];
     void* fnVs = vtbl[kIdxCtxVSSetShader];
@@ -1055,7 +1158,8 @@ inline void HookContextMethods(ID3D11DeviceContext* ctx) {
     };
 
     AcquireSRWLockShared(&g_d3dLock);
-    bool allHandled = isDone(fnMap, g_hookedMapFns) &&
+    bool allHandled = isDone(fnDraw, g_hookedDrawFns) && isDone(fnDrawInstanced, g_hookedDrawInstancedFns) &&
+                      isDone(fnMap, g_hookedMapFns) &&
                       isDone(fnUnmap, g_hookedUnmapFns) &&
                       isDone(fnVs, g_hookedVsFns) &&
                       isDone(fnSrv, g_hookedSrvFns) &&
@@ -1067,6 +1171,8 @@ inline void HookContextMethods(ID3D11DeviceContext* ctx) {
     AcquireSRWLockExclusive(&g_d3dLock);
     EnsureMinHookLocked();
     if (g_mhInitialized) {
+        InstallDetourSlotLocked(fnDraw, g_hookedDrawFns, g_drawOrigs, g_drawCount, &GetDrawDetourFn);
+        InstallDetourSlotLocked(fnDrawInstanced, g_hookedDrawInstancedFns, g_drawInstancedOrigs, g_drawInstancedCount, &GetDrawInstancedDetourFn);
         InstallDetourSlotLocked(fnMap, g_hookedMapFns, g_mapOrigs, g_mapCount, &GetMapDetourFn, "MinHook detoured d3d11 Map");
         InstallDetourSlotLocked(fnUnmap, g_hookedUnmapFns, g_unmapOrigs, g_unmapCount, &GetUnmapDetourFn);
         InstallDetourSlotLocked(fnVs, g_hookedVsFns, g_vsOrigs, g_vsCount, &GetVsDetourFn);
@@ -1086,6 +1192,7 @@ inline HRESULT STDMETHODCALLTYPE Hooked_CreateBuffer(
     if (SUCCEEDED(hr) && desc && ppBuffer && *ppBuffer) {
         AcquireSRWLockExclusive(&g_d3dLock);
         g_monoBufferByteWidths.erase(*ppBuffer);
+        g_quadBufferGeneration.erase(*ppBuffer);
         ReleaseSRWLockExclusive(&g_d3dLock);
         if ((desc->MiscFlags & D3D11_RESOURCE_MISC_BUFFER_STRUCTURED) && orig.getImmediateContext) {
             ID3D11DeviceContext* ctx = nullptr;
@@ -1104,10 +1211,12 @@ inline HRESULT STDMETHODCALLTYPE Hooked_CreateVertexShader(
     HRESULT hr = orig.createVertexShader(self, pShaderBytecode, bytecodeLength, pClassLinkage, ppVertexShader);
     if (g_hookDepth > 0) return hr;
     if (SUCCEEDED(hr) && ppVertexShader && *ppVertexShader) {
-        BufferKind kind = InspectVertexShader(pShaderBytecode, bytecodeLength);
+        UINT quadSlot = D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
+        BufferKind kind = InspectVertexShader(pShaderBytecode, bytecodeLength, &quadSlot);
         AcquireSRWLockExclusive(&g_d3dLock);
         if (kind != BufferKind::Unknown) {
             g_vsKinds[*ppVertexShader] = kind;
+            if (kind == BufferKind::Quads) g_quadShaderSlots[*ppVertexShader] = quadSlot;
         } else {
             g_vsKinds.erase(*ppVertexShader);
         }
@@ -1203,6 +1312,10 @@ inline void HookDeviceVtable(ID3D11Device* dev) {
 
 inline void TrackSwapChainBackBuffer(IDXGISwapChain* sc) {
     if (!sc) return;
+    DXGI_SWAP_CHAIN_DESC description{};
+    if (SUCCEEDED(sc->GetDesc(&description)) && description.OutputWindow) {
+        AcquireSRWLockExclusive(&g_d3dLock); g_swapChainWindows[sc] = description.OutputWindow; ReleaseSRWLockExclusive(&g_d3dLock);
+    }
     ID3D11Texture2D* bb = nullptr;
     if (SUCCEEDED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb))) && bb) {
         D3D11_TEXTURE2D_DESC td{};
@@ -1212,6 +1325,8 @@ inline void TrackSwapChainBackBuffer(IDXGISwapChain* sc) {
             auto prevIt = g_swapChainCurrentBB.find(sc);
             if (prevIt != g_swapChainCurrentBB.end() && prevIt->second != bb) {
                 g_swapChainBackBuffers.erase(prevIt->second);
+                g_frameEvidence.erase(prevIt->second);
+                g_frameEvidence.erase(bb);
             }
             g_swapChainCurrentBB[sc] = bb;
             g_swapChainBackBuffers.insert(bb);
@@ -1226,7 +1341,49 @@ inline void TrackSwapChainBackBuffer(IDXGISwapChain* sc) {
     }
 }
 
+inline void AcknowledgeFrame(IDXGISwapChain* swapchain, ID3D11Resource* buffer, HRESULT result, UINT flags, uint64_t generation) {
+    if (!generation || generation != g_generation.load() || (flags & DXGI_PRESENT_TEST)) return;
+    DXGI_SWAP_CHAIN_DESC description{};
+    HWND window = SUCCEEDED(swapchain->GetDesc(&description)) ? description.OutputWindow : nullptr;
+    if (!window) {
+        AcquireSRWLockShared(&g_d3dLock); const auto known = g_swapChainWindows.find(swapchain);
+        if (known != g_swapChainWindows.end()) window = known->second; ReleaseSRWLockShared(&g_d3dLock);
+    }
+    const HWND selected = g_statusWindow.load();
+    // An unassociated composition swapchain must not inherit a guessed main HWND.
+    if (!selected) { g_frameWaitReason.store("no-selected-window"); return; }
+    if (!window) { g_frameWaitReason.store("unassociated-composition"); return; }
+    if (window != selected) { g_frameWaitReason.store("different-window"); return; }
+    DWORD owner = 0; GetWindowThreadProcessId(window, &owner); RECT bounds{};
+    if (owner != GetCurrentProcessId() || !IsWindowVisible(window) || IsIconic(window) ||
+        !GetClientRect(window, &bounds) || bounds.right <= 0 || bounds.bottom <= 0) return;
+    FrameEvidence evidence;
+    AcquireSRWLockExclusive(&g_d3dLock);
+    const auto found = g_frameEvidence.find(buffer);
+    if (found != g_frameEvidence.end()) { evidence = found->second; g_frameEvidence.erase(found); }
+    ReleaseSRWLockExclusive(&g_d3dLock);
+    if (FAILED(result)) {
+        g_presentedGeneration.store(0); g_presentErrorHr.store(result); g_presentErrorGeneration.store(generation); return;
+    }
+    if (result != S_OK) return;
+    if (g_requiresWallpaper.load() && evidence.imageRevision == generation && evidence.image == g_requiredImageGeneration.load() && evidence.imageError) {
+        g_presentedGeneration.store(0); g_primaryImageErrorCode.store(evidence.imageError); g_primaryImageErrorHr.store(evidence.imageHr);
+        g_primaryImageErrorGeneration.store(generation); return;
+    }
+    if (g_requiresQuads.load() && evidence.quad != generation) { g_frameWaitReason.store("no-current-quad-draw"); return; }
+    if (g_requiresWallpaper.load() && (evidence.wallpaper != generation || evidence.image != g_requiredImageGeneration.load())) { g_frameWaitReason.store("no-current-wallpaper-draw"); return; }
+    if (generation == g_generation.load()) {
+        g_presentErrorGeneration.store(0); g_primaryImageErrorGeneration.store(0); g_frameWaitReason.store("presented"); g_presentedGeneration.store(generation);
+    }
+}
+inline ID3D11Resource* CaptureBackbuffer(IDXGISwapChain* swapchain) {
+    ID3D11Texture2D* texture = nullptr;
+    swapchain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&texture));
+    return texture;
+}
+
 inline HRESULT STDMETHODCALLTYPE Hooked_SwapChainPresent(IDXGISwapChain* self, UINT syncInterval, UINT flags) {
+    g_presentCalls.fetch_add(1, std::memory_order_relaxed);
     void** vtbl = *reinterpret_cast<void***>(self);
     PFN_SwapChainPresent orig = nullptr;
     AcquireSRWLockShared(&g_d3dLock);
@@ -1245,11 +1402,34 @@ inline HRESULT STDMETHODCALLTYPE Hooked_SwapChainPresent(IDXGISwapChain* self, U
         if (ctx) { HookContextMethods(ctx); ctx->Release(); }
         dev->Release();
     }
-    return orig ? orig(self, syncInterval, flags) : S_OK;
+    const uint64_t generation = g_generation.load();
+    ID3D11Resource* buffer = CaptureBackbuffer(self);
+    const HRESULT result = orig ? orig(self, syncInterval, flags) : E_FAIL;
+    AcknowledgeFrame(self, buffer, result, flags, generation);
+    if (buffer) buffer->Release();
+    return result;
+}
+
+inline HRESULT STDMETHODCALLTYPE Hooked_SwapChainPresent1(IDXGISwapChain1* self, UINT syncInterval, UINT flags, const DXGI_PRESENT_PARAMETERS* parameters) {
+    g_present1Calls.fetch_add(1, std::memory_order_relaxed);
+    void** table = *reinterpret_cast<void***>(self);
+    PFN_SwapChainPresent1 original = nullptr;
+    AcquireSRWLockShared(&g_d3dLock);
+    auto entry = g_present1Origs.find(table);
+    if (entry != g_present1Origs.end()) original = entry->second;
+    ReleaseSRWLockShared(&g_d3dLock);
+    TrackSwapChainBackBuffer(self);
+    const uint64_t generation = g_generation.load();
+    ID3D11Resource* buffer = CaptureBackbuffer(self);
+    const HRESULT result = original ? original(self, syncInterval, flags, parameters) : E_FAIL;
+    AcknowledgeFrame(self, buffer, result, flags, generation);
+    if (buffer) buffer->Release();
+    return result;
 }
 
 inline void HookSwapChainVtable(IDXGISwapChain* sc) {
     if (!sc) return;
+    AcquireSRWLockExclusive(&g_d3dLock); g_swapChainWindows.erase(sc); ReleaseSRWLockExclusive(&g_d3dLock);
     TrackSwapChainBackBuffer(sc);
     void** vtbl = *reinterpret_cast<void***>(sc);
     AcquireSRWLockExclusive(&g_d3dLock);
@@ -1260,6 +1440,38 @@ inline void HookSwapChainVtable(IDXGISwapChain* sc) {
         }
     }
     ReleaseSRWLockExclusive(&g_d3dLock);
+    IDXGISwapChain1* version1 = nullptr;
+    if (SUCCEEDED(sc->QueryInterface(__uuidof(IDXGISwapChain1), reinterpret_cast<void**>(&version1))) && version1) {
+        void** table1 = *reinterpret_cast<void***>(version1);
+        AcquireSRWLockExclusive(&g_d3dLock);
+        if (g_present1Origs.find(table1) == g_present1Origs.end()) {
+            void* previous = nullptr;
+            if (PatchSlot(table1, kIdxSwapChainPresent1, reinterpret_cast<void*>(&Hooked_SwapChainPresent1), previous)) g_present1Origs[table1] = reinterpret_cast<PFN_SwapChainPresent1>(previous);
+        }
+        ReleaseSRWLockExclusive(&g_d3dLock);
+        version1->Release();
+    }
+}
+
+inline HRESULT STDMETHODCALLTYPE Hooked_CreateSwapChain(
+    IDXGIFactory* self, IUnknown* device, DXGI_SWAP_CHAIN_DESC* description, IDXGISwapChain** output) {
+    const auto table = *reinterpret_cast<void***>(self);
+    PFN_CreateSwapChain original = nullptr;
+    AcquireSRWLockShared(&g_d3dLock);
+    const auto found = g_factoryOrigs.find(table);
+    if (found != g_factoryOrigs.end()) original = found->second.createLegacy;
+    ReleaseSRWLockShared(&g_d3dLock);
+    if (!original) return E_FAIL;
+    const HRESULT result = original(self,device,description,output);
+    if (SUCCEEDED(result) && output && *output) {
+        g_legacyChains.fetch_add(1); HookSwapChainVtable(*output);
+        if (description && description->OutputWindow) {
+            AcquireSRWLockExclusive(&g_d3dLock);
+            g_swapChainWindows[*output] = description->OutputWindow;
+            ReleaseSRWLockExclusive(&g_d3dLock);
+        }
+    }
+    return result;
 }
 
 inline HRESULT STDMETHODCALLTYPE Hooked_CreateSwapChainForHwnd(
@@ -1275,7 +1487,7 @@ inline HRESULT STDMETHODCALLTYPE Hooked_CreateSwapChainForHwnd(
     if (!orig.createForHwnd) return E_FAIL;
 
     HRESULT hr = orig.createForHwnd(self, pDevice, hWnd, pDesc, pFullscreenDesc, pRestrictToOutput, ppSwapChain);
-    if (SUCCEEDED(hr) && ppSwapChain && *ppSwapChain) HookSwapChainVtable(*ppSwapChain);
+    if (SUCCEEDED(hr) && ppSwapChain && *ppSwapChain) { g_hwndChains.fetch_add(1); HookSwapChainVtable(*ppSwapChain); }
     return hr;
 }
 
@@ -1291,29 +1503,68 @@ inline HRESULT STDMETHODCALLTYPE Hooked_CreateSwapChainForComposition(
     if (!orig.createForComp) return E_FAIL;
 
     HRESULT hr = orig.createForComp(self, pDevice, pDesc, pRestrictToOutput, ppSwapChain);
-    if (SUCCEEDED(hr) && ppSwapChain && *ppSwapChain) HookSwapChainVtable(*ppSwapChain);
+    if (SUCCEEDED(hr) && ppSwapChain && *ppSwapChain) { g_compositionChains.fetch_add(1); HookSwapChainVtable(*ppSwapChain); }
     return hr;
 }
 
-inline void HookDxgiFactory(IUnknown* unk) {
-    if (!unk) return;
-    IDXGIFactory2* f2 = nullptr;
-    if (FAILED(unk->QueryInterface(__uuidof(IDXGIFactory2), reinterpret_cast<void**>(&f2))) || !f2) return;
-    void** vtbl = *reinterpret_cast<void***>(f2);
+inline void HookDxgiFactoryTable(IUnknown* factory, bool modern = true) {
+    if (!factory) return;
+    void** vtbl = *reinterpret_cast<void***>(factory);
     AcquireSRWLockExclusive(&g_d3dLock);
-    if (g_factoryOrigs.find(vtbl) == g_factoryOrigs.end()) {
-        FactoryOrigVtbl orig{};
-        void* p1 = nullptr;
-        void* p2 = nullptr;
-        if (PatchSlot(vtbl, kIdxFactoryCreateSwapChainForHwnd, reinterpret_cast<void*>(&Hooked_CreateSwapChainForHwnd), p1) &&
-            PatchSlot(vtbl, kIdxFactoryCreateSwapChainForComposition, reinterpret_cast<void*>(&Hooked_CreateSwapChainForComposition), p2)) {
-            orig.createForHwnd = reinterpret_cast<PFN_CreateSwapChainForHwnd>(p1);
-            orig.createForComp = reinterpret_cast<PFN_CreateSwapChainForComposition>(p2);
-            g_factoryOrigs[vtbl] = orig;
-        }
+    const auto existing = g_factoryOrigs.find(vtbl);
+    FactoryOrigVtbl orig = existing != g_factoryOrigs.end() ? existing->second : FactoryOrigVtbl{};
+    bool attempted = false, succeeded = true;
+    if (!orig.legacyAttempted) {
+        attempted = true; orig.legacyAttempted = true;
+        orig.createLegacy = reinterpret_cast<PFN_CreateSwapChain>(vtbl[kIdxFactoryCreateSwapChain]);
+        if (!orig.createLegacy || orig.createLegacy == &Hooked_CreateSwapChain) { orig.createLegacy = nullptr; succeeded = false; }
+        else { void* previous = nullptr; const bool patched = PatchSlot(vtbl,kIdxFactoryCreateSwapChain,reinterpret_cast<void*>(&Hooked_CreateSwapChain),previous);
+            if (patched) orig.createLegacy = reinterpret_cast<PFN_CreateSwapChain>(previous); else succeeded = false; }
+    }
+    // Base Factory/Factory1 tables are shorter. Read slots15/24 only after a
+    // successful QueryInterface for a Factory2-or-newer interface.
+    if (modern && !orig.modernAttempted) {
+        attempted = true; orig.modernAttempted = true;
+        orig.createForHwnd = reinterpret_cast<PFN_CreateSwapChainForHwnd>(vtbl[kIdxFactoryCreateSwapChainForHwnd]);
+        orig.createForComp = reinterpret_cast<PFN_CreateSwapChainForComposition>(vtbl[kIdxFactoryCreateSwapChainForComposition]);
+        if (!orig.createForHwnd || orig.createForHwnd == &Hooked_CreateSwapChainForHwnd) { orig.createForHwnd = nullptr; succeeded = false; }
+        else { void* previous = nullptr; const bool patched = PatchSlot(vtbl,kIdxFactoryCreateSwapChainForHwnd,reinterpret_cast<void*>(&Hooked_CreateSwapChainForHwnd),previous);
+            if (patched) orig.createForHwnd = reinterpret_cast<PFN_CreateSwapChainForHwnd>(previous); else succeeded = false; }
+        if (!orig.createForComp || orig.createForComp == &Hooked_CreateSwapChainForComposition) { orig.createForComp = nullptr; succeeded = false; }
+        else { void* previous = nullptr; const bool patched = PatchSlot(vtbl,kIdxFactoryCreateSwapChainForComposition,reinterpret_cast<void*>(&Hooked_CreateSwapChainForComposition),previous);
+            if (patched) orig.createForComp = reinterpret_cast<PFN_CreateSwapChainForComposition>(previous); else succeeded = false; }
+    }
+    if (attempted) {
+        // Publish per-table originals even after a partial patch, while callers
+        // are still blocked on this lock. Never re-hook an attempted slot.
+        g_factoryOrigs[vtbl] = orig;
+        if (succeeded) { g_factoryHooks.fetch_add(1); Log("Hooked DXGI factory swapchain methods on an observed interface table"); }
+        else { g_factoryHookFailures.fetch_add(1); Log("DXGI factory table patch incomplete; original forwarding retained"); }
     }
     ReleaseSRWLockExclusive(&g_d3dLock);
-    f2->Release();
+}
+inline void HookDxgiFactory(IUnknown* unk) {
+    if (!unk) return;
+    g_factoryHookAttempts.fetch_add(1);
+    const IID interfaces[] = {
+        __uuidof(IDXGIFactory2), __uuidof(IDXGIFactory3), __uuidof(IDXGIFactory4),
+        __uuidof(IDXGIFactory5), __uuidof(IDXGIFactory6), __uuidof(IDXGIFactory7)
+    };
+    bool supported = false;
+    for (const auto& iid : interfaces) {
+        IUnknown* view = nullptr;
+        if (SUCCEEDED(unk->QueryInterface(iid, reinterpret_cast<void**>(&view))) && view) {
+            supported = true; HookDxgiFactoryTable(view,true); view->Release();
+        }
+    }
+    const IID legacyInterfaces[] = { __uuidof(IDXGIFactory), __uuidof(IDXGIFactory1) };
+    for (const auto& iid : legacyInterfaces) {
+        IUnknown* view = nullptr;
+        if (SUCCEEDED(unk->QueryInterface(iid,reinterpret_cast<void**>(&view))) && view) {
+            supported = true; HookDxgiFactoryTable(view,false); view->Release();
+        }
+    }
+    if (!supported) { g_factoryHookFailures.fetch_add(1); Log("The observed DXGI object exposes no supported factory interface"); }
 }
 
 inline HRESULT WINAPI Hooked_CreateDXGIFactory1(REFIID riid, void** ppFactory) {
@@ -1338,6 +1589,21 @@ inline HRESULT WINAPI Hooked_D3D11CreateDevice(
         pAdapter, driverType, software, flags, pFeatureLevels, featureLevels,
         sdkVersion, ppDevice, pFeatureLevel, ppImmediateContext);
     if (SUCCEEDED(hr) && ppDevice && *ppDevice) {
+        // Phoenix can resolve its factory entry point dynamically. Bind the
+        // actual device's parent factory before it creates any swapchains, too.
+        IDXGIDevice* dxgiDevice = nullptr;
+        if (SUCCEEDED((*ppDevice)->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgiDevice))) && dxgiDevice) {
+            IDXGIAdapter* adapter = nullptr;
+            if (SUCCEEDED(dxgiDevice->GetAdapter(&adapter)) && adapter) {
+                IDXGIFactory* factory = nullptr;
+                if (SUCCEEDED(adapter->GetParent(__uuidof(IDXGIFactory), reinterpret_cast<void**>(&factory))) && factory) {
+                    HookDxgiFactory(factory);
+                    factory->Release();
+                }
+                adapter->Release();
+            }
+            dxgiDevice->Release();
+        }
         HookDeviceVtable(*ppDevice);
         ID3D11DeviceContext* ctx = (ppImmediateContext && *ppImmediateContext) ? *ppImmediateContext : nullptr;
         ID3D11DeviceContext* ownedCtx = nullptr;
@@ -1359,14 +1625,43 @@ inline HRESULT WINAPI Hooked_D3D11CreateDevice(
 
 inline void SetLogCallback(LogFn fn) { detail::g_log = fn; }
 
-inline void SetActiveTheme(const phoenix_theme::Theme& theme, float wallpaperOpacity) {
+inline void SetActiveTheme(const phoenix_theme::Theme& theme, float wallpaperOpacity, uint64_t generation = 0) {
     AcquireSRWLockExclusive(&detail::g_themeLock);
     detail::g_theme = theme;
+    detail::g_theme.runtime_generation = generation;
     detail::g_effectiveWallpaperOpacity = wallpaperOpacity;
+    const auto resource = phoenix_wallpaper::GetResourceState();
+    detail::g_requiredImageGeneration.store(resource.generation);
+    detail::g_requiresWallpaper.store(resource.loaded);
+    detail::g_requiresQuads.store(theme.active);
+    AcquireSRWLockExclusive(&detail::g_d3dLock);
+    detail::g_frameEvidence.clear();
+    detail::g_quadBufferGeneration.clear();
+    ReleaseSRWLockExclusive(&detail::g_d3dLock);
+    detail::g_primaryImageErrorGeneration.store(0);
+    detail::g_presentedGeneration.store(0);
+    detail::g_presentErrorGeneration.store(0);
+    detail::g_generation.store(generation);
     ReleaseSRWLockExclusive(&detail::g_themeLock);
     if (theme.active || phoenix_wallpaper::HasLoadedWallpaper()) {
         InterlockedExchange(&detail::g_diagQuadLogs, 2);
     }
+}
+
+inline void SetPresentationWindow(HWND window) { detail::g_statusWindow.store(window); }
+inline std::string PresentationDiagnosticsJson() {
+    return "{\"presentCalls\":" + std::to_string(detail::g_presentCalls.load()) + ",\"present1Calls\":" + std::to_string(detail::g_present1Calls.load()) +
+        ",\"factoryHookAttempts\":" + std::to_string(detail::g_factoryHookAttempts.load()) + ",\"factoryHooks\":" + std::to_string(detail::g_factoryHooks.load()) + ",\"factoryHookFailures\":" + std::to_string(detail::g_factoryHookFailures.load()) +
+        ",\"hwndSwapchains\":" + std::to_string(detail::g_hwndChains.load()) + ",\"compositionSwapchains\":" + std::to_string(detail::g_compositionChains.load()) +
+        ",\"legacySwapchains\":" + std::to_string(detail::g_legacyChains.load()) +
+        ",\"selectedWindow\":" + (detail::g_statusWindow.load() ? "true" : "false") + ",\"waitReason\":\"" + detail::g_frameWaitReason.load() + "\"}";
+}
+inline bool HasPresented(uint64_t generation) { return generation && detail::g_presentedGeneration.load() == generation; }
+inline HRESULT PresentationError(uint64_t generation) { return detail::g_presentErrorGeneration.load() == generation ? detail::g_presentErrorHr.load() : S_OK; }
+inline int WallpaperFrameError(uint64_t generation, HRESULT* hr) {
+    if (detail::g_primaryImageErrorGeneration.load() != generation) return 0;
+    if (hr) *hr = detail::g_primaryImageErrorHr.load();
+    return detail::g_primaryImageErrorCode.load();
 }
 
 inline void* GetCreateDeviceHookPtr() { return reinterpret_cast<void*>(&detail::Hooked_D3D11CreateDevice); }

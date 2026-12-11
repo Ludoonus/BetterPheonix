@@ -1,7 +1,7 @@
 import { COLOR_KEYS, PRESETS, cloneTheme, validateTheme } from '/theme.mjs';
 
 const $ = id => document.getElementById(id);
-const token = document.querySelector('meta[name="betterpheonix-token"]').content;
+const token = document.querySelector('meta[name="betterphoenix-token"]').content;
 const names = { rail: 'Server rail', sidebar: 'Sidebar', chat: 'Chat', elevated: 'Cards', accent: 'Accent', border: 'Borders', text: 'Text', muted: 'Muted text' };
 let theme = cloneTheme();
 let savedFingerprint = '';
@@ -18,7 +18,7 @@ function dirty() {
 }
 async function api(route, { method = 'GET', value, body } = {}) {
   const response = await fetch(route, {
-    method, headers: { 'X-BetterPheonix-Token': token, ...(value !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+    method, headers: { 'X-BetterPhoenix-Token': token, ...(value !== undefined ? { 'Content-Type': 'application/json' } : {}) },
     body: value !== undefined ? JSON.stringify(value) : body,
   });
   const data = await response.json();
@@ -113,7 +113,7 @@ $('export-native').addEventListener('click', () => action(async () => {
 $('export-json').addEventListener('click', () => action(async () => {
   const data = validateTheme(theme);
   const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2) + '\n'], { type: 'application/json' }));
-  const link = document.createElement('a'); link.href = url; link.download = 'betterpheonix.theme.json'; link.click();
+  const link = document.createElement('a'); link.href = url; link.download = 'betterphoenix.theme.json'; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   status('Theme JSON downloaded · background images stay in this project');
 }));
@@ -148,7 +148,7 @@ window.addEventListener('beforeunload', event => { if (savedFingerprint && finge
 try {
   const state = await api('/api/state');
   theme = validateTheme(state.theme); savedFingerprint = fingerprint(); renderControls();
-  $('runtime-state').textContent = state.runtimeObservation?.paletteVerified ? 'Your first Phoenix theme is working.' : state.runtimeBuilt ? 'Native renderer built. Full UI check pending.' : 'Your native theme starts here.';
-  $('runtime-description').textContent = state.runtimeObservation?.paletteVerified ? 'Ember colors were verified in your native Phoenix client. Save updates the theme while that client is running. Wallpaper appearance and broader screens need further checks.' : 'Save prepares your colors and background for Windows Phoenix. Desktop Phoenix must be available before we can verify it inside Discord.';
+  $('runtime-state').textContent = state.runtimeStatus?.presented ? 'The renderer presented your saved revision.' : state.runtimeStatus?.connected ? 'Renderer connected; native changes are pending.' : 'No live renderer acknowledgement.';
+  $('runtime-description').textContent = state.runtimeStatus?.message ?? 'Save writes theme files. Start a compatible renderer to verify native application.';
   status('Ready · changes stay on this computer');
 } catch (error) { renderControls(); status(error.message, 'error'); }

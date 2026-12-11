@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" fill="none" role="img" aria-labelledby="title desc">
-  <title id="title">BetterPheonix — Make Phoenix yours.</title>
+  <title id="title">BetterPhoenix — Make Phoenix yours.</title>
   <desc id="desc">Native customization for Discord Phoenix. Ember and lavender phoenix branding on a dark background.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1280" y2="360" gradientUnits="userSpaceOnUse"><stop stop-color="#211A27"/><stop offset="1" stop-color="#141116"/></linearGradient>
@@ -15,7 +15,7 @@
     <path d="M48 73L64 84L80 73L71 92L64 108L57 92L48 73Z" fill="#BA9AE6"/>
   </g>
   <text x="300" y="120" fill="#C2ADF4" font-family="Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" letter-spacing="4">BUILT FOR NATIVE DISCORD</text>
-  <text x="295" y="188" fill="#F8F2ED" font-family="Segoe UI,Arial,sans-serif" font-size="64" font-weight="700" letter-spacing="-2">BetterPheonix</text>
+  <text x="295" y="188" fill="#F8F2ED" font-family="Segoe UI,Arial,sans-serif" font-size="64" font-weight="700" letter-spacing="-2">BetterPhoenix</text>
   <text x="300" y="232" fill="#F4B18B" font-family="Segoe UI,Arial,sans-serif" font-size="27" font-weight="400">Make Phoenix yours.</text>
   <circle cx="1185" cy="88" r="4" fill="#F4B18B"/>
   <path d="M1173 88H1197M1185 76V100" stroke="#F4B18B" stroke-opacity=".7"/>

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { CAPABILITIES, PRESETS, validateTheme } from './theme.mjs';
 import { loadTheme, saveTheme, exportTheme, resolveAsset } from './storage.mjs';
 import { inspectClients, saveInspection } from './inspect.mjs';
+import { readNativeStatus } from './native-status.mjs';
 
 const sourceRoot = fileURLToPath(new URL('../', import.meta.url));
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -56,14 +57,14 @@ export async function createStudioServer({ projectRoot = sourceRoot, port = 4317
       const url = new URL(req.url, origin);
       if (!['GET', 'PUT', 'POST'].includes(req.method)) return reply(405, { error: 'Method not allowed.' });
       if (req.method !== 'GET') {
-        const supplied = Buffer.from(req.headers['x-betterpheonix-token'] ?? '');
+        const supplied = Buffer.from(req.headers['x-betterphoenix-token'] ?? '');
         const expected = Buffer.from(token);
         if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return reply(403, { error: 'Refresh the editor before saving.' });
       }
       if (req.method === 'GET' && url.pathname === '/api/state') {
-        const runtimeBuilt = (await Promise.all(['betterpheonix-native.exe', 'phoenix-themes.dll'].map(name => stat(path.join(projectRoot, 'build/native/dist', name)).then(() => true, () => false)))).every(Boolean);
+        const runtimeBuilt = (await Promise.all(['betterphoenix-native.exe', 'phoenix-themes.dll'].map(name => stat(path.join(projectRoot, 'build/native/dist', name)).then(() => true, () => false)))).every(Boolean);
         const runtimeObservation = await readFile(path.join(projectRoot, '.local/reports/native-runtime.json'), 'utf8').then(text => JSON.parse(text).summary, () => null);
-        return reply(200, { theme: await loadTheme(projectRoot), presets: PRESETS, capabilities: CAPABILITIES, runtimeBuilt, runtimeObservation });
+        return reply(200, { theme: await loadTheme(projectRoot), presets: PRESETS, capabilities: CAPABILITIES, runtimeBuilt, runtimeObservation, runtimeStatus: await readNativeStatus(projectRoot) });
       }
       if (req.method === 'PUT' && url.pathname === '/api/theme') {
         const theme = validateTheme(JSON.parse((await body(req, 64 * 1024)).toString('utf8')));

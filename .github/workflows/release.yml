@@ -1,0 +1,50 @@
+name: Release desktop
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Require the tag to match the desktop version
+        shell: pwsh
+        run: node scripts/verify-release.mjs --tag "$env:GITHUB_REF_NAME"
+      - name: Check source and documentation
+        run: npm run check && npm run docs:check && npm test
+      - name: Build and test native desktop, renderer and updater
+        run: npm run build:desktop
+      - name: Verify update assets
+        shell: pwsh
+        run: node scripts/verify-release.mjs --tag "$env:GITHUB_REF_NAME" --dist build/desktop/dist
+      - name: Package the portable desktop
+        shell: pwsh
+        run: Compress-Archive -Path build/desktop/dist/* -DestinationPath build/desktop/BetterPhoenix-windows-x64.zip
+      - name: Publish verified release files
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $releaseAssets = @(Get-ChildItem -LiteralPath build/desktop/dist -File | ForEach-Object { $_.FullName })
+          $releaseAssets += (Resolve-Path -LiteralPath build/desktop/BetterPhoenix-windows-x64.zip).Path
+          gh release create $env:GITHUB_REF_NAME @releaseAssets --verify-tag --generate-notes --title "BetterPhoenix $env:GITHUB_REF_NAME"

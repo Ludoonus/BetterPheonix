@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "BetterPheonix theme v1",
+  "title": "BetterPhoenix theme v1",
   "type": "object",
   "required": [
     "schemaVersion",

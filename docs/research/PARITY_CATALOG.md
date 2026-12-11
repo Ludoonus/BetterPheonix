@@ -1,6 +1,6 @@
 # BetterDiscord and Vencord capability catalogue
 
-As of **2026-12-10, America/New_York**. This is a planning snapshot, not a claim that the listed features work in BetterPheonix.
+As of **2026-12-10, America/New_York**. This is a planning snapshot, not a claim that the listed features work in BetterPhoenix.
 
 ## Scope and evidence
 
@@ -27,11 +27,11 @@ BetterDiscord addons carry metadata, expose lifecycle hooks and can supply setti
 
 Vencord bundles its standard plugins, exposes QuickCSS and themes, and offers optional settings synchronization. Its plugin definitions include lifecycle, dependencies, restart requirements, settings, commands, Flux event handlers and UI extension points. Its manager registers and removes the relevant hooks as plugins start and stop. [Pinned README](https://github.com/Vendicated/Vencord/blob/d2ca11f59747f1c4fb7c10a3fee62c2ef40186f2/README.md), [plugin definition](https://github.com/Vendicated/Vencord/blob/d2ca11f59747f1c4fb7c10a3fee62c2ef40186f2/src/utils/types.ts), [manager](https://github.com/Vendicated/Vencord/blob/d2ca11f59747f1c4fb7c10a3fee62c2ef40186f2/src/api/PluginManager.ts).
 
-Vencord's extension surfaces include message events, message accessory/decorations, message action buttons, chat buttons, member decorators, notices, notifications, profile badges, server list hooks, context menus, commands, storage and settings. Custom Vencord plugins live under `src/userplugins` and currently require a source rebuild; that is different from BetterDiscord's single-file addon workflow. BetterPheonix should support local third-party packages directly rather than requiring users to rebuild the host for every plugin. [API source](https://github.com/Vendicated/Vencord/blob/d2ca11f59747f1c4fb7c10a3fee62c2ef40186f2/src/api/index.ts), [developer overview](https://docs.vencord.dev/plugins/common/), [custom plugins](https://docs.vencord.dev/installing/custom-plugins/).
+Vencord's extension surfaces include message events, message accessory/decorations, message action buttons, chat buttons, member decorators, notices, notifications, profile badges, server list hooks, context menus, commands, storage and settings. Custom Vencord plugins live under `src/userplugins` and currently require a source rebuild; that is different from BetterDiscord's single-file addon workflow. BetterPhoenix should support local third-party packages directly rather than requiring users to rebuild the host for every plugin. [API source](https://github.com/Vendicated/Vencord/blob/d2ca11f59747f1c4fb7c10a3fee62c2ef40186f2/src/api/index.ts), [developer overview](https://docs.vencord.dev/plugins/common/), [custom plugins](https://docs.vencord.dev/installing/custom-plugins/).
 
 ## Feature families and native delivery gates
 
-These are proposed BetterPheonix work packages inferred from the upstream surfaces. `P0` repairs the appearance baseline; `P1` provides the requested plugin path; `P2` expands coverage. Every native item needs its own capability check and acceptance evidence.
+These are proposed BetterPhoenix work packages inferred from the upstream surfaces. `P0` repairs the appearance baseline; `P1` provides the requested plugin path; `P2` expands coverage. Every native item needs its own capability check and acceptance evidence.
 
 | Stable backlog ID | Coverage to aim for | Phoenix dependency and acceptance gate |
 | --- | --- | --- |
@@ -78,6 +78,6 @@ Core plugin entries are recorded separately because their packaging differs. Int
 
 BetterDiscord's pinned project licence is [Apache-2.0](https://github.com/BetterDiscord/BetterDiscord/blob/8ee45aefd439a83264c0c1884bf4c55a88ee0375/LICENSE). Vencord's [licence file](https://github.com/Vendicated/Vencord/blob/d2ca11f59747f1c4fb7c10a3fee62c2ef40186f2/LICENSE) and [source headers](https://github.com/Vendicated/Vencord/blob/d2ca11f59747f1c4fb7c10a3fee62c2ef40186f2/src/utils/types.ts) identify GPL version 3 or later for the inspected code. Individual third-party plugins and assets can have separate terms.
 
-Before copying or adapting upstream implementation or assets into distributed BetterPheonix packages, record the applicable licence, attribution and distribution decision. The root Apache-2.0 licence does not relicense copied upstream code. This catalogue records behavior, source names and planning requirements; it does not import upstream implementation into the running app.
+Before copying or adapting upstream implementation or assets into distributed BetterPhoenix packages, record the applicable licence, attribution and distribution decision. The root Apache-2.0 licence does not relicense copied upstream code. This catalogue records behavior, source names and planning requirements; it does not import upstream implementation into the running app.
 
 The product target is broad functional coverage with an open custom-plugin surface. Unchanged loading of arbitrary BetterDiscord/Vencord plugins, arbitrary CSS selector support and blanket compatibility across every Phoenix update are **unproven** and must remain separate from that goal.

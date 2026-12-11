@@ -1,4 +1,4 @@
-# BetterPheonix product goal
+# BetterPhoenix product goal
 
 As of **2026-12-10, America/New_York**. Execution status and dependencies live in [PLAN.md](PLAN.md).
 
@@ -41,3 +41,7 @@ Third-party plugin catalogs keep changing, and custom code is unbounded. Full co
 - Custom plugin host and the requested trio: **not implemented**.
 
 See [the current editor audit](research/CURRENT_EDITOR_GAPS.md), [native audit](research/CURRENT_NATIVE_GAPS.md), [priority plugin specifications](research/PRIORITY_PLUGINS.md), and [reference catalog](research/PARITY_CATALOG.md). Those findings define the next implementation work.
+
+## Desktop updates
+
+Automatic desktop release checks, verified background staging and safe restart installation are required. Use the official BetterPhoenix release manifest, fixed distribution files, same-volume staging, rollback and preserved user settings. Custom-plugin updates extend the addon registry after its lifecycle exists. [UPDATES.md](UPDATES.md) records the current implementation and release contract.

@@ -267,10 +267,17 @@ int wmain(int argc, wchar_t** argv) {
         auto wpOnly = phoenix_theme::ParseThemeCss(":root { --background-image: url(\"./bg.png\"); --panel-opacity: 0.70; }");
         phoenix_theme::Hsla wpPane{0.0f, 0.0f, 0.12f, 1.0f};
         phoenix_theme::RemapQuadColor(wpOnly, wpPane, true, false, true, false, phoenix_theme::QuadRole::MainPane);
-        if (wpPane.a >= 0.5f) {
+        if (std::fabs(wpPane.a - 0.70f) > 0.01f) {
             printf("FAIL: Wallpaper-only CSS did not make MainPane translucent (got %.2f)\n", wpPane.a);
             return 1;
         }
+        phoenix_theme::Hsla alreadyTranslucent{0.0f, 0.0f, 0.12f, 0.30f};
+        phoenix_theme::RemapQuadColor(wpOnly, alreadyTranslucent, true, false, true, false, phoenix_theme::QuadRole::MainPane);
+        if (std::fabs(alreadyTranslucent.a - 0.30f) > 0.01f) {
+            printf("FAIL: Panel opacity cap made an already translucent panel opaque (got %.2f)\n", alreadyTranslucent.a);
+            return 1;
+        }
+
     }
 
     // 1b. JSON \uXXXX + key boundary safety verification

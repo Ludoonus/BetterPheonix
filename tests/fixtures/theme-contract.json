@@ -1,0 +1,642 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "name": "default",
+      "valid": true,
+      "theme": {
+        "schemaVersion": 1,
+        "name": "Ember",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "accent": "#f4a77f",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 1,
+        "wallpaper": {
+          "path": "",
+          "opacity": 0.45,
+          "panelOpacity": 0.82
+        },
+        "preview": {
+          "blur": 0,
+          "density": "comfortable",
+          "fontSize": 15
+        }
+      }
+    },
+    {
+      "name": "wallpaper-zero",
+      "valid": true,
+      "theme": {
+        "schemaVersion": 1,
+        "name": "Ember",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "accent": "#f4a77f",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 1,
+        "wallpaper": {
+          "path": "",
+          "opacity": 0,
+          "panelOpacity": 0.82
+        },
+        "preview": {
+          "blur": 0,
+          "density": "comfortable",
+          "fontSize": 15
+        }
+      }
+    },
+    {
+      "name": "wallpaper-one-percent",
+      "valid": true,
+      "theme": {
+        "schemaVersion": 1,
+        "name": "Ember",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "accent": "#f4a77f",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 1,
+        "wallpaper": {
+          "path": "",
+          "opacity": 0.01,
+          "panelOpacity": 0.82
+        },
+        "preview": {
+          "blur": 0,
+          "density": "comfortable",
+          "fontSize": 15
+        }
+      }
+    },
+    {
+      "name": "panels-zero",
+      "valid": true,
+      "theme": {
+        "schemaVersion": 1,
+        "name": "Ember",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "accent": "#f4a77f",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 1,
+        "wallpaper": {
+          "path": "",
+          "opacity": 0.45,
+          "panelOpacity": 0
+        },
+        "preview": {
+          "blur": 0,
+          "density": "comfortable",
+          "fontSize": 15
+        }
+      }
+    },
+    {
+      "name": "panels-one-percent",
+      "valid": true,
+      "theme": {
+        "schemaVersion": 1,
+        "name": "Ember",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "accent": "#f4a77f",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 1,
+        "wallpaper": {
+          "path": "",
+          "opacity": 0.45,
+          "panelOpacity": 0.01
+        },
+        "preview": {
+          "blur": 0,
+          "density": "comfortable",
+          "fontSize": 15
+        }
+      }
+    },
+    {
+      "name": "radius-zero",
+      "valid": true,
+      "theme": {
+        "schemaVersion": 1,
+        "name": "Ember",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "accent": "#f4a77f",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 0,
+        "wallpaper": {
+          "path": "",
+          "opacity": 0.45,
+          "panelOpacity": 0.82
+        },
+        "preview": {
+          "blur": 0,
+          "density": "comfortable",
+          "fontSize": 15
+        }
+      }
+    },
+    {
+      "name": "radius-two",
+      "valid": true,
+      "theme": {
+        "schemaVersion": 1,
+        "name": "Ember",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "accent": "#f4a77f",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 2,
+        "wallpaper": {
+          "path": "",
+          "opacity": 0.45,
+          "panelOpacity": 0.82
+        },
+        "preview": {
+          "blur": 0,
+          "density": "comfortable",
+          "fontSize": 15
+        }
+      }
+    },
+    {
+      "name": "unicode-name",
+      "valid": true,
+      "theme": {
+        "schemaVersion": 1,
+        "name": "Evening — café",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "accent": "#f4a77f",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 1,
+        "wallpaper": {
+          "path": "",
+          "opacity": 0.45,
+          "panelOpacity": 0.82
+        },
+        "preview": {
+          "blur": 0,
+          "density": "comfortable",
+          "fontSize": 15
+        }
+      }
+    },
+    {
+      "name": "preview-maximum",
+      "valid": true,
+      "theme": {
+        "schemaVersion": 1,
+        "name": "Ember",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "accent": "#f4a77f",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 1,
+        "wallpaper": {
+          "path": "",
+          "opacity": 0.45,
+          "panelOpacity": 0.82
+        },
+        "preview": {
+          "blur": 32,
+          "density": "compact",
+          "fontSize": 22
+        }
+      }
+    },
+    {
+      "name": "schema-version",
+      "valid": false,
+      "theme": {
+        "schemaVersion": 2,
+        "name": "Ember",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "accent": "#f4a77f",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 1,
+        "wallpaper": {
+          "path": "",
+          "opacity": 0.45,
+          "panelOpacity": 0.82
+        },
+        "preview": {
+          "blur": 0,
+          "density": "comfortable",
+          "fontSize": 15
+        }
+      }
+    },
+    {
+      "name": "missing-palette-color",
+      "valid": false,
+      "theme": {
+        "schemaVersion": 1,
+        "name": "Ember",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 1,
+        "wallpaper": {
+          "path": "",
+          "opacity": 0.45,
+          "panelOpacity": 0.82
+        },
+        "preview": {
+          "blur": 0,
+          "density": "comfortable",
+          "fontSize": 15
+        }
+      }
+    },
+    {
+      "name": "color-with-css-injection",
+      "valid": false,
+      "theme": {
+        "schemaVersion": 1,
+        "name": "Ember",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "accent": "#fff; color:red",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 1,
+        "wallpaper": {
+          "path": "",
+          "opacity": 0.45,
+          "panelOpacity": 0.82
+        },
+        "preview": {
+          "blur": 0,
+          "density": "comfortable",
+          "fontSize": 15
+        }
+      }
+    },
+    {
+      "name": "empty-name",
+      "valid": false,
+      "theme": {
+        "schemaVersion": 1,
+        "name": "   ",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "accent": "#f4a77f",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 1,
+        "wallpaper": {
+          "path": "",
+          "opacity": 0.45,
+          "panelOpacity": 0.82
+        },
+        "preview": {
+          "blur": 0,
+          "density": "comfortable",
+          "fontSize": 15
+        }
+      }
+    },
+    {
+      "name": "control-in-name",
+      "valid": false,
+      "theme": {
+        "schemaVersion": 1,
+        "name": "bad\nname",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "accent": "#f4a77f",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 1,
+        "wallpaper": {
+          "path": "",
+          "opacity": 0.45,
+          "panelOpacity": 0.82
+        },
+        "preview": {
+          "blur": 0,
+          "density": "comfortable",
+          "fontSize": 15
+        }
+      }
+    },
+    {
+      "name": "remote-wallpaper",
+      "valid": false,
+      "theme": {
+        "schemaVersion": 1,
+        "name": "Ember",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "accent": "#f4a77f",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 1,
+        "wallpaper": {
+          "path": "https://example.com/photo.png",
+          "opacity": 0.45,
+          "panelOpacity": 0.82
+        },
+        "preview": {
+          "blur": 0,
+          "density": "comfortable",
+          "fontSize": 15
+        }
+      }
+    },
+    {
+      "name": "negative-opacity",
+      "valid": false,
+      "theme": {
+        "schemaVersion": 1,
+        "name": "Ember",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "accent": "#f4a77f",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 1,
+        "wallpaper": {
+          "path": "",
+          "opacity": -0.01,
+          "panelOpacity": 0.82
+        },
+        "preview": {
+          "blur": 0,
+          "density": "comfortable",
+          "fontSize": 15
+        }
+      }
+    },
+    {
+      "name": "panel-above-one",
+      "valid": false,
+      "theme": {
+        "schemaVersion": 1,
+        "name": "Ember",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "accent": "#f4a77f",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 1,
+        "wallpaper": {
+          "path": "",
+          "opacity": 0.45,
+          "panelOpacity": 1.01
+        },
+        "preview": {
+          "blur": 0,
+          "density": "comfortable",
+          "fontSize": 15
+        }
+      }
+    },
+    {
+      "name": "boolean-opacity",
+      "valid": false,
+      "theme": {
+        "schemaVersion": 1,
+        "name": "Ember",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "accent": "#f4a77f",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 1,
+        "wallpaper": {
+          "path": "",
+          "opacity": false,
+          "panelOpacity": 0.82
+        },
+        "preview": {
+          "blur": 0,
+          "density": "comfortable",
+          "fontSize": 15
+        }
+      }
+    },
+    {
+      "name": "radius-above-two",
+      "valid": false,
+      "theme": {
+        "schemaVersion": 1,
+        "name": "Ember",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "accent": "#f4a77f",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 2.01,
+        "wallpaper": {
+          "path": "",
+          "opacity": 0.45,
+          "panelOpacity": 0.82
+        },
+        "preview": {
+          "blur": 0,
+          "density": "comfortable",
+          "fontSize": 15
+        }
+      }
+    },
+    {
+      "name": "blur-above-limit",
+      "valid": false,
+      "theme": {
+        "schemaVersion": 1,
+        "name": "Ember",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "accent": "#f4a77f",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 1,
+        "wallpaper": {
+          "path": "",
+          "opacity": 0.45,
+          "panelOpacity": 0.82
+        },
+        "preview": {
+          "blur": 33,
+          "density": "comfortable",
+          "fontSize": 15
+        }
+      }
+    },
+    {
+      "name": "font-below-limit",
+      "valid": false,
+      "theme": {
+        "schemaVersion": 1,
+        "name": "Ember",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "accent": "#f4a77f",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 1,
+        "wallpaper": {
+          "path": "",
+          "opacity": 0.45,
+          "panelOpacity": 0.82
+        },
+        "preview": {
+          "blur": 0,
+          "density": "comfortable",
+          "fontSize": 11
+        }
+      }
+    },
+    {
+      "name": "invalid-density",
+      "valid": false,
+      "theme": {
+        "schemaVersion": 1,
+        "name": "Ember",
+        "colors": {
+          "rail": "#151216",
+          "sidebar": "#1d1820",
+          "chat": "#241e27",
+          "elevated": "#302733",
+          "accent": "#f4a77f",
+          "border": "#443449",
+          "text": "#f4eaf0",
+          "muted": "#b6a4b4"
+        },
+        "radiusScale": 1,
+        "wallpaper": {
+          "path": "",
+          "opacity": 0.45,
+          "panelOpacity": 0.82
+        },
+        "preview": {
+          "blur": 0,
+          "density": "dense",
+          "fontSize": 15
+        }
+      }
+    }
+  ]
+}

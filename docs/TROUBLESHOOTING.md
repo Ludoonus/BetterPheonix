@@ -2,12 +2,16 @@
 
 Start with [Getting started](GETTING_STARTED.md) and [Current support](COMPATIBILITY.md). When reporting a problem, include the source commit, Phoenix build, selected values and the relevant error text.
 
-## The studio port is busy
+## The desktop executable is missing
+
+Run `npm run build:desktop` from the checkout, then `npm start`. No installer/downloaded binary is included in this source preview. If moving the built EXE, keep its adjacent renderer/launcher and notices together and pass `--workspace` with an existing writable workspace.
+
+## The development studio port is busy
 
 Another process may already be using port 4317. Choose an available port rather than stopping an unknown process:
 
 ```sh
-npm start -- --port 4318
+npm run studio -- --port 4318
 ```
 
 Then open the URL printed by the studio.
@@ -27,32 +31,32 @@ Run `node scripts/build-native.mjs --help` for supported options. Build logs and
 A running themed instance can hold its DLL open. Close that instance before rebuilding the default output. To run compilation checks without replacing an in-use DLL:
 
 ```sh
-node scripts/build-native.mjs --test --out-dir build/native/validation
+node scripts/build-native.mjs --desktop --test --out-dir build/desktop/validation
 ```
 
-The CLI launch path still uses `build/native/dist/`. An alternate check directory does not automatically replace it.
+`npm start` opens `build/desktop/dist/betterphoenix.exe`. An alternate check directory does not automatically replace it; launch that executable explicitly. The renderer-only CLI uses `build/native/dist/`.
 
 ## The selected executable is Electron or an installation bootstrap
 
 Run `npm run inspect` and select the actual native candidate. The small executable at the installation root launches/updates Discord; `app-*` directories can contain Electron. Native payloads use a separate versioned `phoenix-*` directory in the tested installation.
 
-Re-run the inventory after Discord updates. A previously copied path may no longer exist. BetterPheonix does not download a mirror client or force Phoenix access.
+Re-run the inventory after Discord updates. A previously copied path may no longer exist. BetterPhoenix does not download a mirror client or force Phoenix access.
 
 ## Phoenix is unavailable on this account or device
 
-Confirm the client is available through Discord's own access flow. A native executable on disk, a successful dry-run or mobile Phoenix access does not establish Windows account access. The studio can still be used independently.
+Confirm the client is available through Discord's own access flow. A native executable on disk, a successful dry-run or mobile Phoenix access does not establish Windows account access. The native manager can still edit and export themes independently.
 
 ## A saved control does not change native Discord
 
-Check whether it is [preview-only or limited](COMPATIBILITY.md#controls), that the selected native process was started through BetterPheonix, and that `.local/native/phoenix-themes.log` records the intended theme.
+Check whether it is [preview-only or limited](COMPATIBILITY.md#controls), that the selected native process was started through BetterPhoenix, and that `.local/native/phoenix-themes.log` records the intended theme.
 
-Save currently confirms local files. It does not provide a native apply receipt. Opacity ranges and rounding scope also have known mismatches; do not assume every slider value is supported just because the preview changes.
+Read the desktop footer and `.local/native/status.json`. Offline means no fresh compatible session; applying/resources-ready means the exact revision has not reached a visible frame yet. Bring the themed client into view if minimized or occluded. An error retains its diagnostic message. The receipt establishes presentation, while palette heuristics and eligible rounding still have limited scope.
 
 ## A background loads in the preview but fails natively
 
-The browser and Windows WIC decoder can support different codecs. Try an ordinary PNG or JPEG under the current 20 MiB upload limit and within the native decoder's 8192-pixel-per-axis bound. Animated images use a static frame; orientation and transparency have known gaps. A decode log alone does not prove correct compositing.
+Use the desktop picker or drop a local image. It fully decodes sources up to 20 MiB / 32 megapixels, handles supported EXIF orientation and normalizes to PNG with a longest edge of 4096 pixels. Try PNG/JPEG if a Windows codec is unavailable. Animated images use their first frame. A decode log alone does not prove correct native compositing.
 
-If a replacement fails, reselect a known-good background or remove it and save. Current retry/last-good recovery is incomplete; the next quality milestone addresses it. Do not submit personal photos in bug reports—format, dimensions, settings and an error are usually enough to begin diagnosing the issue.
+A failed replacement keeps the prior valid selection/resources. Re-select the same file after fixing it, or remove the background and save. Do not submit personal photos in bug reports—format, dimensions, settings and an error are usually enough to begin diagnosing the issue.
 
 ## Where are settings and logs?
 
@@ -62,7 +66,8 @@ If a replacement fails, reselect a known-good background or remove it and save. 
 | `.local/assets/` | Imported personal images |
 | `.local/native/` | Native configuration, generated CSS and renderer log |
 | `.local/reports/` | Client inventory and optional verification reports |
-| `build/native/` | Compiled output and build receipt |
+| `build/desktop/` | Desktop/renderer output, tests and receipt |
+| `build/native/` | Renderer-only output and receipt |
 | `exports/` | Generated native bundles |
 
 These locations are ignored by git. Share only the relevant diagnostic lines and remove personal content from screenshots or paths.

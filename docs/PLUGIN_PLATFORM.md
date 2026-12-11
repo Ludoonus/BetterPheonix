@@ -1,4 +1,4 @@
-# Proposed BetterPheonix plugin platform
+# Proposed BetterPhoenix plugin platform
 
 Design as of **2026-12-10, America/New_York**. The interfaces below are proposed, not existing APIs. Delivery gates are M1–M7 in [PLAN.md](PLAN.md).
 
@@ -33,7 +33,7 @@ Illustrative manifest:
 ```json
 {
   "schemaVersion": 1,
-  "id": "betterpheonix.oneko",
+  "id": "betterphoenix.oneko",
   "name": "Oneko",
   "version": "0.1.0",
   "apiVersion": "1",
@@ -123,7 +123,7 @@ Native apply acknowledgement proves a host operation reached its stated stage. N
 
 ## Compatibility and porting
 
-- First-class support is for original BetterPheonix SDK packages.
+- First-class support is for original BetterPhoenix SDK packages.
 - Port exact reference behaviors/settings with source pinning and licence notices.
 - Add narrowly scoped compatibility helpers after native equivalents exist: storage/settings, logging, selected UI helpers, commands/menus, utilities and events.
 - Existing React/DOM nodes, browser stylesheets, Flux/webpack modules and Vencord source patches require translation. Installation diagnostics list those dependencies rather than claiming drop-in support.
@@ -137,6 +137,6 @@ Safe mode starts the ordinary client with addons disabled. A user can disable on
 
 ## First custom-addon acceptance test
 
-An original plugin built in a separate local folder can be installed without modifying BetterPheonix application source, request a documented capability, mount a native element, persist a typed setting, react to a supported event, survive restart once, and fully clean up on disable/remove. The same test covers failed initialization, a thrown handler, an unavailable capability and a lost native session.
+An original plugin built in a separate local folder can be installed without modifying BetterPhoenix application source, request a documented capability, mount a native element, persist a typed setting, react to a supported event, survive restart once, and fully clean up on disable/remove. The same test covers failed initialization, a thrown handler, an unavailable capability and a lost native session.
 
-This is the gate for calling BetterPheonix a custom-plugin platform. A list of plugin names or toggles in the studio is insufficient.
+This is the gate for calling BetterPhoenix a custom-plugin platform. A list of plugin names or toggles in the studio is insufficient.

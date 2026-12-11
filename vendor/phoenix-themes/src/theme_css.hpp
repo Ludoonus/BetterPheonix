@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -24,6 +25,7 @@ struct ColorStop {
 };
 
 struct Theme {
+    uint64_t runtime_generation = 0; // Internal render acknowledgement tag, never parsed from CSS.
     bool active = false;
     std::string name;
 
@@ -50,9 +52,9 @@ struct Theme {
     // Background image & translucency (CSS --background-image / --background-opacity / --panel-opacity)
     std::string background_image; // raw path from url(...)
     bool has_background_opacity = false;
-    float background_opacity = 0.35f; // 0.05..1.0
+    float background_opacity = 0.35f; // 0.0..1.0
     bool has_panel_opacity = false;
-    float panel_opacity = 0.78f; // 0.25..1.0
+    float panel_opacity = 0.78f; // 0.0..1.0
 
     // Eliminate Nitro gradient bleed-through when no wallpaper is active
     bool override_nitro = true;
@@ -408,8 +410,8 @@ inline Theme ParseThemeCss(const std::string& cssText) {
     };
 
     readFloatVar("--radius-scale", nullptr, 0.0f, 2.5f, t.radius_scale, t.has_radius_scale);
-    readFloatVar("--background-opacity", "--background-image-opacity", 0.05f, 1.0f, t.background_opacity, t.has_background_opacity);
-    readFloatVar("--panel-opacity", nullptr, 0.25f, 1.0f, t.panel_opacity, t.has_panel_opacity);
+    readFloatVar("--background-opacity", "--background-image-opacity", 0.0f, 1.0f, t.background_opacity, t.has_background_opacity);
+    readFloatVar("--panel-opacity", nullptr, 0.0f, 1.0f, t.panel_opacity, t.has_panel_opacity);
 
     if (auto it = vars.find("--background-image"); it != vars.end()) {
         t.background_image = ParseCssUrl(it->second);
@@ -439,6 +441,10 @@ inline Theme ParseThemeCss(const std::string& cssText) {
 
 inline bool IsDiscordBlurple(const Hsla& c) {
     return c.a > 0.01f && c.s >= 0.42f && c.h >= 0.59f && c.h <= 0.71f && c.l >= 0.30f && c.l <= 0.82f;
+}
+
+inline float ScaleEligibleCornerRadius(float radius, float scale) {
+    return radius > 0.5f && radius < 24.0f ? radius * scale : radius;
 }
 
 enum class QuadRole : int {
@@ -518,11 +524,11 @@ inline void RemapQuadColor(const Theme& t, Hsla& c, bool isLargePanel = false,
     // Apply wallpaper glass translucency even for wallpaper-only / accent-only CSS themes (where bg_primary is unset!)
     if (hasWallpaper && (isSurfaceCandidate || role == QuadRole::FullWindowRoot)) {
         if (role == QuadRole::FullWindowRoot) {
-            c.a = 0.0f;
+            c.a = 0.0f; // Structural backdrop; actual panels share the same opacity cap.
         } else if (role == QuadRole::MainPane) {
-            c.a = (std::min)(c.a, Clamp01(t.panel_opacity * 0.25f));
+            c.a = (std::min)(c.a, Clamp01(t.panel_opacity));
         } else if (role == QuadRole::ServerRail || role == QuadRole::Sidebar || role == QuadRole::HeaderBar) {
-            c.a = (std::min)(c.a, Clamp01(t.panel_opacity * 0.42f));
+            c.a = (std::min)(c.a, Clamp01(t.panel_opacity));
         } else if (isLargePanel && c.a >= 0.35f) {
             c.a = (std::min)(c.a, t.panel_opacity);
         }

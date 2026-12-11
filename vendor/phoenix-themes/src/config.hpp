@@ -11,12 +11,13 @@
 namespace phoenix_themes {
 
 struct Config {
+    std::string betterphoenix_revision; // Opaque desired revision, echoed by native status.
     // Active .theme.css filename in GetThemesDir() (or full path), "" = Discord native
     std::wstring active_theme = L"";
     // Optional wallpaper image override (PNG/JPG/WebP/BMP) — overrides or supplements theme's --background-image
     std::wstring wallpaper_file = L"";
-    float wallpaper_opacity = 0.35f; // 0.05..1.0
-    float panel_opacity = 0.78f;     // 0.25..1.0 (used when wallpaper is active)
+    float wallpaper_opacity = 0.35f; // 0.0..1.0
+    float panel_opacity = 0.78f;     // 0.0..1.0 (used when wallpaper is active)
     bool override_nitro = true;      // Eliminate Nitro gradient bleed-through
 
     // Font settings
@@ -454,10 +455,11 @@ inline void ParseConfigJsonInto(const std::string& json, Config& cfg) {
     std::string tmp;
     float fv = 0.0f;
 
+    if (ExtractJsonString(json, "betterphoenix_revision", tmp) || ExtractJsonString(json, "betterpheonix_revision", tmp)) cfg.betterphoenix_revision = tmp;
     if (ExtractJsonString(json, "active_theme", tmp)) cfg.active_theme = Utf8ToWide(tmp);
     if (ExtractJsonString(json, "wallpaper_file", tmp)) cfg.wallpaper_file = Utf8ToWide(tmp);
-    if (ExtractJsonFloat(json, "wallpaper_opacity", fv) && fv >= 0.05f && fv <= 1.0f) cfg.wallpaper_opacity = fv;
-    if (ExtractJsonFloat(json, "panel_opacity", fv) && fv >= 0.25f && fv <= 1.0f) cfg.panel_opacity = fv;
+    if (ExtractJsonFloat(json, "wallpaper_opacity", fv) && fv >= 0.0f && fv <= 1.0f) cfg.wallpaper_opacity = fv;
+    if (ExtractJsonFloat(json, "panel_opacity", fv) && fv >= 0.0f && fv <= 1.0f) cfg.panel_opacity = fv;
     ExtractJsonBool(json, "override_nitro", cfg.override_nitro);
 
     ExtractJsonBool(json, "font_enabled", cfg.font_enabled);
@@ -540,6 +542,7 @@ inline bool SaveConfig(const Config& cfg, const std::wstring& path = GetConfigPa
     snprintf(panelOpBuf, sizeof(panelOpBuf), "%.2f", cfg.panel_opacity);
 
     std::string json = "{\n";
+    json += "  \"betterphoenix_revision\": \"" + JsonEscape(cfg.betterphoenix_revision) + "\",\n";
     json += "  \"active_theme\": \"" + JsonEscape(WideToUtf8(cfg.active_theme)) + "\",\n";
     json += "  \"wallpaper_file\": \"" + JsonEscape(WideToUtf8(cfg.wallpaper_file)) + "\",\n";
     json += std::string("  \"wallpaper_opacity\": ") + wpOpBuf + ",\n";

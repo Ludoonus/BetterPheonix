@@ -1,6 +1,6 @@
 # Priority plugin specifications
 
-Research date: **2026-12-10, America/New_York**. This is a source-backed implementation specification, not a claim that these plugins run in BetterPheonix.
+Research date: **2026-12-10, America/New_York**. This is a source-backed implementation specification, not a claim that these plugins run in BetterPhoenix.
 
 All three requested plugins are **P1**. Oneko is the first visible native plugin. SpotifyControls can ship an explicitly limited local-player increment before SpotifyCrack's native policy hooks are understood; SpotifyCrack remains a parallel P1 research and implementation track.
 
@@ -24,7 +24,7 @@ These are Electron/web plugins. Their DOM, React, webpack patches and Flux store
 
 The wrapper downloads a pinned `oneko.js`, substitutes a pinned sprite URL, bypasses the upstream reduced-motion early return and evaluates the script. Disabling removes the `oneko` element. The underlying [MIT engine](https://github.com/adryd325/oneko.js/blob/c4ee66353b11a44e4a5b7e914a81f8d33111555e/oneko.js) follows the pointer inside the browser viewport with a 32-pixel cat, eight walking directions, alert, idle, scratching, tired and sleeping frames. Its logical animation tick is approximately 100 ms; the sprite is noninteractive and pixelated.
 
-The wrapper declares no plugin settings. Optional size/speed or motion settings in BetterPheonix would be additions, not existing Vencord options.
+The wrapper declares no plugin settings. Optional size/speed or motion settings in BetterPhoenix would be additions, not existing Vencord options.
 
 ### Native implementation contract
 
@@ -35,7 +35,7 @@ The wrapper declares no plugin settings. Optional size/speed or motion settings 
 - Honor reduced-motion by default and expose an explicit animation preference if desired. This deliberately improves on the wrapper's forced-animation behavior.
 - Plugin stop/uninstall must dispose every node, texture, timer and pointer subscription. Repeated enable/disable must not accumulate event listeners.
 
-Proposed capabilities: `ui.overlay`, `input.pointer.window`, `assets.read`, and managed timers. These are proposed BetterPheonix SDK names, not existing Phoenix symbols. Oneko does not need account, message, network or global keyboard access.
+Proposed capabilities: `ui.overlay`, `input.pointer.window`, `assets.read`, and managed timers. These are proposed BetterPhoenix SDK names, not existing Phoenix symbols. Oneko does not need account, message, network or global keyboard access.
 
 ### Acceptance gates
 
@@ -131,8 +131,8 @@ Spotify's documented Web API [play](https://developer.spotify.com/documentation/
 2. Every instance has managed `start`, `stop`, events, timers, assets, settings and UI resources. Errors are attributed to the plugin; safe mode starts Phoenix with extensions disabled.
 3. Native rendering and input APIs can mount an overlay and a panel in the real client. A window-relative overlay is an initial adapter; a semantic account-panel insertion is a separate capability, with compatibility status displayed accurately.
 4. Media operations go through an explicit provider contract returning capabilities, state revisions and command results. SpotifyCrack uses a distinct native policy-hook contract; it is not a media button feature.
-5. Third-party source compatibility has a separate API-coverage matrix. Loading BetterPheonix custom plugins does not mean arbitrary `BdApi`, React, DOM, Node or Vencord webpack plugins run unchanged.
-6. Ship original implementations or satisfy the exact source licence before copying code. Vencord files are GPL-3.0-or-later; BetterPheonix's original code uses Apache-2.0. This research copies no Vencord plugin code into runtime sources. Any later code/asset reuse must retain its licence and attribution.
+5. Third-party source compatibility has a separate API-coverage matrix. Loading BetterPhoenix custom plugins does not mean arbitrary `BdApi`, React, DOM, Node or Vencord webpack plugins run unchanged.
+6. Ship original implementations or satisfy the exact source licence before copying code. Vencord files are GPL-3.0-or-later; BetterPhoenix's original code uses Apache-2.0. This research copies no Vencord plugin code into runtime sources. Any later code/asset reuse must retain its licence and attribution.
 
 ## Remaining unknowns
 

@@ -1,133 +1,125 @@
 # Getting started
 
-This guide covers the current source groundwork and native Windows renderer. The lightweight native desktop manager is the next interface milestone. The browser studio is optional internal development tooling, not the planned product UI. Native support and planned features are listed in [Current support](COMPATIBILITY.md).
+Build BetterPhoenix from source, then use its native Windows desktop manager to edit appearance and launch Phoenix. See [Current support](COMPATIBILITY.md) for the tested scope.
 
 ## Requirements
 
-| Path | Requirements |
+| Task | Requirements |
 | --- | --- |
-| Studio | Git, Node.js 22+ with npm, a modern browser |
-| Native renderer | Windows x64, an available Discord Phoenix client, Visual Studio C++ x64 tools and a Windows 10/11 SDK |
-| Browser smoke check | An existing Chrome installation; optional |
+| Build from source | Windows x64, Git, Node.js 22+ with npm, MSVC C++ tools and a Windows SDK with C++/WinRT headers |
+| Run the built manager | Windows x64 and the project workspace; no Node.js or browser process is required |
+| Apply appearance to Discord | An installed, available native Phoenix client with a compatible D3D11 rendering path |
 
-The studio has no npm dependencies. The build script uses installed tools and downloads nothing. Allow **at least 512 MiB free on the project's physical drive** for the native build; installing Visual Studio itself requires additional space. Keep your checkout and build outputs on a drive with sufficient room.
+Obtain build prerequisites from [Node.js](https://nodejs.org/en/download), [Git](https://git-scm.com/downloads) and [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio). Select **Desktop development with C++**, including x64 MSVC tools and a Windows 10/11 SDK. Full Visual Studio and standalone Build Tools are supported.
 
-Obtain prerequisites from [Node.js](https://nodejs.org/en/download), [Git](https://git-scm.com/downloads) and [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio). For native compilation, select **Desktop development with C++**, including x64 MSVC tools and a Windows SDK. Full Visual Studio and standalone Build Tools installations can both be discovered.
+The builder uses installed tools and downloads nothing. Allow **at least 512 MiB free on the project's physical drive** for compilation; installing Visual Studio requires additional space. There are no npm dependencies to install.
 
-## Optional development prototype
-
-Clone the repository into the workspace you intend to keep:
+## Build and open the desktop app
 
 ```sh
-git clone https://github.com/Ludoonus/BetterPheonix.git
-cd BetterPheonix
-node --version
+git clone https://github.com/Ludoonus/BetterPhoenix.git
+cd BetterPhoenix
+npm run build:desktop
 npm start
 ```
 
-Open **http://127.0.0.1:4317**. No `npm install` or package-manager cache setup is required.
+The build compiles the desktop manager, renderer and launcher, then runs their checks. Outputs and licence notices are in `build/desktop/dist/`; logs, hashes and the build receipt are in `build/desktop/`.
 
-1. Choose **Ember**, **Midnight** or **Moss** as a starting point.
-2. Adjust the palette and select a supported local background if desired.
-3. Click **Save theme** to prepare the native configuration.
+You can open `build/desktop/dist/betterphoenix.exe` directly after building. The app finds the checkout in its parent directories. If you move the executable, keep its adjacent launcher, renderer and notices together, and supply an existing workspace explicitly:
 
-The conversation is sample content. The studio does not log in to Discord. Preview-only controls affect this sample; the [compatibility table](COMPATIBILITY.md) explains which controls have native implementations.
-
-To use a different port:
-
-```sh
-npm start -- --port 4318
+```powershell
+.\betterphoenix.exe --workspace "D:\Projects\BetterPhoenix"
 ```
 
-Stop the foreground studio with **Ctrl+C**. It listens on loopback, for use on the same computer.
+This source preview does not include an installer or automatically create a workspace in your user profile.
+
+1. In **Appearance**, choose Ember, Midnight or Moss. Name the theme, use the native color dialogs, and adjust eligible corner rounding.
+2. In **Background**, choose or drop an image. Review its preview, filename and dimensions. Adjust background and panel opacity independently.
+3. Click **Save theme**. Files are saved locally; the footer separately reports whether a compatible native renderer has applied that revision.
+4. Use **Export native theme** to create a portable directory containing the configuration, theme and selected image.
+
+The **Plugins** page lists the first planned ports. A custom-plugin runtime is not included in this build.
 
 ## Use the native Windows renderer
 
-### 1. Confirm that Phoenix is available
+### 1. Find an available Phoenix client
 
-The legacy Electron client is a different executable. Access to Phoenix on another platform does not establish Windows availability. BetterPheonix does not override account access or download a replacement Discord build.
+Open **Client** and scan the standard installation folders, or browse to your installed native executable. Select the actual x64 executable in the versioned `phoenix-*` directory. The small installation-root bootstrap and `app-*` Electron executable are different clients.
 
-From PowerShell in the repository:
+Phoenix access on mobile does not establish Windows availability. BetterPhoenix uses your existing installation and access; it does not download a replacement Discord client or change account eligibility.
 
-```powershell
+The optional command-line inventory is also available:
+
+```sh
 npm run inspect
 ```
 
-The inventory distinguishes Electron, installation bootstraps and native candidates. It records native-candidate hashes in `.local/reports/client-inventory.json`. A candidate is not yet a compatibility guarantee.
+### 2. Validate, then launch
 
-### 2. Build the renderer
+Click **Validate files**. This checks the selected executable, renderer and data paths without starting Discord. A successful validation does not establish account access or rendering compatibility.
 
-```powershell
-npm run build:native
-```
+Click **Launch Phoenix** to save the current theme and start the selected executable with the adjacent renderer loaded. BetterPhoenix does not silently close other Discord sessions. If an older themed instance owns the current renderer session, close that instance yourself before replacing it.
 
-The builder discovers installed MSVC and Windows SDK locations, compiles the native code, and runs its checks. It places `betterpheonix-native.exe`, `phoenix-themes.dll` and licence notices in `build/native/dist/`. A build receipt records tool versions and artifact hashes under `build/native/`.
+The manager can close after saving: the client-side renderer continues watching the project-local configuration. Reopen the manager to edit again. Ordinary Discord shortcuts and installed executable files remain available.
 
-No RTK wrapper, Developer Command Prompt or machine-specific installation path is required by the public setup flow. The PowerShell compatibility wrapper delegates to the same Node builder:
+### 3. Read the native status
 
-```powershell
-.\scripts\build-native.ps1 -Test
-```
-
-If an existing themed instance holds an output DLL open, close that instance before replacing the default artifacts. To validate a build in a separate project-local directory:
-
-```powershell
-node scripts/build-native.mjs --test --out-dir build/native/validation
-```
-
-That alternate output is for validation; the normal CLI launch path uses `build/native/dist/`.
-
-### 3. Select and validate the actual native executable
-
-Copy the absolute native executable path from the inventory, then run:
-
-```powershell
-$phoenix = Read-Host "Paste the native Discord.exe path from the inventory"
-npm run launch -- --client "$phoenix" --dry-run
-```
-
-Use the executable inside the installed native `phoenix-*` directory, not the small installation-root bootstrap or an `app-*` Electron executable. The versioned path can change after Discord updates.
-
-Dry-run checks files, x64 PE format, the DLL and the data directory. It starts no client and does not verify account access or rendering.
-
-### 4. Launch a themed instance
-
-Close an older themed instance before starting another one. BetterPheonix will not silently stop your running Discord sessions.
-
-```powershell
-npm run launch -- --client "$phoenix"
-```
-
-The command prepares the saved theme and starts the selected client with the project-built renderer loaded. It does not patch the installed executable or replace the normal Discord shortcut.
-
-Keep the studio open to edit and save. The renderer watches theme/config changes, but the current save response acknowledges files rather than a fully verified native frame. Use [Current support](COMPATIBILITY.md) and [Troubleshooting](TROUBLESHOOTING.md) to interpret the result accurately.
-
-### 5. Return to the regular client
-
-Quit the themed instance and open Discord through its normal shortcut. Your regular installation and launch path remain available. BetterPheonix settings stay in the checkout until you remove them.
-
-## Save, import and export
-
-| Action | Output / behavior |
+| State | Meaning |
 | --- | --- |
-| Save theme | `.local/theme.json`, `.local/native/config.json` and `.local/native/themes/betterpheonix.theme.css` |
-| Download JSON | Appearance settings; image bytes are not embedded |
-| Import JSON | Loads settings; a missing image must be selected again |
-| Export native theme | `exports/config.json`, `exports/themes/betterpheonix.theme.css` and an adjacent wallpaper when selected |
+| Saved locally / offline | Configuration exists, but no fresh compatible session is reporting |
+| Applying / parsed | The current revision has been read; it has not been acknowledged in a visible frame |
+| Resources ready | Required resources are prepared; visible presentation is still pending |
+| Applied | The exact revision reached a successful visible Present/Present1 frame |
+| Error | Parsing, image/resource preparation or presentation failed; read the message |
 
-Keep the exported directory structure together. A downloaded theme JSON alone is not a portable image bundle.
+Status expires after five seconds without a valid heartbeat. A minimized/occluded client may be waiting for a visible frame. A presentation receipt verifies the renderer stage; it does not establish correct appearance for every UI element.
 
-CLI export and validation:
+### 4. Rebuild without replacing loaded files
+
+The running manager and themed client may hold their EXE/DLL open. Close the relevant instance before rebuilding its default output. To compile and test a separate project-local output:
+
+```sh
+node scripts/build-native.mjs --desktop --test --out-dir build/desktop/validation
+```
+
+Launch the executable in that alternate output directly if you want to use it. `npm start` uses `build/desktop/dist/`.
+
+The renderer-only command-line flow remains available through `npm run build:native`, `npm run inspect`, and `npm run launch -- --client "ABSOLUTE_NATIVE_EXE" --dry-run`. Its artifacts live separately in `build/native/dist/`.
+
+## Automatic desktop updates
+
+The **Updates** page checks official releases automatically and downloads/verifies newer stable versions in the background. It keeps appearance controls responsive. Use **Restart to update** when a verified update is ready; save theme edits first. See [Updates](UPDATES.md) for preferences, same-volume staging, file-lock recovery and the release format.
+
+## Images and local files
+
+The desktop decodes the complete selected image before accepting it. Source limits are **20 MiB and 32 megapixels**. It applies supported EXIF orientation, preserves transparency and produces a PNG with a longest edge of at most **4096 pixels**. WIC codec availability determines which input formats your Windows installation can read; animated images use their first frame. A rejected replacement keeps the prior selection.
+
+| Location | Contents |
+| --- | --- |
+| `.local/theme.json` | Saved appearance document, shared with development tooling |
+| `.local/assets/` | Normalized images and source-name/dimension metadata |
+| `.local/native/config.json` | Renderer settings and requested revision |
+| `.local/native/themes/betterphoenix.theme.css` | Generated native palette |
+| `.local/native/status.json` | Live renderer session, revision, stages and effective scope |
+| `.local/native/phoenix-themes.log` | Renderer diagnostics |
+| `build/desktop/` | Desktop artifacts, test logs and build receipt |
+| `exports/` | Exported native theme directory |
+
+These directories are ignored by git. Keep an exported bundle's directory structure together. Theme JSON alone does not include image bytes. The desktop loads the shared saved document; JSON import/validation is also available through the development tools:
 
 ```sh
 npm run validate -- --theme themes/ember.theme.json
 npm run export
 ```
 
-## Local data
+## Optional development studio
 
-`.local/` holds personal settings, imported images and private diagnostics. `build/` holds compiled output and build receipts. `exports/` holds generated bundles. All three are excluded from git.
+The browser studio is retained for development. It is separate from the native desktop product:
 
-Do not publish the browser prototype as the product's interface. Keep personal photos and live account screenshots out of committed assets; add genuine native desktop screenshots only when that interface exists.
+```sh
+npm run studio
+```
 
-For problems, use [Troubleshooting](TROUBLESHOOTING.md). For the planned plugin platform and first ports, see [the roadmap](PLAN.md).
+Open the printed loopback URL (default `http://127.0.0.1:4317`). Choose another port with `npm run studio -- --port 4318`; stop the foreground server with Ctrl+C. Its sample conversation and preview-only controls do not represent native-client coverage. Its legacy upload route does not provide the desktop's full decoding checks.
+
+For problems, use [Troubleshooting](TROUBLESHOOTING.md). For plugin delivery, see [the roadmap](PLAN.md).

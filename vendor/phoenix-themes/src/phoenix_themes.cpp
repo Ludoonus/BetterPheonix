@@ -67,8 +67,12 @@ phoenix_themes::Config g_cfg;
 volatile LONG g_stopWatcher = 0;
 volatile LONG g_dialogBusy = 0;
 HANDLE g_watcherThread = nullptr;
+HANDLE g_statusThread = nullptr;
+SRWLOCK g_statusLock = SRWLOCK_INIT;
+SRWLOCK g_logQueueLock = SRWLOCK_INIT;
+std::vector<std::string> g_pendingLogs;
 
-void WriteLog(const std::string& msg) {
+void WriteLogFile(const std::string& msg) {
     auto logPath = phoenix_themes::GetLogPath();
     size_t slash = logPath.find_last_of(L"\\/");
     if (slash != std::wstring::npos) {
@@ -81,6 +85,110 @@ void WriteLog(const std::string& msg) {
     WriteFile(h, msg.data(), static_cast<DWORD>(msg.size()), &written, nullptr);
     WriteFile(h, "\r\n", 2, &written, nullptr);
     CloseHandle(h);
+}
+
+// Rendering only queues diagnostics; all filesystem work runs on the status worker.
+void WriteLog(const std::string& msg) {
+    AcquireSRWLockExclusive(&g_logQueueLock);
+    if (g_pendingLogs.size() < 128) g_pendingLogs.push_back(msg);
+    ReleaseSRWLockExclusive(&g_logQueueLock);
+}
+void FlushLogs() {
+    std::vector<std::string> messages;
+    AcquireSRWLockExclusive(&g_logQueueLock);
+    messages.swap(g_pendingLogs);
+    ReleaseSRWLockExclusive(&g_logQueueLock);
+    for (const auto& message : messages) WriteLogFile(message);
+}
+struct NativeStatus {
+    std::string revision, phase = "parsed", message = "Waiting for desired configuration";
+    uint64_t generation = 0, resourceGeneration = 0;
+    UINT width = 0, height = 0;
+    float wallpaperOpacity = 0.35f, panelOpacity = 0.78f, radiusScale = 1.0f;
+    bool imageRequested = false, imageLoaded = false, retainedPreviousImage = false;
+};
+NativeStatus g_nativeStatus;
+uint64_t g_nextThemeGeneration = 1; // Theme watcher owns this counter.
+void SetNativeStatus(const NativeStatus& status) {
+    AcquireSRWLockExclusive(&g_statusLock);
+    g_nativeStatus = status;
+    ReleaseSRWLockExclusive(&g_statusLock);
+}
+uint64_t FileTimeTicks(const FILETIME& time) {
+    ULARGE_INTEGER value{};
+    value.LowPart = time.dwLowDateTime; value.HighPart = time.dwHighDateTime;
+    return value.QuadPart;
+}
+uint64_t UnixMilliseconds() {
+    FILETIME now{}; GetSystemTimeAsFileTime(&now);
+    const uint64_t ticks = FileTimeTicks(now);
+    return ticks >= 116444736000000000ULL ? (ticks - 116444736000000000ULL) / 10000ULL : 0;
+}
+bool WriteStatusAtomically(const std::wstring& path, const std::string& json) {
+    const std::wstring temporary = path + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+    HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD bytes = 0;
+    bool ok = WriteFile(file, json.data(), static_cast<DWORD>(json.size()), &bytes, nullptr) != 0 && bytes == json.size();
+    CloseHandle(file);
+    if (ok) ok = MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+    if (!ok) DeleteFileW(temporary.c_str());
+    return ok;
+}
+DWORD WINAPI NativeStatusWorkerProc(LPVOID) {
+    FILETIME created{}, exited{}, kernel{}, user{};
+    GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+    const std::string creation = std::to_string(FileTimeTicks(created));
+    const std::string session = std::to_string(GetCurrentProcessId()) + "-" + creation + "-" + std::to_string(GetTickCount64());
+    const std::wstring base = phoenix_themes::GetBaseDir();
+    phoenix_themes::EnsureDirRecursive(base);
+    const std::wstring statusPath = base + L"\\status.json";
+    // An exclusive writer lease prevents two injected clients from fighting over status.json.
+    HANDLE owner = CreateFileW((base + L"\\status.owner").c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (owner == INVALID_HANDLE_VALUE) WriteLog("Native status: another instance owns status.json; this process will not overwrite its session");
+    ULONGLONG lastOwnerAttempt = GetTickCount64();
+    while (InterlockedCompareExchange(&g_stopWatcher, 0, 0) == 0) {
+        if (owner == INVALID_HANDLE_VALUE && GetTickCount64() - lastOwnerAttempt >= 1000) {
+            lastOwnerAttempt = GetTickCount64();
+            owner = CreateFileW((base + L"\\status.owner").c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        }
+        FlushLogs();
+        NativeStatus status;
+        AcquireSRWLockShared(&g_statusLock);
+        status = g_nativeStatus;
+        ReleaseSRWLockShared(&g_statusLock);
+        if (status.phase == "resources-ready") {
+            HRESULT imageErrorHr = S_OK;
+            const int imageError = phoenix_d3d::WallpaperFrameError(status.generation, &imageErrorHr);
+            const HRESULT presentError = phoenix_d3d::PresentationError(status.generation);
+            if (status.imageRequested && imageError != 0) {
+                char message[160] = {};
+                snprintf(message, sizeof(message), "Wallpaper GPU stage %d failed (HRESULT 0x%08lX); previous resource retained", imageError, static_cast<unsigned long>(imageErrorHr));
+                status.phase = "error"; status.message = message;
+            } else if (FAILED(presentError)) {
+                char message[128] = {};
+                snprintf(message, sizeof(message), "Native Present failed (HRESULT 0x%08lX)", static_cast<unsigned long>(presentError));
+                status.phase = "error"; status.message = message;
+            } else if (phoenix_d3d::HasPresented(status.generation)) {
+                status.phase = "presented"; status.message = "Revision reached a successful visible native frame";
+            }
+        }
+        if (owner != INVALID_HANDLE_VALUE) {
+            const auto quote = [](const std::string& value) { return "\"" + phoenix_themes::JsonEscape(value) + "\""; };
+            std::string json = "{\"schemaVersion\":1,\"sessionId\":" + quote(session) + ",\"pid\":" + std::to_string(GetCurrentProcessId()) +
+                ",\"processCreationTime\":" + quote(creation) + ",\"heartbeatUnixMs\":" + std::to_string(UnixMilliseconds()) + ",\"revision\":" + quote(status.revision) +
+                ",\"phase\":" + quote(status.phase) + ",\"message\":" + quote(status.message) + ",\"effective\":{\"wallpaperOpacity\":" + std::to_string(status.wallpaperOpacity) +
+                ",\"panelOpacity\":" + std::to_string(status.panelOpacity) + ",\"radiusScale\":" + std::to_string(status.radiusScale) +
+                ",\"radiusScope\":\"existing corners above 0.5 and below 24 pixels\",\"panelOpacityScope\":\"matching panels; structural backdrop clear\",\"imageRequested\":" + (status.imageRequested ? "true" : "false") +
+                ",\"imageLoaded\":" + (status.imageLoaded ? "true" : "false") + ",\"retainedPreviousImage\":" + (status.retainedPreviousImage ? "true" : "false") +
+                ",\"imageWidth\":" + std::to_string(status.width) + ",\"imageHeight\":" + std::to_string(status.height) + ",\"resourceGeneration\":" + std::to_string(status.resourceGeneration) + "},\"frameDiagnostics\":" + phoenix_d3d::PresentationDiagnosticsJson() + "}\n";
+            WriteStatusAtomically(statusPath, json);
+        }
+        Sleep(350);
+    }
+    FlushLogs();
+    if (owner != INVALID_HANDLE_VALUE) CloseHandle(owner);
+    return 0;
 }
 
 bool ContainsInsensitive(const wchar_t* haystack, const wchar_t* needle) {
@@ -798,6 +906,10 @@ void HandleUiAction(const std::wstring& rawAction) {
 
 std::wstring g_loadedWallpaperPath;
 ULONGLONG g_loadedWallpaperStamp = 0;
+std::wstring g_requestedWallpaperPath;
+ULONGLONG g_requestedWallpaperStamp = 0;
+bool g_retryWallpaper = false;
+ULONGLONG g_lastWallpaperAttempt = 0;
 
 ULONGLONG GetFileStamp(const std::wstring& path) {
     if (path.empty()) return 0;
@@ -811,47 +923,64 @@ ULONGLONG GetFileStamp(const std::wstring& path) {
 
 void ApplyThemeAndWallpaper(const phoenix_themes::Config& cfg) {
     phoenix_theme::Theme parsed;
+    NativeStatus status;
+    status.revision = cfg.betterphoenix_revision;
+    status.generation = g_nextThemeGeneration++;
+    status.phase = "parsed";
+    status.message = "Desired configuration parsed; preparing native resources";
     std::wstring themeFullPath;
     if (!cfg.active_theme.empty()) {
         themeFullPath = phoenix_themes::ResolveThemeFilePath(cfg.active_theme);
         std::string css;
-        if (phoenix_themes::ReadTextFile(themeFullPath, css)) {
-            parsed = phoenix_theme::ParseThemeCss(css);
-            WriteLog("Loaded CSS theme: " + phoenix_themes::WideToUtf8(cfg.active_theme) +
-                     " (active=" + (parsed.active ? "true" : "false") + ", name=" + parsed.name + ")");
-        } else {
-            WriteLog("CSS theme file not found: " + phoenix_themes::WideToUtf8(themeFullPath));
+        if (!phoenix_themes::ReadTextFile(themeFullPath, css)) {
+            status.phase = "error"; status.message = "CSS theme file could not be read; previous theme retained";
+            SetNativeStatus(status); WriteLog(status.message); return;
         }
-    } else {
-        WriteLog("CSS theme disabled (Discord native palette)");
+        parsed = phoenix_theme::ParseThemeCss(css);
+        WriteLog("Loaded CSS theme: " + phoenix_themes::WideToUtf8(cfg.active_theme) + " (active=" + (parsed.active ? "true" : "false") + ", name=" + parsed.name + ")");
     }
-
-    // Config overrides: override_nitro, panel_opacity, wallpaper_opacity
     parsed.override_nitro = cfg.override_nitro && parsed.override_nitro;
     if (!parsed.has_panel_opacity) parsed.panel_opacity = cfg.panel_opacity;
-    float wpOpacity = parsed.has_background_opacity ? parsed.background_opacity : cfg.wallpaper_opacity;
-
-    // Resolve wallpaper: explicit config/dialog pick wins, otherwise CSS --background-image
-    std::wstring wpPath = TrimQuotes(cfg.wallpaper_file);
-    if (wpPath.empty() && !parsed.background_image.empty()) {
-        wpPath = phoenix_themes::ResolveRelativePath(themeFullPath, phoenix_themes::Utf8ToWide(parsed.background_image));
+    const float wallpaperOpacity = parsed.has_background_opacity ? parsed.background_opacity : cfg.wallpaper_opacity;
+    status.wallpaperOpacity = wallpaperOpacity;
+    status.panelOpacity = parsed.panel_opacity;
+    status.radiusScale = parsed.radius_scale;
+    std::wstring wallpaper = TrimQuotes(cfg.wallpaper_file);
+    if (wallpaper.empty() && !parsed.background_image.empty()) wallpaper = phoenix_themes::ResolveRelativePath(themeFullPath, phoenix_themes::Utf8ToWide(parsed.background_image));
+    status.imageRequested = !wallpaper.empty();
+    g_requestedWallpaperPath = wallpaper;
+    g_requestedWallpaperStamp = GetFileStamp(wallpaper);
+    SetNativeStatus(status);
+    if (status.revision.empty()) {
+        status.phase = "error"; status.message = "Missing betterphoenix_revision; no revision can be acknowledged";
+        SetNativeStatus(status); return;
     }
-
-    ULONGLONG wpStamp = GetFileStamp(wpPath);
-    if (wpPath != g_loadedWallpaperPath || wpStamp != g_loadedWallpaperStamp) {
-        g_loadedWallpaperPath = wpPath;
-        g_loadedWallpaperStamp = wpStamp;
-        if (wpPath.empty()) {
-            phoenix_wallpaper::LoadWallpaperFromFile(L"");
-        } else if (phoenix_wallpaper::LoadWallpaperFromFile(wpPath)) {
-            WriteLog("Loaded wallpaper image: " + phoenix_themes::WideToUtf8(wpPath));
-        } else {
-            WriteLog("Failed to load wallpaper image: " + phoenix_themes::WideToUtf8(wpPath));
-            phoenix_wallpaper::LoadWallpaperFromFile(L"");
+    if (wallpaper != g_loadedWallpaperPath || g_requestedWallpaperStamp != g_loadedWallpaperStamp || g_retryWallpaper) {
+        std::string error;
+        g_lastWallpaperAttempt = GetTickCount64();
+        if (!phoenix_wallpaper::LoadWallpaperFromFile(wallpaper, &error)) {
+            g_retryWallpaper = true;
+            const auto prior = phoenix_wallpaper::GetResourceState();
+            status.phase = "error"; status.message = error;
+            status.retainedPreviousImage = prior.loaded;
+            status.resourceGeneration = prior.generation;
+            status.width = prior.width; status.height = prior.height;
+            SetNativeStatus(status); WriteLog(error); return;
         }
+        // Cache only successful requests, so failure never blocks a same-file retry.
+        g_loadedWallpaperPath = wallpaper;
+        g_loadedWallpaperStamp = g_requestedWallpaperStamp;
+        g_retryWallpaper = false;
+        if (!wallpaper.empty()) WriteLog("Loaded wallpaper image: " + phoenix_themes::WideToUtf8(wallpaper));
     }
-
-    phoenix_d3d::SetActiveTheme(parsed, wpOpacity);
+    const auto resource = phoenix_wallpaper::GetResourceState();
+    status.resourceGeneration = resource.generation;
+    status.width = resource.width; status.height = resource.height;
+    status.imageLoaded = status.imageRequested && resource.loaded;
+    phoenix_d3d::SetActiveTheme(parsed, wallpaperOpacity, status.generation);
+    status.phase = "resources-ready";
+    status.message = "Native resources ready; waiting for a visible frame (minimized or unsupported render paths do not acknowledge)";
+    SetNativeStatus(status);
 }
 
 DWORD WINAPI WindowWatcherProc(LPVOID) {
@@ -873,7 +1002,9 @@ DWORD WINAPI WindowWatcherProc(LPVOID) {
                           (GetFileStamp(adapterPath) * 2654435761ULL) ^
                           (GetFileStamp(ovPath) * 1315423911ULL);
         ULONGLONG themeStamp = lastThemeName.empty() ? 0 : GetFileStamp(phoenix_themes::ResolveThemeFilePath(lastThemeName));
-        bool configChanged = (!appliedThemeOnce || (stamp != 0 && stamp != lastStamp) || themeStamp != lastThemeStamp);
+        const bool wallpaperChanged = GetFileStamp(g_requestedWallpaperPath) != g_requestedWallpaperStamp;
+        const bool retryWallpaper = g_retryWallpaper && GetTickCount64() - g_lastWallpaperAttempt >= 1000;
+        bool configChanged = (!appliedThemeOnce || (stamp != 0 && stamp != lastStamp) || themeStamp != lastThemeStamp || wallpaperChanged || retryWallpaper);
 
         if (configChanged || !appliedWindowOnce) {
             // Read base config (WITHOUT overrides.json!) first so overrides never bake into config.json
@@ -910,6 +1041,7 @@ DWORD WINAPI WindowWatcherProc(LPVOID) {
 
                 ApplyWindowCtx ctx{pid, liveCfg, nullptr, 0};
                 EnumWindows(ApplyToProcessWindow, reinterpret_cast<LPARAM>(&ctx));
+                phoenix_d3d::SetPresentationWindow(ctx.primaryHwnd);
                 if (ctx.primaryHwnd) {
                     InvalidateRect(ctx.primaryHwnd, nullptr, FALSE);
                     PostMessageW(ctx.primaryHwnd, WM_PAINT, 0, 0);
@@ -923,6 +1055,9 @@ DWORD WINAPI WindowWatcherProc(LPVOID) {
                 phoenix_themes::Config liveCfg = phoenix_themes::LoadConfig(cfgPath, adapterPath, ovPath);
                 ApplyWindowCtx ctx{pid, liveCfg, nullptr, 0};
                 EnumWindows(ApplyToProcessWindow, reinterpret_cast<LPARAM>(&ctx));
+                // Configuration may load before Phoenix creates its HWND.
+                // Publish the window discovered on this retry to frame receipts.
+                phoenix_d3d::SetPresentationWindow(ctx.primaryHwnd);
                 if (ctx.appliedCount > 0) appliedWindowOnce = true;
             }
         }
@@ -1019,10 +1154,12 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
                          phoenix_d3d::GetCreateDxgiFactory2OrigSlot());
 
         if (phoenix_themes::GetEnvVar(L"PHOENIX_THEMES_NO_WATCHER").empty()) {
+            g_statusThread = CreateThread(nullptr, 0, NativeStatusWorkerProc, nullptr, 0, nullptr);
             g_watcherThread = CreateThread(nullptr, 0, WindowWatcherProc, nullptr, 0, nullptr);
         }
     } else if (reason == DLL_PROCESS_DETACH) {
         InterlockedExchange(&g_stopWatcher, 1);
+        if (g_statusThread) { CloseHandle(g_statusThread); g_statusThread = nullptr; }
         if (g_watcherThread) {
             CloseHandle(g_watcherThread);
             g_watcherThread = nullptr;

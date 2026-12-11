@@ -1,24 +1,25 @@
-# BetterPheonix delivery plan
+# BetterPhoenix delivery plan
 
 As of **2026-12-10, America/New_York**. This replaces the initial appearance-only plan.
 
 **Product goal:** a clean, lightweight native Windows desktop app and Phoenix custom-plugin platform with the useful coverage of BetterDiscord and Vencord. The manager must not be a web app or embedded-webview wrapper. The first plugin priorities are **Oneko, SpotifyCrack and SpotifyControls**. [GOAL.md](GOAL.md) defines completion; this document owns execution status.
 
-**Current milestone: M0 — a native desktop manager with trustworthy controls and images.** The browser studio remains internal development tooling and is not the product interface or promotional showcase. This planning pass does not implement the future desktop manager or plugin runtime.
+**Current milestone: M0 — a native desktop manager with trustworthy controls and images.** The browser studio remains internal development tooling and is not the product interface or promotional showcase. The native manager and first control/image/status fixes are implemented from source. M0 remains open for the full visual and image UX acceptance matrix; the plugin runtime is still planned.
 
 ## 1. What the first build actually delivers
 
 | Area | Current evidence | Status |
 | --- | --- | --- |
-| Studio and presets | Browser controls, save/export and layout checks pass | Authoring prototype |
+| Native manager | Four Win32 pages; real-window smoke checks save, navigation and image callbacks | Implemented; broader keyboard/DPI checks pending |
 | Native palette | Ember observed in signed-in Friends on Phoenix `2.0.101321` | Narrow native verification |
-| Wallpaper | PNG decoded and wallpaper mode enabled in a runtime probe | Visual quality/coverage incomplete |
-| Opacity | JS allows 0–1; native rejects wallpaper values below 0.05 and panel values below 0.25; hidden role multipliers change meaning | Contract defect |
-| Rounding | Scales a subset of existing radii; cannot round every square element | Partial heuristic |
-| Blur, density and preview text size | Excluded from native output | Preview only |
-| Image upload | A non-decodable 24-byte PNG-shaped payload was accepted and saved during an isolated reproduction | Validation defect |
-| Save/apply feedback | A filesystem save succeeds without a native revision acknowledgement | Missing integration |
-| Custom plugins | No lifecycle host, SDK or installer | Not implemented |
+| Desktop images | Full WIC decode, EXIF orientation, 20 MiB/32 MP input bounds, 4096-edge PNG normalization, source metadata | Model and UI regression checks pass |
+| Wallpaper renderer | Transactional replacement, alpha handling and image-only watch implemented | Full native visual matrix pending |
+| Opacity | Desktop/JS/native accept 0–1; uniform panel alpha cap replaces hidden role multipliers | Shared/model contract tested; native visual coverage pending |
+| Rounding | Scales eligible existing corners and reports that scope | Partial heuristic |
+| Blur, density and preview text size | Retained in documents; omitted from desktop controls/native output | Development preview only |
+| Save/apply feedback | Revision/session/heartbeat stages; exact visible-frame acknowledgement required | Implemented; end-to-end live probe pending |
+| Legacy studio upload | Signature-only development endpoint remains | Known development-tool limitation |
+| Custom plugins | No lifecycle host, SDK implementation or installer | Not implemented |
 | Oneko / SpotifyCrack / SpotifyControls | Researched against pinned upstream source | Not implemented |
 
 Detailed findings: [editor/photo audit](research/CURRENT_EDITOR_GAPS.md), [native audit](research/CURRENT_NATIVE_GAPS.md). Build success, a changing browser preview and a decoder log are separate kinds of evidence; none replaces native visual verification.
@@ -37,7 +38,7 @@ BetterDiscord's community marketplace and arbitrary custom code are open-ended. 
 
 Compatibility levels:
 
-1. **Native BetterPheonix addons:** first-class plugins using the versioned host API.
+1. **Native BetterPhoenix addons:** first-class plugins using the versioned host API.
 2. **Behavior ports:** independently implemented or correctly licensed adaptations of specific reference plugins.
 3. **Theme import subsets:** supported variables/selectors translated with an explicit unsupported-feature report.
 4. **Compatibility shims:** selected BetterDiscord/Vencord helper APIs mapped to native capabilities after those capabilities exist.
@@ -76,14 +77,14 @@ The backlog includes the complete reference list. Per-plugin parity requires its
 
 ```mermaid
 flowchart TD
-  Desktop[Native desktop manager] --> Controller[BetterPheonix controller]
+  Desktop[Native desktop manager] --> Controller[BetterPhoenix controller]
   Controller --> Desired[Validated theme and addon settings]
   Desired --> Bridge[Versioned native bridge]
   Bridge --> Phoenix[Native Phoenix UI and approved policy hooks]
   Bridge --> Status[Session capabilities and revision receipts]
   Status --> Controller
   Controller --> Host[Plugin host with owned lifecycle]
-  Host --> SDK[Versioned BetterPheonix SDK]
+  Host --> SDK[Versioned BetterPhoenix SDK]
   SDK --> UI[Native surfaces and semantic UI slots]
   SDK --> Media[Media provider broker]
   SDK --> Events[Scoped events, settings and storage]
@@ -107,24 +108,25 @@ Evaluate two routes in M1:
 
 | Route | Evidence/benefit | Decision requirement |
 | --- | --- | --- |
-| Independent BetterPheonix host and bridge | Reuses our project-local launch path; controls the SDK and release lifecycle | Prove actual overlay rendering, event cleanup and one semantic UI slot on the target Windows build |
+| Independent BetterPhoenix host and bridge | Reuses our project-local launch path; controls the SDK and release lifecycle | Prove actual overlay rendering, event cleanup and one semantic UI slot on the target Windows build |
 | Optional adapter to an existing native runtime such as Sunbird | Pinned Sunbird source demonstrates native user-panel UI resources and separately gated Spotify voice/idle hooks | Verify exact Windows build support, API version, source/licensing implications, project-local launch and removal of unrelated account-access behavior |
 
-Sunbird is evidence and a possible adapter, not a required installed dependency. Its macOS-only/unreleased element-rule prototype is not a Windows feature commitment. Keep the public BetterPheonix SDK independent of whichever low-level bridge passes the gate.
+Sunbird is evidence and a possible adapter, not a required installed dependency. Its macOS-only/unreleased element-rule prototype is not a Windows feature commitment. Keep the public BetterPhoenix SDK independent of whichever low-level bridge passes the gate.
 
 See [PLUGIN_PLATFORM.md](PLUGIN_PLATFORM.md) for the proposed lifecycle, package format, capabilities and porting rules.
 
 ## 5. Milestones and acceptance gates
 
-### M0 — native desktop manager, controls, images and feedback · P0 · next implementation
+### M0 — native desktop manager, controls, images and feedback · P0 · in progress
 
-**Problem:** the editor and native renderer have different contracts; upload acceptance and save success overstate the result.
+**Baseline problem:** the editor and native renderer had different contracts, and upload acceptance/save success overstated the result. The desktop foundation now corrects the first defects; the acceptance gates below still define full M0 completion.
 
 | Task | Deliverable |
 | --- | --- |
 | APP-001 | Compare native Windows toolkit options with a small shell; record release-build startup, idle memory, package size and keyboard/DPI behavior. No Electron or embedded-webview frontend. |
 | APP-002 | Build a compact desktop shell with Appearance, Background, Plugins and Client/status areas. Avoid the mock Discord conversation and marketing-page layout. |
 | APP-003 | Connect native controls/file dialogs/image preview to the validated document and bridge; migrate existing settings without requiring a Node/browser process. |
+| UPD-001 | Automatic official-release checks, bounded verified staging, native restart helper, fixed-file rollback, preserved themes and release packaging. Implemented foundation; published-version upgrade acceptance remains open. |
 | APP-004 | Keep the selected theme working when the manager closes; make any tray/background behavior deliberate and lightweight. |
 | QLTY-001 | Audit each control against native ranges/effect/scope. Fix opacity minima/default fallback, define explicit zero behavior and remove or document hidden role multipliers. |
 | QLTY-002 | Introduce a shared capability/control descriptor and contract fixtures. Preview, validation, export and native parsing use matching supported values. |
@@ -138,6 +140,8 @@ See [PLUGIN_PLATFORM.md](PLUGIN_PLATFORM.md) for the proposed lifecycle, package
 | QLTY-005 | Add native visual cases for Friends, channel/chat, settings, menus, resize/DPI, media and removal; record remaining misses. |
 
 **Done when:** the complete [editor acceptance set](research/CURRENT_EDITOR_GAPS.md#first-implementation-acceptance-set) and [native acceptance set](research/CURRENT_NATIVE_GAPS.md#proposed-m0-native-acknowledgement-and-acceptance) pass on the recorded target build. A color or image control is complete only when its real effect matches its label and its native receipt.
+
+Implementation checkpoint: the native model/image suite passes 72 checks and the real-window smoke passes 42 checks, including shared fixtures, Unicode settings, EXIF/resize, image import/failure retention and navigation. On this workstation the smoke measured 63 ms to the first visible window and about 20 MiB working set after its actions. These are one-run development measurements, not release guarantees. Explorer drag/drop, cancellation/paste, fit/focal editing, full color management, executable-fingerprint/capability negotiation and the broad native visual matrix remain open. [Desktop evidence](research/NATIVE_DESKTOP_M0.md) records the current scope.
 
 Suggested initial feedback budget: preview interaction within one frame; small-image validation/preview within two seconds on the test machine; native apply receipt within two seconds under normal conditions, with an explicit timeout/offline state by five seconds. These are targets to measure, not existing guarantees.
 

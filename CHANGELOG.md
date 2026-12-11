@@ -2,9 +2,21 @@
 
 ## Unreleased
 
+### Native desktop foundation
+
+- Renamed the product, GitHub references, executable names and project folder to BetterPhoenix; retained legacy revision-key read support.
+- Added native automatic release checks, verified background staging, independent cancelable update work, a transactional restart helper and tag-driven release packaging.
+
+- Added a standalone Win32 manager with Appearance, Background, Plugins and Client pages; `npm start` now opens it, and `npm run studio` explicitly runs the development prototype.
+- Added full Windows image decode, supported EXIF orientation, bounded resize/PNG normalization, source metadata and failed-replacement retention.
+- Aligned opacity ranges with zero support, removed hidden role multipliers, honored PNG alpha and made native wallpaper replacement transactional.
+- Added revision/session/heartbeat status with successful visible-frame acknowledgement, replacing historical-observation connection feedback.
+- Added shared JSON/native contract fixtures, model/image tests and owned-window control/image smoke checks.
+- Kept advanced image UX, wider native visual verification and the custom-plugin runtime open in M0/M1.
+
 ### Presentation and setup
 
-- Licensed original BetterPheonix code, documentation and branding under Apache 2.0, with retained third-party notices.
+- Licensed original BetterPhoenix code, documentation and branding under Apache 2.0, with retained third-party notices.
 
 - Added original phoenix branding and light/dark README banners; removed the browser-prototype showcase from the product presentation.
 - Reorganized the README and added setup, compatibility, troubleshooting, contribution and brand guides.

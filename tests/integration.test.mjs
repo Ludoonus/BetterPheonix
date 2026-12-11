@@ -28,7 +28,7 @@ test('saving creates native runtime files, and invalid wallpaper leaves saved st
   const theme = cloneTheme(); await saveTheme(dir, theme);
   assert.deepEqual(await loadTheme(dir), theme);
   const config = JSON.parse(await readFile(path.join(dir, '.local/native/config.json'), 'utf8'));
-  assert.equal(config.active_theme, 'betterpheonix.theme.css'); assert.equal(config.use_sunbird, false);
+  assert.equal(config.active_theme, 'betterphoenix.theme.css'); assert.equal(config.use_sunbird, false);
   theme.wallpaper.path = '../outside.png';
   await assert.rejects(saveTheme(dir, theme), /image picker/);
   assert.equal((await loadTheme(dir)).wallpaper.path, '');
@@ -39,10 +39,10 @@ test('studio uploads a local background and exports a portable native bundle', a
   const { server, origin } = await createStudioServer({ projectRoot: dir, port: 0 });
   t.after(() => new Promise(resolve => server.close(resolve)));
   const page = await (await fetch(origin)).text();
-  const token = page.match(/name="betterpheonix-token" content="([a-f0-9]+)"/)[1];
-  const headers = { 'X-BetterPheonix-Token': token, 'Content-Type': 'application/json' };
+  const token = page.match(/name="betterphoenix-token" content="([a-f0-9]+)"/)[1];
+  const headers = { 'X-BetterPhoenix-Token': token, 'Content-Type': 'application/json' };
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==', 'base64');
-  const upload = await fetch(`${origin}/api/wallpaper`, { method: 'POST', headers: { 'X-BetterPheonix-Token': token }, body: png });
+  const upload = await fetch(`${origin}/api/wallpaper`, { method: 'POST', headers: { 'X-BetterPhoenix-Token': token }, body: png });
   assert.equal(upload.status, 201); const asset = await upload.json();
   const image = await fetch(`${origin}/wallpaper/${asset.path.split('/').pop()}`);
   assert.equal(image.headers.get('content-type'), 'image/png');
@@ -66,12 +66,12 @@ test('local API refuses cross-origin writes, missing session tokens and active i
   const { server, origin } = await createStudioServer({ projectRoot: dir, port: 0 });
   t.after(() => new Promise(resolve => server.close(resolve)));
   const page = await (await fetch(origin)).text();
-  const token = page.match(/name="betterpheonix-token" content="([a-f0-9]+)"/)[1];
+  const token = page.match(/name="betterphoenix-token" content="([a-f0-9]+)"/)[1];
   assert.equal((await fetch(`${origin}/api/theme`, { method: 'PUT', body: '{}' })).status, 403);
-  assert.equal((await fetch(`${origin}/api/theme`, { method: 'PUT', headers: { Origin: 'https://other.example', 'X-BetterPheonix-Token': token }, body: '{}' })).status, 403);
-  assert.equal((await fetch(`${origin}/api/wallpaper`, { method: 'POST', headers: { 'X-BetterPheonix-Token': token }, body: '<svg onload="alert(1)" />' })).status, 400);
+  assert.equal((await fetch(`${origin}/api/theme`, { method: 'PUT', headers: { Origin: 'https://other.example', 'X-BetterPhoenix-Token': token }, body: '{}' })).status, 403);
+  assert.equal((await fetch(`${origin}/api/wallpaper`, { method: 'POST', headers: { 'X-BetterPhoenix-Token': token }, body: '<svg onload="alert(1)" />' })).status, 400);
   assert.equal((await fetch(`${origin}/wallpaper/outside.png`)).status, 400);
-  assert.equal((await fetch(`${origin}/api/theme`, { method: 'PUT', headers: { 'X-BetterPheonix-Token': token }, body: '{bad' })).status, 400);
+  assert.equal((await fetch(`${origin}/api/theme`, { method: 'PUT', headers: { 'X-BetterPhoenix-Token': token }, body: '{bad' })).status, 400);
   assert.equal(await stat(path.join(dir, '.local/theme.json')).then(() => true, () => false), false);
 });
 

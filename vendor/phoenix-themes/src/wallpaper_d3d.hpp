@@ -6,6 +6,8 @@
 #include <d3dcompiler.h>
 #include <wincodec.h>
 #include <cmath>
+#include <atomic>
+#include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -84,6 +86,9 @@ namespace detail {
 inline SRWLOCK g_wpLock = SRWLOCK_INIT;
 inline DecodedImage g_cpuImage;
 inline uint64_t g_nextVersion = 1;
+inline std::atomic<uint64_t> g_renderErrorVersion{0};
+inline std::atomic<int> g_renderErrorCode{0};
+inline std::atomic<HRESULT> g_renderErrorHr{S_OK};
 inline std::unordered_map<ID3D11Device*, DeviceWallpaperState> g_devStates;
 
 inline float SrgbToLinear(float c) {
@@ -147,7 +152,7 @@ float4 PSMain(VSOut inp) : SV_Target {
         uv.x = (uv.x - 0.5) * scale + 0.5;
     }
     float4 sampleCol = g_tex.Sample(g_samp, uv);
-    float3 blended = lerp(bgAndAlpha.rgb, sampleCol.rgb, saturate(bgAndAlpha.a));
+    float3 blended = lerp(bgAndAlpha.rgb, sampleCol.rgb, saturate(bgAndAlpha.a) * saturate(sampleCol.a));
     return float4(blended, 1.0);
 }
 )";
@@ -241,69 +246,99 @@ inline bool EnsurePipeline(ID3D11Device* dev, DeviceWallpaperState& st, const Co
 
 } // namespace detail
 
-// Decodes any PNG/JPG/BMP/WebP/GIF image into RGBA8 via native Windows Imaging Component (WIC).
-inline bool LoadWallpaperFromFile(const std::wstring& path) {
+// Decode a replacement transactionally: failures leave the last good CPU/GPU image intact.
+inline bool LoadWallpaperFromFile(const std::wstring& path, std::string* error = nullptr) {
+    if (error) error->clear();
     if (path.empty()) {
         AcquireSRWLockExclusive(&detail::g_wpLock);
-        detail::g_cpuImage.version = 0;
-        detail::g_cpuImage.width = 0;
-        detail::g_cpuImage.height = 0;
+        detail::g_cpuImage.version = detail::g_nextVersion++;
+        detail::g_cpuImage.width = detail::g_cpuImage.height = 0;
         detail::g_cpuImage.rgba.clear();
-        for (auto& kv : detail::g_devStates) {
-            kv.second.ReleaseTexture();
-        }
+        for (auto& kv : detail::g_devStates) kv.second.ReleaseTexture();
         ReleaseSRWLockExclusive(&detail::g_wpLock);
-        return false;
+        detail::g_renderErrorVersion.store(0);
+        return true;
     }
-
-    HRESULT hrInit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    bool shouldUninit = SUCCEEDED(hrInit);
-
+    HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     IWICImagingFactory* factory = nullptr;
     IWICBitmapDecoder* decoder = nullptr;
     IWICBitmapFrameDecode* frame = nullptr;
     IWICFormatConverter* converter = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+    const char* stage = "decoder";
+    UINT width = 0, height = 0;
     bool ok = false;
-
-    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                  IID_PPV_ARGS(&factory));
-    if (SUCCEEDED(hr) && factory) {
-        hr = factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
-                                                WICDecodeMetadataCacheOnLoad, &decoder);
+    if (SUCCEEDED(hr)) hr = factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder);
+    if (SUCCEEDED(hr)) hr = decoder->GetFrame(0, &frame);
+    if (SUCCEEDED(hr)) hr = factory->CreateFormatConverter(&converter);
+    if (SUCCEEDED(hr)) hr = converter->Initialize(frame, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom);
+    if (SUCCEEDED(hr)) { stage = "dimensions"; hr = converter->GetSize(&width, &height); }
+    if (SUCCEEDED(hr) && (!width || !height || width > 8192 || height > 8192 || static_cast<uint64_t>(width) * height > 32ULL * 1024ULL * 1024ULL)) {
+        stage = "image exceeds legacy decoder limits (8192 per edge, 32M pixels)";
+        hr = E_INVALIDARG;
     }
-    if (SUCCEEDED(hr) && decoder) {
-        hr = decoder->GetFrame(0, &frame);
-    }
-    if (SUCCEEDED(hr) && frame) {
-        hr = factory->CreateFormatConverter(&converter);
-    }
-    if (SUCCEEDED(hr) && converter) {
-        hr = converter->Initialize(frame, GUID_WICPixelFormat32bppRGBA,
-                                   WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom);
-    }
-    if (SUCCEEDED(hr) && converter) {
-        UINT w = 0, h = 0;
-        if (SUCCEEDED(converter->GetSize(&w, &h)) && w > 0 && h > 0 && w <= 8192 && h <= 8192) {
-            UINT stride = w * 4;
-            std::vector<uint8_t> pixels(static_cast<size_t>(stride) * h);
-            if (SUCCEEDED(converter->CopyPixels(nullptr, stride, static_cast<UINT>(pixels.size()), pixels.data()))) {
+    if (SUCCEEDED(hr)) {
+        stage = "pixels";
+        try {
+            const UINT stride = width * 4;
+            std::vector<uint8_t> pixels(static_cast<size_t>(stride) * height);
+            hr = converter->CopyPixels(nullptr, stride, static_cast<UINT>(pixels.size()), pixels.data());
+            if (SUCCEEDED(hr)) {
                 AcquireSRWLockExclusive(&detail::g_wpLock);
                 detail::g_cpuImage.version = detail::g_nextVersion++;
-                detail::g_cpuImage.width = w;
-                detail::g_cpuImage.height = h;
+                detail::g_cpuImage.width = width;
+                detail::g_cpuImage.height = height;
                 detail::g_cpuImage.rgba = std::move(pixels);
                 ReleaseSRWLockExclusive(&detail::g_wpLock);
+                detail::g_renderErrorVersion.store(0);
                 ok = true;
             }
-        }
+        } catch (...) { hr = E_OUTOFMEMORY; }
     }
-
     if (converter) converter->Release();
     if (frame) frame->Release();
     if (decoder) decoder->Release();
     if (factory) factory->Release();
-    if (shouldUninit) CoUninitialize();
+    if (SUCCEEDED(initialized)) CoUninitialize();
+    if (!ok && error) {
+        char diagnostic[256] = {};
+        snprintf(diagnostic, sizeof(diagnostic), "Wallpaper %s failed (HRESULT 0x%08lX, %ux%u); previous image retained", stage, static_cast<unsigned long>(hr), width, height);
+        *error = diagnostic;
+    }
     return ok;
+}
+
+struct RenderResult {
+    uint64_t resourceGeneration = 0;
+    int errorCode = 0;
+    HRESULT errorHr = S_OK;
+};
+
+struct ResourceState {
+    uint64_t generation = 0;
+    UINT width = 0, height = 0;
+    bool loaded = false;
+    uint64_t errorGeneration = 0;
+    int errorCode = 0;
+    HRESULT errorHr = S_OK;
+};
+inline ResourceState GetResourceState() {
+    ResourceState result;
+    AcquireSRWLockShared(&detail::g_wpLock);
+    result.generation = detail::g_cpuImage.version;
+    result.width = detail::g_cpuImage.width;
+    result.height = detail::g_cpuImage.height;
+    result.loaded = !detail::g_cpuImage.rgba.empty();
+    ReleaseSRWLockShared(&detail::g_wpLock);
+    result.errorGeneration = detail::g_renderErrorVersion.load();
+    result.errorCode = detail::g_renderErrorCode.load();
+    result.errorHr = detail::g_renderErrorHr.load();
+    return result;
+}
+inline void RecordRenderFailure(uint64_t generation, int code, HRESULT hr) {
+    detail::g_renderErrorCode.store(code);
+    detail::g_renderErrorHr.store(hr);
+    detail::g_renderErrorVersion.store(generation);
 }
 
 inline bool HasLoadedWallpaper() {
@@ -316,35 +351,42 @@ inline bool HasLoadedWallpaper() {
 // Draws the loaded wallpaper (CSS background-size: cover) onto the bound render target,
 // optionally clipped to dirty scissor rects (for ID3D11DeviceContext1::ClearView partial redraws),
 // saving and restoring all touched D3D11 pipeline state so GPUI rendering is unaffected.
-inline void RenderWallpaperToRtv(ID3D11DeviceContext* ctx,
+inline bool RenderWallpaperToRtv(ID3D11DeviceContext* ctx,
                                  ID3D11RenderTargetView* rtv,
                                  const phoenix_theme::Theme& theme,
                                  float opacityOverride,
                                  const D3D11_RECT* scissorRects = nullptr,
-                                 UINT numScissorRects = 0) {
-    if (!ctx || !rtv) return;
+                                 UINT numScissorRects = 0, uint64_t* renderedGeneration = nullptr, RenderResult* outcome = nullptr) {
+    if (renderedGeneration) *renderedGeneration = 0;
+    const uint64_t desiredImage = GetResourceState().generation;
+    if (outcome) { *outcome = {}; outcome->resourceGeneration = desiredImage; }
+    const auto renderFailure = [&](uint64_t generation, int code, HRESULT hr) {
+        RecordRenderFailure(generation, code, hr);
+        if (outcome) { outcome->resourceGeneration = generation; outcome->errorCode = code; outcome->errorHr = hr; }
+    };
+    if (!ctx || !rtv) return false;
 
     // Inspect target texture dimensions & format (only draw onto full-window RGBA/BGRA backbuffers)
     ID3D11Resource* res = nullptr;
     rtv->GetResource(&res);
-    if (!res) return;
+    if (!res) return false;
     D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
     res->GetType(&dim);
     if (dim != D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
         res->Release();
-        return;
+        return false;
     }
     ID3D11Texture2D* rtTex = nullptr;
     if (FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&rtTex))) || !rtTex) {
         res->Release();
-        return;
+        return false;
     }
     D3D11_TEXTURE2D_DESC td{};
     rtTex->GetDesc(&td);
     rtTex->Release();
     res->Release();
 
-    if (td.Width < 400 || td.Height < 300) return;
+    if (td.Width < 400 || td.Height < 300) return false;
 
     D3D11_RENDER_TARGET_VIEW_DESC rtvDesc{};
     rtv->GetDesc(&rtvDesc);
@@ -354,63 +396,75 @@ inline void RenderWallpaperToRtv(ID3D11DeviceContext* ctx,
     const bool isColorRt = isSrgbRt ||
                            (effFmt == DXGI_FORMAT_B8G8R8A8_UNORM ||
                             effFmt == DXGI_FORMAT_R8G8B8A8_UNORM);
-    if (!isColorRt) return;
+    if (!isColorRt) { renderFailure(desiredImage, 1, E_NOTIMPL); return false; }
 
     // Compile HLSL outside g_wpLock so D3DCompile never stalls HasLoadedWallpaper/LoadWallpaperFromFile
     const auto& shaders = detail::GetCompiledShaders();
-    if (!shaders.ok) return;
+    if (!shaders.ok) { renderFailure(desiredImage, 2, E_FAIL); return false; }
 
     ID3D11Device* dev = nullptr;
     ctx->GetDevice(&dev);
-    if (!dev) return;
+    if (!dev) return false;
 
     // Upload CPU RGBA image to GPU texture if needed
     AcquireSRWLockExclusive(&detail::g_wpLock);
     if (detail::g_cpuImage.version == 0 || detail::g_cpuImage.rgba.empty()) {
         ReleaseSRWLockExclusive(&detail::g_wpLock);
         dev->Release();
-        return;
+        return false;
     }
     auto& st = detail::g_devStates[dev];
     if (!detail::EnsurePipeline(dev, st, shaders)) {
+        renderFailure(detail::g_cpuImage.version, 3, E_FAIL);
         ReleaseSRWLockExclusive(&detail::g_wpLock);
         dev->Release();
-        return;
+        return false;
     }
     if (st.uploadedVersion != detail::g_cpuImage.version) {
-        st.ReleaseTexture();
-
-        D3D11_TEXTURE2D_DESC itd{};
-        itd.Width = detail::g_cpuImage.width;
-        itd.Height = detail::g_cpuImage.height;
-        itd.MipLevels = 1;
-        itd.ArraySize = 1;
-        itd.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
-        itd.SampleDesc.Count = 1;
-        itd.Usage = D3D11_USAGE_IMMUTABLE;
-        itd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-
-        D3D11_SUBRESOURCE_DATA init{};
-        init.pSysMem = detail::g_cpuImage.rgba.data();
-        init.SysMemPitch = detail::g_cpuImage.width * 4;
-
-        if (SUCCEEDED(dev->CreateTexture2D(&itd, &init, &st.tex)) && st.tex) {
-            D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
-            srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-            srvd.Texture2D.MipLevels = 1;
-            srvd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-            HRESULT hrUnorm = dev->CreateShaderResourceView(st.tex, &srvd, &st.srvUnorm);
-            srvd.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-            HRESULT hrSrgb = dev->CreateShaderResourceView(st.tex, &srvd, &st.srvSrgb);
-            if (SUCCEEDED(hrUnorm) && st.srvUnorm && SUCCEEDED(hrSrgb) && st.srvSrgb) {
-                st.uploadedVersion = detail::g_cpuImage.version;
-                st.texWidth = detail::g_cpuImage.width;
-                st.texHeight = detail::g_cpuImage.height;
-            } else {
-                st.ReleaseTexture();
+        D3D11_TEXTURE2D_DESC description{};
+        description.Width = detail::g_cpuImage.width;
+        description.Height = detail::g_cpuImage.height;
+        description.MipLevels = description.ArraySize = 1;
+        description.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+        description.SampleDesc.Count = 1;
+        description.Usage = D3D11_USAGE_IMMUTABLE;
+        description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA initial{};
+        initial.pSysMem = detail::g_cpuImage.rgba.data();
+        initial.SysMemPitch = detail::g_cpuImage.width * 4;
+        ID3D11Texture2D* replacement = nullptr;
+        ID3D11ShaderResourceView* unorm = nullptr;
+        ID3D11ShaderResourceView* srgb = nullptr;
+        HRESULT hr = dev->CreateTexture2D(&description, &initial, &replacement);
+        if (SUCCEEDED(hr)) {
+            D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+            view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+            view.Texture2D.MipLevels = 1;
+            view.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            hr = dev->CreateShaderResourceView(replacement, &view, &unorm);
+            if (SUCCEEDED(hr)) {
+                view.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+                hr = dev->CreateShaderResourceView(replacement, &view, &srgb);
             }
         }
+        if (SUCCEEDED(hr) && replacement && unorm && srgb) {
+            st.ReleaseTexture();
+            st.tex = replacement;
+            st.srvUnorm = unorm;
+            st.srvSrgb = srgb;
+            st.uploadedVersion = detail::g_cpuImage.version;
+            st.texWidth = detail::g_cpuImage.width;
+            st.texHeight = detail::g_cpuImage.height;
+            detail::g_renderErrorVersion.store(0);
+        } else {
+            if (unorm) unorm->Release();
+            if (srgb) srgb->Release();
+            if (replacement) replacement->Release();
+            renderFailure(detail::g_cpuImage.version, 4, FAILED(hr) ? hr : E_FAIL);
+        }
     }
+    const uint64_t drawnImage = st.uploadedVersion;
+    if (outcome) outcome->resourceGeneration = detail::g_cpuImage.version;
 
     ID3D11VertexShader* wpVs = st.vs;
     ID3D11PixelShader* wpPs = st.ps;
@@ -429,7 +483,7 @@ inline void RenderWallpaperToRtv(ID3D11DeviceContext* ctx,
     if (!wpSrv || imgW == 0 || imgH == 0) {
         if (wpSrv) wpSrv->Release();
         dev->Release();
-        return;
+        return false;
     }
 
     // Save full D3D11 pipeline state (all 8 MRT RTVs, GS/HS/DS, viewports, scissor rects, etc.)
@@ -571,6 +625,8 @@ inline void RenderWallpaperToRtv(ID3D11DeviceContext* ctx,
     if (prevPsCb[0]) prevPsCb[0]->Release();
     wpSrv->Release();
     dev->Release();
+    if (renderedGeneration) *renderedGeneration = drawnImage;
+    return true;
 }
 
 } // namespace phoenix_wallpaper

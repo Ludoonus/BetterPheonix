@@ -17,11 +17,19 @@ function option(name) {
 }
 
 try {
-  if (command === 'studio') {
-    const port = Number(option('--port') ?? process.env.BETTERPHEONIX_PORT ?? 4317);
+  if (command === 'desktop') {
+    if (process.platform !== 'win32') throw new Error('The native desktop manager currently requires Windows x64.');
+    const executable = path.join(root, 'build/desktop/dist/betterphoenix.exe');
+    await stat(executable).catch(() => { throw new Error('Build the native desktop manager with npm run build:desktop first.'); });
+    const child = spawn(executable, ['--workspace', root, ...args], { cwd: root, stdio: 'ignore', detached: true, windowsHide: false });
+    await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
+    child.unref();
+    console.log('Opened BetterPhoenix desktop. The app runs without a browser or local web server.');
+  } else if (command === 'studio') {
+    const port = Number(option('--port') ?? process.env.BETTERPHOENIX_PORT ?? 4317);
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Port must be an integer between 0 and 65535.');
     const { server, origin } = await createStudioServer({ projectRoot: root, port });
-    console.log(`BetterPheonix theme studio: ${origin}\nLocal preview. Save prepares the native theme; use the launch command to run Phoenix.`);
+    console.log(`BetterPhoenix theme studio: ${origin}\nLocal preview. Save prepares the native theme; use the launch command to run Phoenix.`);
     for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => server.close(() => process.exit(0)));
   } else if (command === 'inspect') {
     const report = await inspectClients({ explicitPath: option('--client') });
@@ -41,7 +49,7 @@ try {
     if (candidate.kind === 'electron') throw new Error('This is the Electron client. Enable Phoenix in Discord settings, restart, then run inspect again.');
     if (candidate.machine !== 'x64') throw new Error('The initial renderer supports Windows x64 only.');
     if (process.platform !== 'win32') throw new Error('Native launch currently requires Windows.');
-    const launcher = path.join(root, 'build/native/dist/betterpheonix-native.exe');
+    const launcher = path.join(root, 'build/native/dist/betterphoenix-native.exe');
     await stat(launcher).catch(() => { throw new Error('Build the native renderer first with npm run build:native.'); });
     await saveTheme(root, await loadTheme(root));
     const launchArgs = ['--discord-path', candidate.path, '--data-dir', path.join(root, '.local/native')];
@@ -50,7 +58,7 @@ try {
     const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve); });
     process.exitCode = code ?? 1;
   } else {
-    console.log('BetterPheonix 0.1.0\n\nnode scripts/cli.mjs studio [--port 4317]\nnode scripts/cli.mjs inspect [--client C:\\absolute\\Phoenix.exe]\nnode scripts/cli.mjs validate [--theme themes/ember.theme.json]\nnode scripts/cli.mjs export [--theme themes/ember.theme.json]\nnode scripts/cli.mjs launch --client C:\\absolute\\Phoenix.exe [--dry-run]');
+    console.log('BetterPhoenix 0.1.0\n\nnode scripts/cli.mjs desktop [--page appearance|background|plugins|client]\nnode scripts/cli.mjs studio [--port 4317] (development prototype)\nnode scripts/cli.mjs inspect [--client C:\\absolute\\Phoenix.exe]\nnode scripts/cli.mjs validate [--theme themes/ember.theme.json]\nnode scripts/cli.mjs export [--theme themes/ember.theme.json]\nnode scripts/cli.mjs launch --client C:\\absolute\\Phoenix.exe [--dry-run]');
     if (command !== 'help') process.exitCode = 1;
   }
 } catch (error) {

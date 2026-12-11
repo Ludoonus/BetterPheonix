@@ -1,4 +1,4 @@
-// BetterPheonix standalone launcher. Adapted from Phoenix Themes (MIT).
+// BetterPhoenix standalone launcher. Adapted from Phoenix Themes (MIT).
 // No installer, updater, access-gate changes, shortcuts, or Sunbird integration.
 #define UNICODE
 #define _UNICODE
@@ -70,9 +70,9 @@ bool QueueLoadDll(const PROCESS_INFORMATION& pi, const std::wstring& dll) {
     return true;
 }
 void Help() {
-    std::fwprintf(stdout, L"BetterPheonix experimental native theme launcher\nUsage: betterpheonix-native.exe --discord-path <absolute exe> --data-dir <absolute dir> [--dll-path <absolute dll>] [--dry-run]\n\nData directory must contain config.json and themes/. Dry run validates files only; native compatibility requires a real Phoenix runtime check.\n");
+    std::fwprintf(stdout, L"BetterPhoenix experimental native theme launcher\nUsage: betterphoenix-native.exe --discord-path <absolute exe> --data-dir <absolute dir> [--dll-path <absolute dll>] [--dry-run]\n\nData directory must contain config.json and themes/. Dry run validates files only; native compatibility requires a real Phoenix runtime check.\n");
 }
-int Error(const wchar_t* message) { std::fwprintf(stderr, L"BetterPheonix: %ls\n", message); return 1; }
+int Error(const wchar_t* message) { std::fwprintf(stderr, L"BetterPhoenix: %ls\n", message); return 1; }
 }
 int wmain(int argc, wchar_t** argv) {
     std::wstring discord, data, dll; bool dryRun = false;
@@ -104,7 +104,11 @@ int wmain(int argc, wchar_t** argv) {
     if (!SetEnvironmentVariableW(L"PHOENIX_THEMES_HOME", data.c_str()) || !SetEnvironmentVariableW(L"PHOENIX_THEMES_DIR", themes.c_str()) ||
         !SetEnvironmentVariableW(L"PHOENIX_THEMES_NO_SUNBIRD", L"1")) return Error(L"Could not configure child process environment.");
     std::wstring cmd = QuoteArg(discord); auto appDir = fs::path(discord).parent_path().wstring();
-    STARTUPINFOW si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};
+    STARTUPINFOW si{}; si.cb = sizeof(si);
+    // The manager runs this console helper hidden; the selected GUI client must
+    // receive its own visible startup state rather than inherit that setting.
+    si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_SHOWNORMAL;
+    PROCESS_INFORMATION pi{};
     if (!CreateProcessW(discord.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, appDir.c_str(), &si, &pi)) return Error(L"Could not start selected client.");
     if (!QueueLoadDll(pi, dll) || ResumeThread(pi.hThread) == static_cast<DWORD>(-1)) {
         TerminateProcess(pi.hProcess, 1); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return Error(L"Could not queue theme DLL; the new child process was stopped.");

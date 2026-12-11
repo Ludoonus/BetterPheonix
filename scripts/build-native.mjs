@@ -11,8 +11,9 @@ const projectPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const minFreeBytes = 512n * 1024n * 1024n;
 const upstreamCommit = '19233b0dfca14658b2b4787169493660af5a655b';
 const help = [
-  'BetterPheonix Windows native builder (Node.js 22+)', '',
-  'Usage: node scripts/build-native.mjs [--test] [--out-dir <project-local path>]', '',
+  'BetterPhoenix Windows native builder (Node.js 22+)', '',
+  'Usage: node scripts/build-native.mjs [--desktop] [--test] [--out-dir <project-local path>]', '',
+  '  --desktop    Build the standalone Windows desktop manager and adjacent renderer.',
   '  --test       Run native parser/config/font tests and launcher validation checks.',
   '  --out-dir    Output below this project\'s build/ directory (default: build/native).',
   '  --help       Show this help.', '',
@@ -23,13 +24,16 @@ const help = [
 ].join('\n');
 
 function options(args) {
-  const result = { test: false, outDir: 'build/native', help: false };
+  const result = { test: false, desktop: false, outDir: 'build/native', help: false };
+  let explicitOutput = false;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--help' || args[i] === '-h') result.help = true;
     else if (args[i] === '--test') result.test = true;
-    else if (args[i] === '--out-dir' && args[i + 1] && !args[i + 1].startsWith('--')) result.outDir = args[++i];
+    else if (args[i] === '--desktop') result.desktop = true;
+    else if (args[i] === '--out-dir' && args[i + 1] && !args[i + 1].startsWith('--')) { result.outDir = args[++i]; explicitOutput = true; }
     else throw new Error('Unknown option or missing value: ' + args[i] + '. Use --help.');
   }
+  if (result.desktop && !explicitOutput) result.outDir = 'build/desktop';
   return result;
 }
 function within(parent, child) {
@@ -116,7 +120,7 @@ async function build(config) {
   const logs = await safeDirectory(output, path.join(logRoot, session));
   const receipt = { status: 'building', startedAtUtc: new Date().toISOString(), node: process.version, platform: process.platform,
     project, output, freeBytesAtStart: freeBytes.toString(), upstream: 'https://github.com/sh-ayu/phoenix-themes',
-    commit: upstreamCommit, testsRequested: config.test, discordLaunched: false, steps: [], checks: [], artifacts: [] };
+    commit: upstreamCommit, desktop: config.desktop, testsRequested: config.test, discordLaunched: false, steps: [], checks: [], artifacts: [] };
   const receiptPath = path.join(output, 'receipt.json');
   let stage;
   let env = scopedEnvironment({ TEMP: temp, TMP: temp });
@@ -152,7 +156,7 @@ async function build(config) {
     return { stdout, stderr };
   }
   async function writableArtifacts() {
-    for (const name of ['betterpheonix-native.exe', 'phoenix-themes.dll']) {
+    for (const name of ['betterphoenix-native.exe', 'phoenix-themes.dll', ...(config.desktop ? ['betterphoenix.exe', 'betterphoenix-update.exe'] : [])]) {
       const file = path.join(dist, name);
       await safeFile(output, file);
       if (await exists(file)) {
@@ -200,8 +204,15 @@ async function build(config) {
     if (!sdk) throw new Error('No complete installed Windows SDK with x64 libraries was found.');
     receipt.toolchain = { msvc: msvc.version, installation: msvc.installation, edition: msvc.edition, sdk: sdk.version, sdkRoot: sdk.root };
     const includes = [path.join(msvc.folder, 'include'), ...['ucrt', 'shared', 'um', 'winrt'].map(p => path.join(sdk.inc, p))];
+    const sdkBin = path.join(sdk.root, 'bin', sdk.version, 'x64');
+    if (config.desktop) {
+      const cppwinrt = path.join(sdk.inc, 'cppwinrt');
+      if (!await exists(path.join(cppwinrt, 'winrt', 'Windows.Data.Json.h'))) throw new Error('The installed Windows SDK needs its C++/WinRT headers for the desktop manager.');
+      includes.push(cppwinrt);
+      if (!await exists(path.join(sdkBin, 'rc.exe'))) throw new Error('The installed Windows SDK needs its x64 resource compiler (rc.exe) to embed the desktop manifest.');
+    }
     const libs = [path.join(msvc.folder, 'lib', 'x64'), path.join(sdk.lib, 'ucrt', 'x64'), path.join(sdk.lib, 'um', 'x64')];
-    env = scopedEnvironment({ TEMP: temp, TMP: temp, PATH: msvc.bin + path.delimiter + (process.env.PATH || process.env.Path || ''), INCLUDE: includes.join(';'), LIB: libs.join(';') });
+    env = scopedEnvironment({ TEMP: temp, TMP: temp, PATH: [msvc.bin, sdkBin, process.env.PATH || process.env.Path || ''].join(path.delimiter), INCLUDE: includes.join(';'), LIB: libs.join(';') });
     stage = await fs.mkdtemp(path.join(output, '.staging-'));
     const actualStage = await fs.realpath(stage);
     if (!within(output, actualStage)) throw new Error('Staging directory escaped its allowed output.');
@@ -219,12 +230,57 @@ async function build(config) {
     }
     const common = ['/nologo', '/std:c++17', '/utf-8', '/O2', '/MT', '/W4', '/WX', '/EHsc'];
     const dll = path.join(stageDist, 'phoenix-themes.dll');
-    const launcher = path.join(stageDist, 'betterpheonix-native.exe');
+    const launcher = path.join(stageDist, 'betterphoenix-native.exe');
     await run('compile-native-dll', cl, [...common, '/LD', '/Fo' + path.join(obj, 'phoenix-themes.obj'), path.join(vendor, 'src', 'phoenix_themes.cpp'), ...objectFiles, '/Fe' + dll, '/link', '/IMPLIB:' + path.join(obj, 'phoenix-themes.lib'), 'user32.lib', 'dwrite.lib', 'dwmapi.lib', 'ole32.lib', 'uuid.lib', 'comdlg32.lib', 'shell32.lib', 'windowscodecs.lib']);
     await run('compile-native-launcher', cl, [...common, '/Fo' + path.join(obj, 'launcher.obj'), path.join(vendor, 'src', 'launcher.cpp'), '/Fe' + launcher, 'user32.lib', 'kernel32.lib', 'shell32.lib']);
     const themeDir = await safeDirectory(stage, path.join(stageDist, 'themes'));
     for (const entry of await fs.readdir(path.join(vendor, 'themes'))) if (entry.endsWith('.theme.css')) await fs.copyFile(path.join(vendor, 'themes', entry), path.join(themeDir, entry));
     for (const [source, target] of [['LICENSE', 'LICENSE-Phoenix-Themes.txt'], [path.join('third_party', 'minhook', 'LICENSE.txt'), 'LICENSE-MinHook.txt']]) await fs.copyFile(path.join(vendor, source), path.join(stageDist, target));
+    const publishNames = ['betterphoenix-native.exe', 'phoenix-themes.dll', 'LICENSE-Phoenix-Themes.txt', 'LICENSE-MinHook.txt'];
+    if (config.desktop) {
+      const desktopSource = path.join(project, 'native', 'desktop');
+      const desktopVersion = JSON.parse(await fs.readFile(path.join(project, 'package.json'), 'utf8')).version;
+      if (!/^\d+\.\d+\.\d+$/.test(desktopVersion)) throw new Error('The desktop release version must be a stable semantic version.');
+      const desktopCommon = ['/nologo', '/std:c++20', '/utf-8', '/O2', '/MT', '/W4', '/WX', '/EHsc', '/DUNICODE', '/D_UNICODE', '/DWIN32_LEAN_AND_MEAN', '/DNOMINMAX', '/DBETTERPHOENIX_VERSION="' + desktopVersion + '"'];
+      const desktopObjects = [];
+      for (const name of ['core', 'images', 'updates', 'main']) {
+        const object = path.join(obj, 'desktop-' + name + '.obj');
+        await run('compile-desktop-' + name, cl, [...desktopCommon, '/c', '/Fo' + object, path.join(desktopSource, name + '.cpp')]);
+        desktopObjects.push(object);
+      }
+      const desktopLibs = ['user32.lib', 'gdi32.lib', 'gdiplus.lib', 'comctl32.lib', 'comdlg32.lib', 'shell32.lib', 'ole32.lib', 'oleaut32.lib', 'uuid.lib', 'dwmapi.lib', 'uxtheme.lib', 'windowscodecs.lib', 'bcrypt.lib', 'windowsapp.lib', 'runtimeobject.lib', 'shlwapi.lib', 'winhttp.lib'];
+      await run('link-desktop', path.join(msvc.bin, 'link.exe'), ['/nologo', '/MACHINE:X64', '/SUBSYSTEM:WINDOWS', '/DYNAMICBASE', '/NXCOMPAT', '/MANIFEST:EMBED', '/OUT:' + path.join(stageDist, 'betterphoenix.exe'), ...desktopObjects, ...desktopLibs]);
+      await run('compile-update-helper', cl, [...desktopCommon, '/Fo' + path.join(obj, 'desktop-update-apply.obj'), path.join(desktopSource, 'update_apply.cpp'), ...desktopObjects.slice(0, 3), '/Fe' + path.join(stageDist, 'betterphoenix-update.exe'), ...desktopLibs, '/link', '/SUBSYSTEM:WINDOWS', '/DYNAMICBASE', '/NXCOMPAT', '/MANIFEST:EMBED']);
+      publishNames.push('betterphoenix.exe', 'betterphoenix-update.exe', 'LICENSE-BetterPhoenix.txt', 'NOTICE-BetterPhoenix.txt');
+      await fs.copyFile(path.join(project, 'LICENSE'), path.join(stageDist, 'LICENSE-BetterPhoenix.txt'));
+      await fs.copyFile(path.join(project, 'NOTICE'), path.join(stageDist, 'NOTICE-BetterPhoenix.txt'));
+      if (config.test) {
+        const tests = path.join(stage, 'desktop-core-tests.exe');
+        await run('compile-desktop-core-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'desktop-core-tests.obj'), path.join(desktopSource, 'core_tests.cpp'), ...desktopObjects.slice(0, 2), '/Fe' + tests, ...desktopLibs]);
+        const testWorkspace = await safeDirectory(stage, path.join(stage, 'desktop-test-workspace'));
+        const result = await run('test-desktop-model-and-images', tests, [testWorkspace, path.join(project, 'tests', 'fixtures', 'theme-contract.json')], [0], 30000);
+        if (!result.stdout.includes('PASS')) throw new Error('Desktop tests did not report PASS; inspect the retained log.');
+        receipt.checks.push({ name: 'desktop-model-and-images', passed: true });
+        const updateTests = path.join(stage, 'desktop-update-tests.exe');
+        await run('compile-desktop-update-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'desktop-update-tests.obj'), path.join(desktopSource, 'update_tests.cpp'), ...desktopObjects.slice(0, 3), '/Fe' + updateTests, ...desktopLibs]);
+        const updateWorkspace = await safeDirectory(stage, path.join(stage, 'desktop-update-workspace'));
+        const updateResult = await run('test-desktop-updates-offline', updateTests, [updateWorkspace], [0], 30000);
+        if (!updateResult.stdout.includes('PASS')) throw new Error('Updater tests did not report PASS; inspect the retained log.');
+        receipt.checks.push({ name: 'desktop-updates-offline', passed: true });
+        const applyTests = path.join(stage, 'desktop-update-apply-tests.exe');
+        await run('compile-update-transactions', cl, [...desktopCommon, '/Zi', '/Fd' + path.join(obj, 'update-transaction-compiler.pdb'), '/Fo' + path.join(obj, 'desktop-update-apply-tests.obj'), path.join(desktopSource, 'update_apply_tests.cpp'), ...desktopObjects.slice(0, 3), '/Fe' + applyTests, ...desktopLibs, '/link', '/SUBSYSTEM:CONSOLE', '/DEBUG', '/PDB:' + path.join(stage, 'update-transactions.pdb'), '/MAP:' + path.join(stage, 'update-transactions.map')]);
+        const applyWorkspace = await safeDirectory(stage, path.join(stage, 'desktop-update-apply-workspace'));
+        const applyResult = await run('test-update-transactions', applyTests, [applyWorkspace], [0], 30000);
+        if (!applyResult.stdout.includes('PASS')) throw new Error('Update transaction tests did not report PASS; inspect the retained log.');
+        receipt.checks.push({ name: 'update-file-transactions', passed: true });
+        const uiTests = path.join(stage, 'desktop-ui-tests.exe');
+        await run('compile-desktop-ui-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'desktop-ui-tests.obj'), path.join(desktopSource, 'ui_tests.cpp'), ...desktopObjects.slice(0, 3), '/Fe' + uiTests, ...desktopLibs, 'psapi.lib']);
+        const uiWorkspace = await safeDirectory(stage, path.join(stage, 'desktop-ui-workspace'));
+        const uiResult = await run('test-desktop-window-controls', uiTests, [path.join(stageDist, 'betterphoenix.exe'), uiWorkspace], [0], 35000);
+        if (!uiResult.stdout.includes('PASS')) throw new Error('Desktop UI tests did not report PASS; inspect the retained log.');
+        receipt.checks.push({ name: 'desktop-window-controls', passed: true });
+      }
+    }
     if (config.test) {
       const nativeTest = path.join(stage, 'test-themes.exe');
       await run('compile-native-tests', cl, [...common, '/Fo' + path.join(obj, 'test-themes.obj'), path.join(vendor, 'tests', 'test_themes.cpp'), '/Fe' + nativeTest, 'dwrite.lib', 'ole32.lib']);
@@ -254,10 +310,24 @@ async function build(config) {
       await run('test-reject-unknown-option', launcher, ['--unknown-option', '--dry-run'], [1], 10000);
       receipt.checks.push({ name: 'launcher-help-and-unknown-option', passed: true });
       console.log('Native tests passed: 3 parser/config/font modes and launcher validation guards.');
+      const controlSource = path.join(vendor, 'tests', 'test_theme_controls.cpp');
+      if (await exists(controlSource)) {
+        const controls = path.join(stage, 'test-theme-controls.exe');
+        await run('compile-theme-control-tests', cl, [...common, '/Fo' + path.join(obj, 'test-theme-controls.obj'), controlSource, '/Fe' + controls, 'user32.lib', 'ole32.lib', 'shell32.lib', 'd3d11.lib', 'dwrite.lib', 'dxgi.lib', 'windowscodecs.lib', 'd3dcompiler.lib']);
+        await run('test-theme-control-contract', controls, [await safeDirectory(stage, path.join(stage, 'control-test-workspace'))], [0], 30000);
+        receipt.checks.push({ name: 'theme-control-contract', passed: true });
+      }
+    }
+    if (config.desktop) {
+      const version = JSON.parse(await fs.readFile(path.join(project, 'package.json'), 'utf8')).version;
+      const files = [];
+      for (const name of publishNames) files.push({ path: name, asset: name, bytes: (await fs.stat(path.join(stageDist, name))).size, sha256: await hash(path.join(stageDist, name)) });
+      await fs.writeFile(path.join(stageDist, 'betterphoenix-update.json'), JSON.stringify({ schemaVersion: 1, version, platform: 'windows-x64', files }, null, 2) + '\n');
+      publishNames.push('betterphoenix-update.json');
     }
     await writableArtifacts();
     const finalThemes = await safeDirectory(output, path.join(dist, 'themes'));
-    for (const name of ['betterpheonix-native.exe', 'phoenix-themes.dll', 'LICENSE-Phoenix-Themes.txt', 'LICENSE-MinHook.txt']) {
+    for (const name of publishNames) {
       const target = path.join(dist, name); await safeFile(output, target);
       try { await fs.copyFile(path.join(stageDist, name), target); }
       catch (error) { throw new Error('Cannot publish native artifact ' + target + ' (' + error.code + '). It may be in use; choose another --out-dir or quit the selected client before rebuilding this destination.'); }
@@ -275,10 +345,12 @@ async function build(config) {
     throw error;
   } finally {
     receipt.finishedAtUtc = new Date().toISOString();
+    if (stage && receipt.status !== 'passed') receipt.failedStaging = path.relative(output, stage);
     // Keep each attempt, and retain the last good artifact receipt after a failed rebuild.
     await writeJson(output, path.join(logs, 'receipt.json'), receipt);
-    if (receipt.status === 'passed' || !await exists(receiptPath)) await writeJson(output, receiptPath, receipt);
-    if (stage) {
+    const previousReceipt = await fs.readFile(receiptPath, 'utf8').then(JSON.parse).catch(() => null);
+    if (receipt.status === 'passed' || previousReceipt?.status !== 'passed') await writeJson(output, receiptPath, receipt);
+    if (stage && receipt.status === 'passed') {
       const actual = await fs.realpath(stage);
       if (!within(output, actual) || actual === output) throw new Error('Refusing cleanup outside the verified staging directory.');
       await fs.rm(actual, { recursive: true, force: true });
@@ -294,6 +366,6 @@ try {
   if (config.help) console.log(help);
   else await build(config);
 } catch (error) {
-  console.error('BetterPheonix native build: ' + error.message);
+  console.error('BetterPhoenix native build: ' + error.message);
   process.exitCode = 1;
 }

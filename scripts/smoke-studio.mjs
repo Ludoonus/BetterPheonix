@@ -11,8 +11,8 @@ const tempBase = path.join(root, '.local/tmp');
 await mkdir(tempBase, { recursive: true });
 const disk = await statfs(await realpath(tempBase));
 if (Number(disk.bavail) * Number(disk.bsize) < 512 * 1024 * 1024) throw new Error('Browser verification needs 512 MB free on the project drive.');
-const chrome = process.env.BETTERPHEONIX_CHROME ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
-await stat(chrome).catch(() => { throw new Error('Set BETTERPHEONIX_CHROME to an existing Chrome executable. No browser will be downloaded.'); });
+const chrome = process.env.BETTERPHOENIX_CHROME ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+await stat(chrome).catch(() => { throw new Error('Set BETTERPHOENIX_CHROME to an existing Chrome executable. No browser will be downloaded.'); });
 const temp = await mkdtemp(path.join(tempBase, 'browser-'));
 const reportDir = path.join(root, '.local/reports');
 await mkdir(reportDir, { recursive: true });
@@ -75,7 +75,7 @@ try {
   assert.equal(saved.name, 'Midnight'); assert.equal(saved.wallpaper.opacity, 0.6); assert.match(saved.wallpaper.path, /^assets\//);
   await evaluate("document.getElementById('export-native').click()");
   await until(() => evaluate("document.getElementById('status').textContent.startsWith('Native bundle written')"), 'native theme export');
-  assert.match(await readFile(path.join(temp, 'exports/themes/betterpheonix.theme.css'), 'utf8'), /--background-opacity: 0.6;/);
+  assert.match(await readFile(path.join(temp, 'exports/themes/betterphoenix.theme.css'), 'utf8'), /--background-opacity: 0.6;/);
   await evaluate("document.getElementById('reset').click()");
   // Capture both layouts after testing controls. The actual user's saved theme remains unchanged.
   for (const [name, width, height] of [['desktop', 1440, 1080], ['mobile', 390, 844]]) {

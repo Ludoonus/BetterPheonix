@@ -1,18 +1,18 @@
-# BetterPheonix brand
+# BetterPhoenix brand
 
 **Make Phoenix yours.**
 
-BetterPheonix brings personal appearance and a developing native extension platform to Discord Phoenix. The presentation should feel warm, precise and straightforward. Use concrete capability/status language; the current software is an early preview.
+BetterPhoenix brings personal appearance and a developing native extension platform to Discord Phoenix. The presentation should feel warm, precise and straightforward. Use concrete capability/status language; the current software is an early preview.
 
 ## Name and assets
 
-Spell the project **BetterPheonix**. Preserve that spelling in code, package metadata, documentation and artwork.
+Spell the project **BetterPhoenix**. Preserve that spelling in code, package metadata, documentation and artwork.
 
 - [Phoenix mark](../assets/brand/mark.svg): compact original vector for icons and the studio.
 - [Dark banner](../assets/brand/banner-dark.svg): repository header on dark backgrounds.
 - [Light banner](../assets/brand/banner-light.svg): repository header on light backgrounds.
 
-The mark combines ascending wings, an ember body and a lavender head/tail. These are original BetterPheonix assets; BetterDiscord and Vencord informed the documentation's structure, not the logo.
+The mark combines ascending wings, an ember body and a lavender head/tail. These are original BetterPhoenix assets; BetterDiscord and Vencord informed the documentation's structure, not the logo.
 
 ## Palette
 

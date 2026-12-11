@@ -31,7 +31,7 @@
     "marketplaceBoundary": "BetterDiscord and custom Vencord addons are open-ended community sets. This snapshot inventories official Vencord definitions and extension families, not every possible third-party addon.",
     "platformBoundary": "Some source entries are web-, desktop-, Vesktop- or development-specific; applicability must be assessed per entry.",
     "licensing": "Vencord inspected code is GPL-3.0-or-later; BetterDiscord is Apache-2.0; assess individual plugin and asset terms before copying implementation or distributing derived packages.",
-    "descriptionMeaning": "upstreamDescription is an attributed excerpt of at most 22 words from the pinned entry source. It states upstream intent, not verified BetterPheonix behavior.",
+    "descriptionMeaning": "upstreamDescription is an attributed excerpt of at most 22 words from the pinned entry source. It states upstream intent, not verified BetterPhoenix behavior.",
     "targetMeaning": "upstreamTarget records path gating from the pinned Vencord build and lexical conditional symbols in the entry file; it is not a native/platform feasibility assessment.",
     "capabilityVocabulary": "Required capabilities on the three source-assessed entries use proposed SDK names in docs/PLUGIN_PLATFORM.md; no API is declared implemented."
   },
@@ -3167,7 +3167,7 @@
       "implementationStatus": "not-implemented",
       "assessmentReference": "docs/research/PRIORITY_PLUGINS.md",
       "nativeFeasibility": "unverified",
-      "assessmentNotes": "Source behavior has been reviewed. Capability names are proposed BetterPheonix SDK identifiers; no native implementation or compatible hook is established by this assessment.",
+      "assessmentNotes": "Source behavior has been reviewed. Capability names are proposed BetterPhoenix SDK identifiers; no native implementation or compatible hook is established by this assessment.",
       "managedResources": [
         "animationTimer",
         "pointerSubscription",
@@ -4289,7 +4289,7 @@
       "implementationStatus": "not-implemented",
       "assessmentReference": "docs/research/PRIORITY_PLUGINS.md",
       "nativeFeasibility": "unverified",
-      "assessmentNotes": "Source behavior has been reviewed. Capability names are proposed BetterPheonix SDK identifiers; no native implementation or compatible hook is established by this assessment."
+      "assessmentNotes": "Source behavior has been reviewed. Capability names are proposed BetterPhoenix SDK identifiers; no native implementation or compatible hook is established by this assessment."
     },
     {
       "id": "vencord.spotifyCrack",
@@ -4326,7 +4326,7 @@
       "implementationStatus": "not-implemented",
       "assessmentReference": "docs/research/PRIORITY_PLUGINS.md",
       "nativeFeasibility": "unverified",
-      "assessmentNotes": "Source behavior has been reviewed. Capability names are proposed BetterPheonix SDK identifiers; no native implementation or compatible hook is established by this assessment.",
+      "assessmentNotes": "Source behavior has been reviewed. Capability names are proposed BetterPhoenix SDK identifiers; no native implementation or compatible hook is established by this assessment.",
       "capabilityAssessment": "Three independent policy integrations; availability and acceptance must be established separately."
     },
     {

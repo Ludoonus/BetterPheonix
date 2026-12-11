@@ -51,5 +51,5 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
-      - name: Build and check the native renderer
-        run: npm run build:native
+      - name: Build and check the native desktop manager and renderer
+        run: npm run build:desktop
