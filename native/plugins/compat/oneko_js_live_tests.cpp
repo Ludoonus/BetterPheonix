@@ -64,17 +64,18 @@ int main(int argc, char** argv) {
 
     // Dummy "client" window so overlay coordinates resolve to a real screen
     // rect. The overlay clips to the client bounds (BD viewport semantics), so
-    // the client must cover the current cursor while visibility is checked;
-    // it is moved off-screen afterwards so nothing flashes on the desktop.
+    // the client must cover wherever the cat can be while visibility is
+    // checked; cover the whole screen for that, then move it off-screen so
+    // nothing flashes on the desktop afterwards.
     WNDCLASSEXW wc{ sizeof(WNDCLASSEXW) };
     wc.lpfnWndProc = dummyProc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = L"OnekoJsLiveClient";
     RegisterClassExW(&wc);
-    POINT cursor{};
-    GetCursorPos(&cursor);
+    const int screenW = GetSystemMetrics(SM_CXSCREEN);
+    const int screenH = GetSystemMetrics(SM_CYSCREEN);
     HWND client = CreateWindowExW(WS_EX_TOOLWINDOW, L"OnekoJsLiveClient", L"", WS_POPUP,
-        cursor.x - 400, cursor.y - 300, 800, 600, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        0, 0, screenW, screenH, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!client) { std::printf("FAIL: client window\n"); return 1; }
     // The overlay now tracks the client's visibility (BD/Vencord semantics:
     // the cat lives inside the client window), so the gate's client must be
