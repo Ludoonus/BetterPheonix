@@ -1,0 +1,9 @@
+{
+  "id": "spotify-panel",
+  "name": "Spotify Panel (SC-B increment)",
+  "version": "0.1.0",
+  "api": 1,
+  "runtime": "dll",
+  "entry": "spotify-panel.dll",
+  "capabilities": 26
+}

@@ -277,6 +277,11 @@ async function build(config) {
       const pluginDir = await safeDirectory(stage, path.join(stageDist, 'plugins', 'oneko'));
       await run('compile-plugin-oneko', cl, [...desktopCommon, '/LD', '/Fo' + path.join(obj, 'plugin-oneko.obj'), path.join(project, 'plugins', 'oneko', 'oneko.cpp'), '/Fe' + path.join(pluginDir, 'oneko.dll'), 'user32.lib', 'gdi32.lib', 'gdiplus.lib']);
       await fs.copyFile(path.join(project, 'plugins', 'oneko', 'plugin.json'), path.join(pluginDir, 'plugin.json'));
+      // SC-B increment: native Spotify panel (window-title metadata +
+      // media-key transport; no seek/volume claimed -- see SC_A_FINDINGS).
+      const panelDir = await safeDirectory(stage, path.join(stageDist, 'plugins', 'spotify-panel'));
+      await run('compile-plugin-spotify-panel', cl, [...desktopCommon, '/LD', '/Fo' + path.join(obj, 'plugin-spotify-panel.obj'), path.join(project, 'plugins', 'spotify-panel', 'spotify_panel.cpp'), '/Fe' + path.join(panelDir, 'spotify-panel.dll'), 'user32.lib', 'gdi32.lib']);
+      await fs.copyFile(path.join(project, 'plugins', 'spotify-panel', 'plugin.json'), path.join(panelDir, 'plugin.json'));
       // Packaging check: the pinned original sprite must ship byte-identical.
       const crypto = await import('node:crypto');
       const pinnedSprite = path.join(project, 'plugins', 'oneko', 'assets', 'oneko.gif');
@@ -482,6 +487,13 @@ async function build(config) {
         receipt.artifacts.push({ name: path.join('plugins', 'oneko', name), bytes: (await fs.stat(target)).size, sha256: await hash(target) });
       }
       const onekoJsSource = path.join(stageDist, 'plugins', 'oneko-js');
+      const panelSource = path.join(stageDist, 'plugins', 'spotify-panel');
+      const panelTarget = await safeDirectory(output, path.join(dist, 'plugins', 'spotify-panel'));
+      for (const name of ['plugin.json', 'spotify-panel.dll']) {
+        const target = path.join(panelTarget, name); await safeFile(output, target);
+        await fs.copyFile(path.join(panelSource, name), target);
+        receipt.artifacts.push({ name: path.join('plugins', 'spotify-panel', name), bytes: (await fs.stat(target)).size, sha256: await hash(target) });
+      }
       const onekoJsTarget = await safeDirectory(output, path.join(dist, 'plugins', 'oneko-js'));
       const onekoJsAssetsTarget = await safeDirectory(output, path.join(onekoJsTarget, 'assets'));
       for (const rel of ['plugin.json', 'assets/oneko-original.js', 'assets/oneko.gif', 'assets/oneko-LICENSE.txt']) {
