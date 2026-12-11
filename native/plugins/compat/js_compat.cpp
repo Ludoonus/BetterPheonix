@@ -613,6 +613,27 @@ void JsCompatRuntime::tick() {
         origin.x = bounds.left; origin.y = bounds.top;
         ClientToScreen(client, &origin);
     }
+
+    // BD/Vencord semantics: the cat lives INSIDE the client window. Never
+    // float above other applications, and hide together with the client
+    // (minimized/closed). With no client attached (standalone demo) the
+    // overlay keeps its topmost presentation.
+    if (i->overlay) {
+        LONG_PTR ex = GetWindowLongPtrW(i->overlay, GWL_EXSTYLE);
+        if (client && IsWindow(client)) {
+            const bool onScreen = IsWindowVisible(client) != FALSE && IsIconic(client) == FALSE;
+            ShowWindow(i->overlay, onScreen ? SW_SHOWNA : SW_HIDE);
+            if (onScreen) {
+                if (ex & WS_EX_TOPMOST) SetWindowLongPtrW(i->overlay, GWL_EXSTYLE, ex & ~WS_EX_TOPMOST);
+                SetWindowPos(i->overlay, client, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            }
+        } else if (!(ex & WS_EX_TOPMOST)) {
+            SetWindowLongPtrW(i->overlay, GWL_EXSTYLE, ex | WS_EX_TOPMOST);
+            SetWindowPos(i->overlay, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+
     // Keep window.innerWidth/innerHeight current for clamping and wall scratch.
     {
         JSValue win = JS_GetPropertyStr(i->context, i->global, "window");

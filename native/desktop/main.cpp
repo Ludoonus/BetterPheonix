@@ -273,6 +273,36 @@ HWND findClientWindowForPid(DWORD pid) {
     }, reinterpret_cast<LPARAM>(&ctx));
     return found;
 }
+
+// Fallback client discovery: the first visible top-level window owned by a
+// running Discord.exe, cached for two seconds (the resolver runs per tick).
+HWND findRunningDiscordWindow() {
+    static HWND cached = nullptr;
+    static unsigned long long lastScanMs = 0;
+    const unsigned long long nowMs = GetTickCount64();
+    if (nowMs - lastScanMs < 2000) return cached;
+    lastScanMs = nowMs;
+    cached = nullptr;
+    EnumWindows([](HWND hwnd, LPARAM param) -> BOOL {
+        auto* found = reinterpret_cast<HWND*>(param);
+        if (!IsWindowVisible(hwnd) || GetWindow(hwnd, GW_OWNER) != nullptr) return TRUE;
+        DWORD windowPid = 0;
+        GetWindowThreadProcessId(hwnd, &windowPid);
+        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, windowPid);
+        if (!process) return TRUE;
+        wchar_t image[1024]{};
+        DWORD length = static_cast<DWORD>(std::size(image));
+        const BOOL named = QueryFullProcessImageNameW(process, 0, image, &length);
+        CloseHandle(process);
+        if (!named) return TRUE;
+        const std::wstring path = image;
+        const auto slash = path.find_last_of(L"\\/");
+        const std::wstring file = slash == std::wstring::npos ? path : path.substr(slash + 1);
+        if (_wcsicmp(file.c_str(), L"Discord.exe") == 0) { *found = hwnd; return FALSE; }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&cached));
+    return cached;
+}
 struct UpdateResult {
     UpdateKind kind = UpdateKind::Inspect;
     bp::updates::Settings updateSettings;
@@ -289,7 +319,13 @@ public:
     App(bp::fs::path workspace, Options options) : workspace_(std::move(workspace)), model_(workspace_, physicalDirectory(executablePath().parent_path())), updates_(model_.root(), executablePath().parent_path(), BETTERPHOENIX_VERSION), plugins_(workspace_), options_(std::move(options)), page_(options_.importImage.empty() ? (options_.clientPath.empty() ? options_.page : 3) : 1) {
         theme_ = model_.load();
         selectedClient_ = options_.clientPath;
-        plugins_.setClientWindowResolver([this]() -> HWND { return findClientWindowForPid(native_.pid); });
+        // BD/Vencord bind to the running client: prefer the session pid, fall
+        // back to any visible Discord.exe top-level window so overlays stay
+        // inside the client even before a renderer session reports.
+        plugins_.setClientWindowResolver([this]() -> HWND {
+            const HWND session = findClientWindowForPid(native_.pid);
+            return session ? session : findRunningDiscordWindow();
+        });
         pluginList_ = plugins_.scan();
         plugins_.startEnabled();
     }

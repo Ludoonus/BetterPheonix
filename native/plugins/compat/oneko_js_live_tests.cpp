@@ -69,8 +69,12 @@ int main(int argc, char** argv) {
     wc.lpszClassName = L"OnekoJsLiveClient";
     RegisterClassExW(&wc);
     HWND client = CreateWindowExW(WS_EX_TOOLWINDOW, L"OnekoJsLiveClient", L"", WS_POPUP,
-        100, 100, 800, 600, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        -32000, -32000, 800, 600, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!client) { std::printf("FAIL: client window\n"); return 1; }
+    // The overlay now tracks the client's visibility (BD/Vencord semantics:
+    // the cat lives inside the client window), so the gate's client must be
+    // shown; place it off-screen so the test never flashes on the desktop.
+    ShowWindow(client, SW_SHOWNOACTIVATE);
 
     // ---- Failed-start cleanup: missing source must fail with an error and
     // ---- leave nothing registered for dispatch.

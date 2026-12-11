@@ -43,7 +43,10 @@ int main(int argc, char** argv) {
         wc.lpszClassName = L"AdapterDemoClient";
         RegisterClassExW(&wc);
         client = CreateWindowExW(WS_EX_TOOLWINDOW, L"AdapterDemoClient", L"", WS_POPUP,
-            100, 100, 800, 600, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+            -32000, -32000, 800, 600, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        // The overlay follows the client's visibility now; show the dummy so
+        // standalone demos keep rendering (off-screen, no desktop flash).
+        ShowWindow(client, SW_SHOWNOACTIVATE);
     }
 
     bp::compat::JsCompatRuntime runtime(nullptr, sprite, source);
