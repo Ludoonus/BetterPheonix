@@ -66,6 +66,9 @@ public:
     unsigned long long framesRendered() const;
     // Current value of one element style property (test/diagnostic access).
     std::wstring styleValue(const char* key) const;
+    // True while the sprite overlay window exists and is shown on screen.
+    // Gate assertion: rendering ticks without a visible window is a failure.
+    bool overlayVisible() const;
 
     // Resolves the runtime that owns a native callback invocation. Multiple
     // runtimes may coexist; dispatch never crosses instances.

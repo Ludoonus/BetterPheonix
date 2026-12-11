@@ -58,10 +58,22 @@ bool decodeSheet(const std::filesystem::path& file, std::vector<uint32_t>& pixel
         IWICBitmapFrameDecode* frame = nullptr;
         ok = SUCCEEDED(decoder->GetFrame(0, &frame)) && frame;
         if (ok) {
-            frame->GetSize(&width, &height);
-            pixels.assign(width * height, 0);
-            WICRect rect{ 0, 0, static_cast<INT>(width), static_cast<INT>(height) };
-            ok = SUCCEEDED(frame->CopyPixels(&rect, width * 4, width * height * 4, reinterpret_cast<BYTE*>(pixels.data())));
+            // GIF frames decode natively as palette indices; convert to
+            // 32bpp BGRA so the alpha channel (GIF transparency) survives.
+            IWICFormatConverter* converter = nullptr;
+            ok = SUCCEEDED(factory->CreateFormatConverter(&converter)) && converter;
+            if (ok) {
+                ok = SUCCEEDED(converter->Initialize(frame, GUID_WICPixelFormat32bppBGRA,
+                        WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeMedianCut)) && converter;
+            }
+            if (ok) {
+                frame->GetSize(&width, &height);
+                pixels.assign(width * height, 0);
+                WICRect rect{ 0, 0, static_cast<INT>(width), static_cast<INT>(height) };
+                ok = SUCCEEDED(converter->CopyPixels(&rect, width * 4, width * height * 4,
+                        reinterpret_cast<BYTE*>(pixels.data())));
+            }
+            if (converter) converter->Release();
             frame->Release();
         }
         decoder->Release();
@@ -125,6 +137,10 @@ unsigned long long JsCompatRuntime::framesRendered() const { return impl_->frame
 
 std::wstring JsCompatRuntime::styleValue(const char* key) const {
     return readStyleString(impl_->context, impl_->style, key);
+}
+
+bool JsCompatRuntime::overlayVisible() const {
+    return impl_->overlay != nullptr && IsWindowVisible(impl_->overlay) != FALSE;
 }
 
 const std::vector<std::string>& JsCompatRuntime::pluginLog() const { return impl_->log; }
@@ -493,7 +509,7 @@ bool JsCompatRuntime::start() {
     SetWindowLongPtrW(i->tickHwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     SetTimer(i->tickHwnd, kTickTimer, 100, nullptr);
 
-    i->overlay = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"Static", L"", WS_POPUP,
+    i->overlay = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"Static", L"", WS_POPUP | WS_VISIBLE,
         0, 0, kCell, kCell, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     i->started = true;
     return true;

@@ -90,6 +90,7 @@ int main(int argc, char** argv) {
         if (!marker.start()) { std::printf("FAIL: marker runtime start: %ls\n", marker.error().c_str()); return 1; }
         pumpFor(std::chrono::milliseconds(350));
         if (marker.tickCount() == 0) { std::printf("FAIL: marker runtime did not tick\n"); return 1; }
+        if (!marker.overlayVisible()) { std::printf("FAIL: marker overlay window not visible\n"); return 1; }
         if (marker.lastError() != L"") { std::printf("FAIL: marker runtime error: %ls\n", marker.lastError().c_str()); return 1; }
         const std::wstring markerStyle = marker.styleValue("backgroundPosition");
         if (markerStyle != L"-96px -96px") { std::printf("FAIL: marker style drifted: %ls\n", markerStyle.c_str()); return 1; }
