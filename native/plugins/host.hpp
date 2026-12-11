@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: Apache-2.0
+// Native plugin host: discovers installed plugin folders under the workspace,
+// validates manifests, loads DLLs, and owns the start/stop lifecycle. One
+// plugin failing never blocks the host or the others.
+#pragma once
+#ifndef BETTERPHOENIX_PLUGIN_HOST_HPP
+#define BETTERPHOENIX_PLUGIN_HOST_HPP
+#include "../plugins/plugin_api.hpp"
+#include <filesystem>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace bp {
+namespace fs = std::filesystem;
+
+struct PluginInfo {
+    std::wstring id;
+    std::wstring name;
+    std::wstring version;
+    uint32_t capabilities = 0;
+    fs::path directory;      // <workspace>/plugins/<id>
+    fs::path entryFile;      // DLL to load
+    bool enabled = false;    // persisted state
+    bool running = false;    // this session
+    std::wstring status;     // human-readable last outcome
+    HMODULE module = nullptr;
+    BPHPluginEntryFn entry = nullptr;
+    BPHPluginExitFn exit = nullptr;
+    void* hostCtx = nullptr; // per-plugin host context, freed on stop
+    BPHHost host{};          // stable host bridge; valid from start until stop
+};
+
+class PluginHost {
+public:
+    explicit PluginHost(fs::path workspace, HWND clientWindowResolverContext = nullptr);
+    ~PluginHost();
+    PluginHost(const PluginHost&) = delete;
+    PluginHost& operator=(const PluginHost&) = delete;
+
+    // Scans <workspace>/plugins/<id>/plugin.json. Invalid manifests are
+    // reported in each entry's status and skipped at start.
+    std::vector<PluginInfo> scan();
+    // Starts one plugin by id; returns false with status set on failure.
+    bool start(const std::wstring& id);
+    // Stops one plugin by id; idempotent.
+    void stop(const std::wstring& id);
+    void startEnabled();
+    void stopAll();
+    // Resolves the visible native Phoenix window for overlay plugins.
+    HWND clientWindow() const;
+    // Sets the resolver callback (the desktop manager).
+    void setClientWindowResolver(std::function<HWND()> resolver) { resolver_ = std::move(resolver); }
+    bool getSetting(const std::wstring& id, const std::wstring& key, std::wstring& out) const;
+    bool setSetting(const std::wstring& id, const std::wstring& key, const std::wstring& value);
+    // Persists the enabled flag and starts/stops the plugin immediately.
+    bool setEnabled(const std::wstring& id, bool enabled);
+
+private:
+    struct Impl;
+    Impl* impl_;
+    std::function<HWND()> resolver_;
+};
+
+} // namespace bp
+
+#endif // BETTERPHOENIX_PLUGIN_HOST_HPP

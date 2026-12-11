@@ -248,12 +248,19 @@ async function build(config) {
         await run('compile-desktop-' + name, cl, [...desktopCommon, '/c', '/Fo' + object, path.join(desktopSource, name + '.cpp')]);
         desktopObjects.push(object);
       }
+      const hostObject = path.join(obj, 'plugin-host.obj');
+      await run('compile-plugin-host', cl, [...desktopCommon, '/c', '/Fo' + hostObject, path.join(project, 'native', 'plugins', 'host.cpp')]);
+      desktopObjects.push(hostObject);
       // Published Windows assembly identity; this is platform linkage metadata.
       // https://learn.microsoft.com/en-us/windows/win32/controls/cookbook-overview
       const commonControlsAssemblyIdentity = '6595b64144ccf1df';
       const commonControlsDependency = "/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='amd64' publicKeyToken='" + commonControlsAssemblyIdentity + "' language='*'";
       const desktopLibs = ['user32.lib', 'gdi32.lib', 'gdiplus.lib', 'comctl32.lib', 'comdlg32.lib', 'shell32.lib', 'ole32.lib', 'oleaut32.lib', 'uuid.lib', 'dwmapi.lib', 'uxtheme.lib', 'windowscodecs.lib', 'bcrypt.lib', 'windowsapp.lib', 'runtimeobject.lib', 'shlwapi.lib', 'winhttp.lib'];
       await run('link-desktop', path.join(msvc.bin, 'link.exe'), ['/nologo', '/MACHINE:X64', '/SUBSYSTEM:WINDOWS', '/DYNAMICBASE', '/NXCOMPAT', '/MANIFEST:EMBED', commonControlsDependency, '/OUT:' + path.join(stageDist, 'betterphoenix.exe'), ...desktopObjects, ...desktopLibs]);
+      // Plugins are native DLLs loaded by the desktop host at runtime.
+      const pluginDir = await safeDirectory(stage, path.join(stageDist, 'plugins', 'oneko'));
+      await run('compile-plugin-oneko', cl, [...desktopCommon, '/LD', '/Fo' + path.join(obj, 'plugin-oneko.obj'), path.join(project, 'plugins', 'oneko', 'oneko.cpp'), '/Fe' + path.join(pluginDir, 'oneko.dll'), 'user32.lib', 'gdi32.lib']);
+      await fs.copyFile(path.join(project, 'plugins', 'oneko', 'plugin.json'), path.join(pluginDir, 'plugin.json'));
       await run('compile-update-helper', cl, [...desktopCommon, '/Fo' + path.join(obj, 'desktop-update-apply.obj'), path.join(desktopSource, 'update_apply.cpp'), ...desktopObjects.slice(0, 3), '/Fe' + path.join(stageDist, 'betterphoenix-update.exe'), ...desktopLibs, '/link', '/SUBSYSTEM:WINDOWS', '/DYNAMICBASE', '/NXCOMPAT', '/MANIFEST:EMBED']);
       publishNames.push('betterphoenix.exe', 'betterphoenix-update.exe', 'LICENSE-BetterPhoenix.txt', 'NOTICE-BetterPhoenix.txt');
       await fs.copyFile(path.join(project, 'LICENSE'), path.join(stageDist, 'LICENSE-BetterPhoenix.txt'));
@@ -340,6 +347,15 @@ async function build(config) {
     for (const name of await fs.readdir(themeDir)) {
       const target = path.join(finalThemes, name); await safeFile(output, target); await fs.copyFile(path.join(themeDir, name), target);
       receipt.artifacts.push({ name: path.join('themes', name), bytes: (await fs.stat(target)).size, sha256: await hash(target) });
+    }
+    if (config.desktop) {
+      const pluginSource = path.join(stageDist, 'plugins', 'oneko');
+      const pluginTarget = await safeDirectory(output, path.join(dist, 'plugins', 'oneko'));
+      for (const name of ['plugin.json', 'oneko.dll']) {
+        const target = path.join(pluginTarget, name); await safeFile(output, target);
+        await fs.copyFile(path.join(pluginSource, name), target);
+        receipt.artifacts.push({ name: path.join('plugins', 'oneko', name), bytes: (await fs.stat(target)).size, sha256: await hash(target) });
+      }
     }
     receipt.sourceManifestSha256 = await hash(path.join(vendor, 'SOURCE.json'));
     receipt.status = 'passed';

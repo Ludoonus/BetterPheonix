@@ -32,6 +32,8 @@ Phoenix has a native GPUI interface. Existing Vencord source patches and BetterD
 
 Third-party plugin catalogs keep changing, and custom code is unbounded. Full coverage is therefore a versioned, measured program of work, with a maintained inventory and porting process. It is not a promise that every future addon will run unchanged.
 
+CSS theme portability is an explicit user requirement: provide existing BetterDiscord/Vencord .theme.css/.css imports, theme URLs and Quick CSS with live reload. Build native styling and selector/variable compatibility so existing theme source can be reused with minimal changes, including layout and typography. Verify real themes in Phoenix and expose precise adaptation diagnostics; extracting a palette alone does not satisfy this requirement.
+
 ## Current evidence
 
 - Initial Ember palette: observed on native Windows Phoenix `2.0.101321`.

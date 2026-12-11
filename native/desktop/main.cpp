@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "core.hpp"
 #include "updates.hpp"
+#include "../plugins/host.hpp"
 #include <commctrl.h>
 #include <commdlg.h>
 #include <dwmapi.h>
@@ -65,6 +66,8 @@ constexpr int kAutomaticUpdates = 800;
 constexpr int kCheckUpdates = 801;
 constexpr int kApplyUpdate = 802;
 constexpr int kUpdateStatus = 803;
+constexpr int kPluginList = 810;
+constexpr int kPluginToggle = 811;
 constexpr std::array<const wchar_t*, 8> kColorNames = {
     L"Server rail", L"Sidebar", L"Chat", L"Cards", L"Accent", L"Borders", L"Text", L"Muted text"
 };
@@ -251,6 +254,25 @@ struct Result {
 };
 
 enum class UpdateKind { Inspect, Check, Preference, Apply };
+
+// Finds the visible top-level window of the native client process so plugins
+// can bind overlays to it. Returns nullptr when no session is reporting.
+HWND findClientWindowForPid(DWORD pid) {
+    if (!pid) return nullptr;
+    HWND found = nullptr;
+    struct Ctx { DWORD pid; HWND* found; } ctx{pid, &found};
+    EnumWindows([](HWND hwnd, LPARAM param) -> BOOL {
+        const auto* context = reinterpret_cast<const Ctx*>(param);
+        DWORD windowPid = 0;
+        GetWindowThreadProcessId(hwnd, &windowPid);
+        if (windowPid != context->pid || !IsWindowVisible(hwnd)) return TRUE;
+        wchar_t title[256]{};
+        if (GetWindowTextW(hwnd, title, static_cast<int>(std::size(title))) <= 0) return TRUE;
+        *context->found = hwnd;
+        return FALSE;
+    }, reinterpret_cast<LPARAM>(&ctx));
+    return found;
+}
 struct UpdateResult {
     UpdateKind kind = UpdateKind::Inspect;
     bp::updates::Settings updateSettings;
@@ -264,12 +286,16 @@ struct UpdateResult {
 
 class App {
 public:
-    App(bp::fs::path workspace, Options options) : model_(std::move(workspace), physicalDirectory(executablePath().parent_path())), updates_(model_.root(), executablePath().parent_path(), BETTERPHOENIX_VERSION), options_(std::move(options)), page_(options_.importImage.empty() ? (options_.clientPath.empty() ? options_.page : 3) : 1) {
+    App(bp::fs::path workspace, Options options) : workspace_(std::move(workspace)), model_(workspace_, physicalDirectory(executablePath().parent_path())), updates_(model_.root(), executablePath().parent_path(), BETTERPHOENIX_VERSION), plugins_(workspace_), options_(std::move(options)), page_(options_.importImage.empty() ? (options_.clientPath.empty() ? options_.page : 3) : 1) {
         theme_ = model_.load();
         selectedClient_ = options_.clientPath;
+        plugins_.setClientWindowResolver([this]() -> HWND { return findClientWindowForPid(native_.pid); });
+        pluginList_ = plugins_.scan();
+        plugins_.startEnabled();
     }
     ~App() {
         closing_.store(true);
+        plugins_.stopAll();
         updates_.cancel();
         if (updateWorker_.joinable()) updateWorker_.join();
         if (worker_.joinable()) worker_.join();
@@ -323,8 +349,11 @@ public:
     }
 
 private:
+    bp::fs::path workspace_;
     bp::Model model_;
     bp::updates::Manager updates_;
+    bp::PluginHost plugins_;
+    std::vector<bp::PluginInfo> pluginList_;
     Options options_;
     bp::Theme theme_;
     bp::ImageInfo image_;
@@ -424,6 +453,8 @@ private:
         button(L"Check now", kCheckUpdates); button(L"Restart to update", kApplyUpdate);
         HWND updateStatus = add(L"STATIC", updateMessage_.c_str(), SS_LEFT | SS_NOPREFIX, kUpdateStatus);
         SetWindowLongPtrW(updateStatus, GWL_STYLE, GetWindowLongPtrW(updateStatus, GWL_STYLE) & ~WS_TABSTOP);
+        add(L"LISTBOX", L"", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL, kPluginList, WS_EX_CLIENTEDGE);
+        button(L"Enable / Disable", kPluginToggle);
         SendMessageW(control(kAutomaticUpdates), BM_SETCHECK, BST_CHECKED, 0);
         HWND status = add(L"STATIC", message_.c_str(), SS_LEFT | SS_NOPREFIX, kMessage);
         HWND connection = add(L"STATIC", L"Renderer offline", SS_RIGHT | SS_NOPREFIX, kConnection);
@@ -460,7 +491,7 @@ private:
         move(kRemoveImage, left + 166, 428, 102, 36); show(kRemoveImage, page_ == 1);
         move(kOpacity, left + 8, 507, content - 108, 30); show(kOpacity, page_ == 1);
         move(kPanelOpacity, left + 8, 574, content - 108, 30); show(kPanelOpacity, page_ == 1);
-        move(kOpenPlan, left, 461, 146, 36); show(kOpenPlan, page_ == 2);
+        move(kOpenPlan, left, 461, 146, 36); show(kOpenPlan, false);
         move(kClientPath, left + 18, 164, content - 154, 34); show(kClientPath, page_ == 3);
         move(kBrowseClient, left + content - 124, 164, 106, 34); show(kBrowseClient, page_ == 3);
         move(kScan, left + 18, 216, 172, 34); show(kScan, page_ == 3);
@@ -471,6 +502,8 @@ private:
         move(kCheckUpdates, left + 20, 254, 126, 38); show(kCheckUpdates, page_ == 4);
         move(kApplyUpdate, left + 20, 470, 170, 38); show(kApplyUpdate, page_ == 4);
         move(kUpdateStatus, left + 20, 362, content - 40, 78); show(kUpdateStatus, page_ == 4);
+        move(kPluginList, left, 190, content, 280); show(kPluginList, page_ == 2);
+        move(kPluginToggle, left, 490, 170, 38); show(kPluginToggle, page_ == 2);
         refreshEnabled(); invalidate();
     }
     void refreshEnabled() {
@@ -483,6 +516,7 @@ private:
             if (id == kAutomaticUpdates || id == kCheckUpdates) enabled = !updateBusy_ && updatesLoaded_;
             if (id == kApplyUpdate) enabled = !updateBusy_ && !busy_ && updatesLoaded_ && pendingUpdate_.has_value() && !dirty_;
             if (id == kUpdateStatus) enabled = true;
+            if (id == kPluginToggle) enabled = SendMessageW(control(kPluginList), LB_GETCURSEL, 0, 0) >= 0;
             if (updateRestarting_ && !permanent && id != kUpdateStatus) enabled = false;
             EnableWindow(child, enabled);
         }
@@ -745,6 +779,29 @@ private:
         } else if (CommDlgExtendedError()) setMessage(L"Windows could not open the executable picker.", true);
     }
     void scanClients() { startJob(ResultKind::Scan, L"Scanning the standard installation folders...", [this](Result& result) { result.clients = model_.inspectClients(); }); }
+    void refreshPlugins() {
+        pluginList_ = plugins_.scan();
+        SendMessageW(control(kPluginList), LB_RESETCONTENT, 0, 0);
+        for (const auto& plugin : pluginList_) {
+            const std::wstring item = plugin.name.empty() ? plugin.id : plugin.name;
+            const std::wstring status = plugin.running ? L"Running" : plugin.status;
+            const std::wstring line = L"  " + item + L"   v" + plugin.version + L"   " + status;
+            SendMessageW(control(kPluginList), LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(line.c_str()));
+        }
+        if (!pluginList_.empty()) SendMessageW(control(kPluginList), LB_SETCURSEL, 0, 0);
+        refreshEnabled(); invalidate();
+    }
+    void togglePlugin() {
+        const LRESULT selected = SendMessageW(control(kPluginList), LB_GETCURSEL, 0, 0);
+        if (selected < 0 || static_cast<std::size_t>(selected) >= pluginList_.size()) {
+            setMessage(L"Select a plugin first.", true);
+            return;
+        }
+        auto& plugin = pluginList_[static_cast<std::size_t>(selected)];
+        plugins_.setEnabled(plugin.id, !plugin.enabled);
+        setMessage(plugin.enabled ? L"Enabled " + plugin.name + L"." : L"Disabled " + plugin.name + L".");
+        refreshPlugins();
+    }
     void save() {
         wchar_t value[161]{}; GetWindowTextW(control(kThemeName), value, static_cast<int>(std::size(value)));
         theme_.name = value;
@@ -779,6 +836,7 @@ private:
         if (id >= kNavFirst && id < kNavFirst + static_cast<int>(kPageNames.size())) {
             page_ = static_cast<unsigned>(id - kNavFirst); layout();
             if (page_ == 3 && selectedClient_.empty() && !scanned_ && !busy_) scanClients();
+            if (page_ == 2) refreshPlugins();
             return;
         }
         if (updateRestarting_ && id != kOpenFiles) return;
@@ -821,6 +879,7 @@ private:
         case kAutomaticUpdates: changeAutomaticUpdates(); break;
         case kCheckUpdates: checkUpdates(); break;
         case kApplyUpdate: applyUpdate(); break;
+        case kPluginToggle: togglePlugin(); break;
         }
     }
     void drawButton(const DRAWITEMSTRUCT& item) {
@@ -916,16 +975,9 @@ private:
             label(dc, L"Panel opacity", left, 546, content - 85, 24, true, kText);
             label(dc, std::to_wstring(static_cast<int>(std::lround(theme_.panelOpacity * 100))) + L"%", left + content - 73, 575, 73, 22, true, kAccent);
         } else if (page_ == 2) {
-            const std::array<const wchar_t*, 3> names = { L"Oneko", L"SpotifyControls", L"SpotifyCrack" };
-            const std::array<const wchar_t*, 3> descriptionsPlugin = { L"A pointer-following companion inside Phoenix.", L"Track information and real playback controls.", L"Separate Spotify voice, idle and listening policy integrations." };
-            for (int i = 0; i < 3; ++i) {
-                const int top = 121 + 105 * i;
-                roundedRect(dc, rect(left, top, content, 87), kCard, kBorder, scale(14));
-                label(dc, names[static_cast<std::size_t>(i)], left + 20, top + 15, content - 140, 24, true, kText);
-                label(dc, descriptionsPlugin[static_cast<std::size_t>(i)], left + 20, top + 46, content - 40, 24);
-                label(dc, L"Planned", left + content - 90, top + 17, 70, 22, false, kAccent);
-            }
-            label(dc, L"Custom plugin installation is planned with these first integrations.", left, 426, content, 23);
+            label(dc, L"Installed plugins", left, 121, content - 200, 24, true, kText);
+            label(dc, L"Plugins run inside this app and bind to the connected Phoenix client. Select one, then Enable or Disable.", left, 153, content, 24);
+            label(dc, L"Install a plugin by placing its folder (manifest plugin.json plus its DLL) in your workspace's plugins folder.", left, 490 + 44, content, 24);
         } else if (page_ == 3) {
             roundedRect(dc, rect(left, 118, content, 150), kCard, kBorder, scale(14));
             label(dc, L"Native executable", left + 18, 133, content - 36, 22, true, kText);
