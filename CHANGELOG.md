@@ -1,9 +1,13 @@
 # Changelog
 
+## 0.1.2 — 2026-12-11
+
+- Update manifest and portable package stay on the eight-file distribution contract so installed clients verify every release; the QuickJS-NG licence attribution lives in THIRD_PARTY_NOTICES.md and vendor/.
+
 ## 0.1.1 — 2026-12-11
 
 - Oneko now runs the original upstream oneko.js unchanged through the shared JavaScript compatibility adapter: full sprite-state and motion coverage, client-window z-order semantics (the cat hides with Discord and behind covering windows) and BetterPhoenix GUI plugin management.
-- Release packaging now publishes the QuickJS-NG licence with the update manifest contract, fixing portable packaging and release verification.
+- Release packaging published the QuickJS-NG licence with the update manifest; 0.1.2 restores the eight-file contract for installed clients.
 - Repository documentation reduced to source, user and developer documentation.
 
 ## 0.1.0 — 2026-12-10

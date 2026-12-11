@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const root = fileURLToPath(new URL('../../', import.meta.url));
-export const distribution = Object.freeze(['betterphoenix.exe', 'betterphoenix-native.exe', 'betterphoenix-update.exe', 'phoenix-themes.dll', 'LICENSE-Phoenix-Themes.txt', 'LICENSE-MinHook.txt', 'LICENSE-BetterPhoenix.txt', 'NOTICE-BetterPhoenix.txt', 'LICENSE-QuickJS-NG.txt']);
+export const distribution = Object.freeze(['betterphoenix.exe', 'betterphoenix-native.exe', 'betterphoenix-update.exe', 'phoenix-themes.dll', 'LICENSE-Phoenix-Themes.txt', 'LICENSE-MinHook.txt', 'LICENSE-BetterPhoenix.txt', 'NOTICE-BetterPhoenix.txt']);
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 export async function version() {
   const value = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version;

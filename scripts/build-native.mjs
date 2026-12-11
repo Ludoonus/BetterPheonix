@@ -360,7 +360,7 @@ async function build(config) {
         }
       }
       await run('compile-update-helper', cl, [...desktopCommon, '/Fo' + path.join(obj, 'desktop-update-apply.obj'), path.join(desktopSource, 'update_apply.cpp'), ...desktopObjects.slice(0, 3), '/Fe' + path.join(stageDist, 'betterphoenix-update.exe'), ...desktopLibs, '/link', '/SUBSYSTEM:WINDOWS', '/DYNAMICBASE', '/NXCOMPAT', '/MANIFEST:EMBED']);
-      publishNames.push('betterphoenix.exe', 'betterphoenix-update.exe', 'LICENSE-BetterPhoenix.txt', 'NOTICE-BetterPhoenix.txt', 'LICENSE-QuickJS-NG.txt');
+      publishNames.push('betterphoenix.exe', 'betterphoenix-update.exe', 'LICENSE-BetterPhoenix.txt', 'NOTICE-BetterPhoenix.txt');
       await fs.copyFile(path.join(project, 'LICENSE'), path.join(stageDist, 'LICENSE-BetterPhoenix.txt'));
       await fs.copyFile(path.join(project, 'NOTICE'), path.join(stageDist, 'NOTICE-BetterPhoenix.txt'));
       await fs.copyFile(path.join(project, 'vendor', 'quickjs-ng', 'LICENSE'), path.join(stageDist, 'LICENSE-QuickJS-NG.txt'));
