@@ -1,6 +1,6 @@
 # Third-party notices
 
-Original BetterPheonix code is currently unlicensed for redistribution; the package uses `UNLICENSED` and is marked private to prevent accidental npm publication. This does not change the licences of vendored dependencies.
+Original BetterPheonix code, documentation and branding are licensed under [Apache License 2.0](LICENSE), with attribution in [NOTICE](NOTICE). The package uses `Apache-2.0` metadata and remains marked private to prevent accidental npm publication. Vendored dependencies retain their own licences.
 
 | Component | Source | Licence | Retained notice |
 | --- | --- | --- | --- |

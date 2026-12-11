@@ -1,0 +1,9 @@
+BetterPheonix
+Copyright 2026 BetterPheonix contributors
+
+Original BetterPheonix code, documentation and branding are licensed under
+the Apache License, Version 2.0. See LICENSE.
+
+Third-party code retains its own copyright and license notices. In particular,
+the adapted Phoenix Themes renderer and bundled MinHook are covered by the
+notices retained under vendor/ and listed in THIRD_PARTY_NOTICES.md.

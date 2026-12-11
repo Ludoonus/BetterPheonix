@@ -132,7 +132,7 @@ Spotify's documented Web API [play](https://developer.spotify.com/documentation/
 3. Native rendering and input APIs can mount an overlay and a panel in the real client. A window-relative overlay is an initial adapter; a semantic account-panel insertion is a separate capability, with compatibility status displayed accurately.
 4. Media operations go through an explicit provider contract returning capabilities, state revisions and command results. SpotifyCrack uses a distinct native policy-hook contract; it is not a media button feature.
 5. Third-party source compatibility has a separate API-coverage matrix. Loading BetterPheonix custom plugins does not mean arbitrary `BdApi`, React, DOM, Node or Vencord webpack plugins run unchanged.
-6. Ship original implementations or satisfy the exact source licence before copying code. Vencord files are GPL-3.0-or-later; BetterPheonix currently marks its original code `UNLICENSED`. This research copies no Vencord plugin code into runtime sources. Any later code/asset reuse must retain its licence and attribution.
+6. Ship original implementations or satisfy the exact source licence before copying code. Vencord files are GPL-3.0-or-later; BetterPheonix's original code uses Apache-2.0. This research copies no Vencord plugin code into runtime sources. Any later code/asset reuse must retain its licence and attribution.
 
 ## Remaining unknowns
 

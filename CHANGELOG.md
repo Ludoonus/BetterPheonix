@@ -4,6 +4,8 @@
 
 ### Presentation and setup
 
+- Licensed original BetterPheonix code, documentation and branding under Apache 2.0, with retained third-party notices.
+
 - Added original phoenix branding and light/dark README banners; removed the browser-prototype showcase from the product presentation.
 - Reorganized the README and added setup, compatibility, troubleshooting, contribution and brand guides.
 - Added check-backed CI badges, JavaScript/documentation checks on Windows/Linux, and a Windows native build job.

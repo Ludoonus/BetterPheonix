@@ -12,6 +12,7 @@
     <a href="docs/COMPATIBILITY.md"><img src="https://img.shields.io/badge/status-early_preview-f4b18b?style=flat-square&amp;labelColor=211a27" alt="Status: early preview"></a>
     <a href="docs/GETTING_STARTED.md"><img src="https://img.shields.io/badge/native-Windows_x64-c2adf4?style=flat-square&amp;labelColor=211a27" alt="Native target: Windows x64"></a>
     <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-22%2B-a8c8aa?style=flat-square&amp;labelColor=211a27" alt="Node.js 22 or newer"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-c2adf4?style=flat-square&amp;labelColor=211a27" alt="Licence: Apache 2.0"></a>
   </p>
 
   <p><a href="docs/GETTING_STARTED.md"><strong>Get started</strong></a> · <a href="docs/COMPATIBILITY.md">Current support</a> · <a href="docs/PLAN.md">Roadmap</a> · <a href="CONTRIBUTING.md">Contributing</a></p>
@@ -99,6 +100,6 @@ GitHub Actions checks JavaScript on Windows/Linux with Node 22/26, documentation
 
 The native appearance adapter is based on [Phoenix Themes](https://github.com/sh-ayu/phoenix-themes), pinned with its MIT notice and bundled MinHook licence. [BetterDiscord](https://github.com/BetterDiscord/BetterDiscord) and [Vencord](https://github.com/Vendicated/Vencord) are feature and documentation references; their plugins require native ports or explicit compatibility work.
 
-Original BetterPheonix code currently has no open-source licence selected. See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md). The package is marked private to prevent accidental npm publication.
+Original BetterPheonix code, documentation and branding are licensed under [Apache 2.0](LICENSE). See [NOTICE](NOTICE) and the [third-party notices](THIRD_PARTY_NOTICES.md) for retained attribution and dependency licences. The package is marked private to prevent accidental npm publication.
 
 BetterPheonix is independent of Discord, BetterDiscord, Vencord and Sunbird. Their names identify the related platforms and references; no affiliation or endorsement is implied.

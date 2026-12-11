@@ -2,7 +2,7 @@
   "name": "betterpheonix",
   "version": "0.1.0",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "repository": { "type": "git", "url": "git+https://github.com/Ludoonus/BetterPheonix.git" },
   "homepage": "https://github.com/Ludoonus/BetterPheonix#readme",
   "bugs": { "url": "https://github.com/Ludoonus/BetterPheonix/issues" },

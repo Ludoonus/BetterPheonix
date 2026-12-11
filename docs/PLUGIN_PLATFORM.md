@@ -45,7 +45,7 @@ Illustrative manifest:
 }
 ```
 
-The example describes a future individually licensed Oneko addon; it does not change the current root project's `UNLICENSED` metadata. Names/versions are design examples. No custom package is declared compatible with an API that has not shipped.
+The example describes a future individually licensed Oneko addon; the host project's original code uses Apache-2.0 and the MIT asset/engine notices remain separate. Names/versions are design examples. No custom package is declared compatible with an API that has not shipped.
 
 Validate IDs/paths, schema versions, entry point, dependency graph and required capabilities before loading code. Archive extraction must remain inside the selected package directory. Install/update/remove operate transactionally; a failed update retains the working version.
 
@@ -127,7 +127,7 @@ Native apply acknowledgement proves a host operation reached its stated stage. N
 - Port exact reference behaviors/settings with source pinning and licence notices.
 - Add narrowly scoped compatibility helpers after native equivalents exist: storage/settings, logging, selected UI helpers, commands/menus, utilities and events.
 - Existing React/DOM nodes, browser stylesheets, Flux/webpack modules and Vencord source patches require translation. Installation diagnostics list those dependencies rather than claiming drop-in support.
-- Keep addon licence obligations separate from root-project licensing. Before copying GPL/EUPL framework or plugin code, record the appropriate project/distribution decision; do not silently relicense it as original reserved-rights code. Oneko's independently available MIT engine/art offers a straightforward licensed port route.
+- Keep addon licence obligations separate from root-project licensing. Before copying GPL/EUPL framework or plugin code, record the appropriate project/distribution decision; do not silently relicense it as Apache-2.0. Oneko's independently available MIT engine/art offers a straightforward licensed port route.
 
 ## Developer and recovery experience
 

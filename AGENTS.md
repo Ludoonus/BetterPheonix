@@ -22,4 +22,4 @@ See `docs/PLAN.md` for milestones, evidence and unresolved work.
 - P1 addons: Oneko first; SpotifyControls and SpotifyCrack next, with source-only native-hook research in parallel. All three remain requested priorities. Implement a narrow real plugin-host slice rather than a browser-only plugin list.
 - Existing opacity minima/role multipliers and radius exclusions are documented defects/limits. A decoded wallpaper or written config is not proof of native visual success.
 - Treat proposed SDK/capability names as designs until implemented. Do not claim existing BetterDiscord/Vencord DOM/React/webpack code runs unchanged in GPUI.
-- Vencord-derived GPL code and Sunbird EUPL code need an explicit licensing/integration decision before reuse in the reserved-rights project. Oneko's independent MIT source/art can be adapted with notices.
+- Original BetterPheonix code, documentation and branding use Apache-2.0. Vencord-derived GPL code and Sunbird EUPL code retain their own terms and require an integration/licensing review before reuse; do not relicense upstream code as Apache. Oneko's independent MIT source/art can be adapted with notices.

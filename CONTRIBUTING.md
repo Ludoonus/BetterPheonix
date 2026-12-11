@@ -2,7 +2,7 @@
 
 Start with the [product goal](docs/GOAL.md), [delivery plan](docs/PLAN.md) and [current support](docs/COMPATIBILITY.md). The active milestone repairs control semantics, images and native feedback; the requested plugin priorities are Oneko, SpotifyControls and SpotifyCrack.
 
-Original code currently has no open-source licence selected. Review [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md) before proposing code reuse. Keep upstream notices and the pinned renderer provenance intact.
+Original BetterPheonix code is licensed under [Apache 2.0](LICENSE). Review [NOTICE](NOTICE) and the [third-party notices](THIRD_PARTY_NOTICES.md) before proposing code reuse. Keep upstream notices and the pinned renderer provenance intact.
 
 ## Local setup
 
