@@ -103,6 +103,7 @@ struct JsCompatRuntime::Impl {
     JSValue global = JS_UNDEFINED;
     JSValue rafCallback = JS_UNDEFINED;
     JSValue mouseCallback = JS_UNDEFINED;
+    std::vector<std::pair<std::string, JSValue>> windowListeners;
     JSValue element = JS_UNDEFINED;
     JSValue style = JS_UNDEFINED;
     bool connected = false;
@@ -198,6 +199,68 @@ static JSValue bpAddEventListener(JSContext* ctx, JSValueConst, int, JSValueCons
 
 static JSValue bpAppendChild(JSContext*, JSValueConst, int, JSValueConst*) { return JS_UNDEFINED; }
 
+// window.addEventListener/removeEventListener: newer oneko.js revisions
+// register beforeunload listeners with an AbortSignal. Listeners are stored
+// per runtime; beforeunload is dispatched once from stop().
+static JSValue bpWindowAddEventListener(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    auto* self = JsCompatRuntime::fromContext(ctx);
+    if (!self || argc < 2 || !JS_IsFunction(ctx, argv[1])) return JS_ThrowTypeError(ctx, "window.addEventListener expects (type, function)");
+    const char* type = JS_ToCString(ctx, argv[0]);
+    std::string name = type ? type : "";
+    if (type) JS_FreeCString(ctx, type);
+    // An already-aborted signal means the listener never registers.
+    if (argc >= 3 && JS_IsObject(argv[2])) {
+        JSValue signal = JS_GetPropertyStr(ctx, argv[2], "signal");
+        bool aborted = false;
+        if (JS_IsObject(signal)) {
+            JSValue flag = JS_GetPropertyStr(ctx, signal, "aborted");
+            aborted = JS_ToBool(ctx, flag) == 1;
+            JS_FreeValue(ctx, flag);
+        }
+        JS_FreeValue(ctx, signal);
+        if (aborted) return JS_UNDEFINED;
+    }
+    JS_DupValue(ctx, argv[1]);
+    self->impl()->windowListeners.push_back({ name, argv[1] });
+    return JS_UNDEFINED;
+}
+
+static JSValue bpWindowRemoveEventListener(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    auto* self = JsCompatRuntime::fromContext(ctx);
+    if (!self || argc < 2) return JS_UNDEFINED;
+    const char* type = JS_ToCString(ctx, argv[0]);
+    std::string name = type ? type : "";
+    if (type) JS_FreeCString(ctx, type);
+    auto& list = self->impl()->windowListeners;
+    for (auto it = list.begin(); it != list.end(); ++it) {
+        if (it->first == name && JS_IsStrictEqual(ctx, it->second, argv[1])) {
+            JS_FreeValue(ctx, it->second);
+            list.erase(it);
+            break;
+        }
+    }
+    return JS_UNDEFINED;
+}
+
+// AbortController: signal{aborted} + abort() flipping it; new-able.
+static JSValue bpAbortFn(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
+    JSValue signal = JS_GetPropertyStr(ctx, this_val, "signal");
+    if (JS_IsObject(signal)) {
+        JS_SetPropertyStr(ctx, signal, "aborted", JS_NewBool(ctx, true));
+    }
+    JS_FreeValue(ctx, signal);
+    return JS_UNDEFINED;
+}
+
+static JSValue bpAbortControllerCtor(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
+    if (!JS_IsObject(this_val)) return JS_ThrowTypeError(ctx, "AbortController must be constructed with new");
+    JSValue signal = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, signal, "aborted", JS_NewBool(ctx, false));
+    JS_SetPropertyStr(ctx, this_val, "signal", signal);
+    JS_SetPropertyStr(ctx, this_val, "abort", JS_NewCFunction(ctx, bpAbortFn, "abort", 0));
+    return JS_DupValue(ctx, this_val);
+}
+
 // console.* → per-plugin log, in order, truthfully.
 static const char* kConsoleLevels[] = { "log", "warn", "error", "info", "debug" };
 template <int Idx>
@@ -248,7 +311,8 @@ static JSValue bpClearTimer(JSContext* ctx, JSValueConst, int, JSValueConst* arg
 static JSValue bpStorageGet(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
     auto* self = JsCompatRuntime::fromContext(ctx);
     const char* key = JS_ToCString(ctx, argv[0]);
-    JSValue value = JS_UNDEFINED;
+    // Browser semantics: a missing key yields null, not undefined.
+    JSValue value = JS_NULL;
     if (self && key) {
         auto it = self->impl()->storage.find(key);
         if (it != self->impl()->storage.end()) value = JS_NewString(ctx, it->second.c_str());
@@ -368,6 +432,15 @@ bool JsCompatRuntime::start() {
         JS_NewCFunction(i->context, bpRequestAnimationFrame, "requestAnimationFrame", 0));
     JS_SetPropertyStr(i->context, win, "matchMedia",
         JS_NewCFunction(i->context, bpMatchMedia, "matchMedia", 0));
+    JS_SetPropertyStr(i->context, win, "addEventListener",
+        JS_NewCFunction(i->context, bpWindowAddEventListener, "addEventListener", 0));
+    JS_SetPropertyStr(i->context, win, "removeEventListener",
+        JS_NewCFunction(i->context, bpWindowRemoveEventListener, "removeEventListener", 0));
+    JSValue abortCtor = JS_NewCFunction2(i->context, bpAbortControllerCtor, "AbortController", 0, JS_CFUNC_constructor, 0);
+    JS_SetPropertyStr(i->context, win, "AbortController", abortCtor);
+    // Bare `new AbortController()` (as upstream oneko.js writes it) resolves
+    // through the global scope, not the window object.
+    JS_SetPropertyStr(i->context, i->global, "AbortController", JS_DupValue(i->context, abortCtor));
     JS_SetPropertyStr(i->context, doc, "createElement",
         JS_NewCFunction(i->context, bpCreateElement, "createElement", 0));
     JS_SetPropertyStr(i->context, doc, "addEventListener",
@@ -375,7 +448,9 @@ bool JsCompatRuntime::start() {
     JS_SetPropertyStr(i->context, body, "appendChild",
         JS_NewCFunction(i->context, bpAppendChild, "appendChild", 0));
     JS_SetPropertyStr(i->context, doc, "body", body);
-    JS_SetPropertyStr(i->context, doc, "currentScript", JS_UNDEFINED);
+    JSValue currentScript = JS_NewObject(i->context);
+    JS_SetPropertyStr(i->context, currentScript, "dataset", JS_NewObject(i->context));
+    JS_SetPropertyStr(i->context, doc, "currentScript", currentScript);
     JS_SetPropertyStr(i->context, win, "innerWidth", JS_NewInt32(i->context, 800));
     JS_SetPropertyStr(i->context, win, "innerHeight", JS_NewInt32(i->context, 600));
     JS_SetPropertyStr(i->context, i->global, "window", win);
@@ -411,6 +486,8 @@ bool JsCompatRuntime::start() {
     JS_SetPropertyStr(i->context, storage, "removeItem",
         JS_NewCFunction(i->context, bpStorageRemove, "removeItem", 0));
     JS_SetPropertyStr(i->context, i->global, "localStorage", storage);
+    // Browsers alias window.localStorage to the same object.
+    JS_SetPropertyStr(i->context, win, "localStorage", JS_DupValue(i->context, storage));
     // BdApi: implemented DataStore; every other member throws actionably.
     JSValue bdApi = JS_NewObject(i->context);
     JSValue dataStore = JS_NewObject(i->context);
@@ -677,6 +754,16 @@ void JsCompatRuntime::stop() {
     if (i->tickHwnd) { KillTimer(i->tickHwnd, kTickTimer); DestroyWindow(i->tickHwnd); i->tickHwnd = nullptr; }
     if (i->overlay) { DestroyWindow(i->overlay); i->overlay = nullptr; }
     if (i->context) {
+        {
+            for (auto& listener : i->windowListeners) {
+                if (listener.first == "beforeunload") {
+                    JSValue ret = JS_Call(i->context, listener.second, JS_UNDEFINED, 0, nullptr);
+                    JS_FreeValue(i->context, ret);
+                }
+            }
+        }
+        for (auto& listener : i->windowListeners) JS_FreeValue(i->context, listener.second);
+        i->windowListeners.clear();
         for (auto& timer : i->timers) JS_FreeValue(i->context, timer.callback);
         i->timers.clear();
         JS_FreeValue(i->context, i->rafCallback);

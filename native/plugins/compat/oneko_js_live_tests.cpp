@@ -106,6 +106,7 @@ int main(int argc, char** argv) {
     if (!found) { std::printf("FAIL: oneko-js not scanned\n"); return 1; }
 
     const auto memBaseline = workingSetKb();
+    host.setEnabled(L"oneko-js", true);
     if (!host.start(L"oneko-js")) { std::printf("FAIL: host start\n"); return 1; }
     const auto memAfterStart = workingSetKb();
 

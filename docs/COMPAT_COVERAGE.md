@@ -19,7 +19,10 @@ claim of full BdApi/Vencord support.
 | `document.body.appendChild` | no-op (element already presented) | |
 | `console.{log,warn,error,info,debug}` | per-plugin ordered log | observed in the package gate |
 | `setTimeout` / `setInterval` / `clear*` | same 100ms message-queue tick | no extra threads, no busy polling |
-| `localStorage` | per-runtime in-memory store | persisted to disk: future work |
+| `localStorage` / `window.localStorage` | per-runtime in-memory store, aliased on `window` | persisted to disk: future work |
+| `window.addEventListener` / `removeEventListener` | per-runtime listener list; aborted `signal` removes the entry | `beforeunload` is dispatched once during stop() |
+| `AbortController` | constructor on both `window` and the global object (bare `new AbortController()` resolves through global scope) | |
+| `requestAnimationFrame` timestamp | advances +100ms per tick | matches oneko's `timestamp - lastFrameTimestamp > 100` gate |
 | Plugin lifecycle | host start/stop, state.json enabled flag | truthful Running/Stopped status |
 | BD/Vencord package discovery | `manifest.json` + `index.js` scanned generically | no Oneko-specific loader |
 | `BdApi.DataStore` (get/set/delete) | per-runtime namespaced storage | observed in the package gate |
@@ -55,11 +58,20 @@ palette extraction alone is NOT full theme compatibility.
 
 ## Vertical slice
 
-`plugins/oneko-js/` ships the UNMODIFIED pinned original `oneko-original.js`
-(MIT, adryd325, revision `c4ee66353b11a44e4a5b7e914a81f8d33111555e`) and the
-original `oneko.gif` (SHA-256 pinned in `scripts/build-native.mjs`). The native
-C++ transcription under `plugins/oneko/` remains a parity/reference fixture
-(80-tick differential gate), not the compatibility claim.
+`plugins/oneko-js/` ships the UNMODIFIED upstream original `oneko-original.js`
+(MIT, adryd325/oneko.js `main` as of 2026-12-11 — the same file Vencord's oneko
+plugin bundles; it adds the `beforeunload` + `AbortController` teardown path)
+and the original `oneko.gif` (SHA-256 pinned in `scripts/build-native.mjs`). The
+native C++ transcription under `plugins/oneko/` remains a parity/reference
+fixture (80-tick differential gate), not the compatibility claim.
+
+Visual proof (2026-12-11, live Discord Phoenix pid attach): the cat renders over
+the real client window, chases the cursor in 8-direction walking sprites, sits
+idle when caught, and the loop ticks at the plugin's own 100ms cadence
+(182 ticks / 182 frames in a 20s demo). The random idle branches (scratchSelf /
+sleeping / wall-scratching, 1/200 per tick after 10 idle ticks) live in the
+original JS and were not hit by the capture windows; they are plugin-side
+randomness, not adapter gaps.
 
 ## Gates (all run by `node scripts/build-native.mjs --desktop --test`)
 
