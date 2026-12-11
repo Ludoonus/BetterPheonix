@@ -2,9 +2,11 @@
 
 BetterPheonix is an **early preview**. This page separates current implementation from observations and future work.
 
+The product target is a lightweight native desktop manager. That GUI has not shipped; the current source includes a native renderer/CLI and an optional browser-based development prototype.
+
 ## Platform scope
 
-- **Studio:** Node.js 22+ and a modern browser. CI checks the JavaScript modules and behavior on Windows/Linux with Node 22/26.
+- **Development prototype:** Node.js 22+ and a modern browser. CI checks the JavaScript modules and behavior on Windows/Linux with Node 22/26; this is not the future desktop frontend.
 - **Native renderer:** Windows x64 with an available Phoenix client and compatible D3D11 rendering path.
 - **Observed native build:** stable Phoenix `2.0.101321`; Ember palette observed on its signed-in Friends screen. This is a narrow observation, not support for every screen or subsequent update.
 - **Other native platforms:** not implemented. Electron, browser Discord and mobile do not use this Windows renderer.

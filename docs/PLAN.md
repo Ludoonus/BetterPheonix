@@ -2,9 +2,9 @@
 
 As of **2026-12-10, America/New_York**. This replaces the initial appearance-only plan.
 
-**Product goal:** a dependable native Windows Phoenix customization and custom-plugin platform with the useful coverage of BetterDiscord and Vencord. The first plugin priorities are **Oneko, SpotifyCrack and SpotifyControls**. [GOAL.md](GOAL.md) defines completion; this document owns execution status.
+**Product goal:** a clean, lightweight native Windows desktop app and Phoenix custom-plugin platform with the useful coverage of BetterDiscord and Vencord. The manager must not be a web app or embedded-webview wrapper. The first plugin priorities are **Oneko, SpotifyCrack and SpotifyControls**. [GOAL.md](GOAL.md) defines completion; this document owns execution status.
 
-**Current milestone: M0 — make existing controls and images trustworthy.** This planning pass audits the current implementation and establishes the roadmap. It does not implement the future plugin runtime or mark planned features as working.
+**Current milestone: M0 — a native desktop manager with trustworthy controls and images.** The browser studio remains internal development tooling and is not the product interface or promotional showcase. This planning pass does not implement the future desktop manager or plugin runtime.
 
 ## 1. What the first build actually delivers
 
@@ -76,7 +76,7 @@ The backlog includes the complete reference list. Per-plugin parity requires its
 
 ```mermaid
 flowchart TD
-  Studio[Studio and native settings] --> Controller[BetterPheonix controller]
+  Desktop[Native desktop manager] --> Controller[BetterPheonix controller]
   Controller --> Desired[Validated theme and addon settings]
   Desired --> Bridge[Versioned native bridge]
   Bridge --> Phoenix[Native Phoenix UI and approved policy hooks]
@@ -95,9 +95,9 @@ flowchart TD
 
 ### Roles
 
-- Keep the existing Node studio as an authoring/management surface while the backend becomes dependable. It must report live connection state independently of saved files and historical tests.
+- Build the native desktop manager as the primary appearance/plugin/client interface. Keep the Node studio only as temporary internal development tooling; retire its user-facing role. Do not package a browser or localhost web server as the desktop product.
 - Evolve the current small native renderer into a bridge with a versioned command/status contract. Use structured operations and capability identifiers, not arbitrary scripts inside the draw hook.
-- Proposed longer-term controller/bridge direction: a Rust host for lifecycle, state and provider coordination, with the smallest necessary Windows/C++ rendering or locator adapter. Validate this choice in M1 before imposing a rewrite of working code.
+- Proposed controller/bridge direction: a Rust native app/host for interface, lifecycle, state and provider coordination, with the smallest necessary Windows/C++ rendering or locator adapter. Choose a real native toolkit after a small startup/memory/package-size spike. Reuse the theme document and bridge contract rather than wrapping the old website.
 - Run user scripts in a controlled worker/runtime with a brokered SDK. A plain Node `vm` or a JavaScript object named `sandbox` does not establish isolation. Preserve the ability to stop a bad worker without leaving native resources behind.
 - Keep ordinary plugins away from raw process-memory patching and account credentials. A separately reviewed native adapter owns each build-specific locator and publishes whether it is available.
 
@@ -116,12 +116,16 @@ See [PLUGIN_PLATFORM.md](PLUGIN_PLATFORM.md) for the proposed lifecycle, package
 
 ## 5. Milestones and acceptance gates
 
-### M0 — repair controls, images and apply feedback · P0 · next implementation
+### M0 — native desktop manager, controls, images and feedback · P0 · next implementation
 
 **Problem:** the editor and native renderer have different contracts; upload acceptance and save success overstate the result.
 
 | Task | Deliverable |
 | --- | --- |
+| APP-001 | Compare native Windows toolkit options with a small shell; record release-build startup, idle memory, package size and keyboard/DPI behavior. No Electron or embedded-webview frontend. |
+| APP-002 | Build a compact desktop shell with Appearance, Background, Plugins and Client/status areas. Avoid the mock Discord conversation and marketing-page layout. |
+| APP-003 | Connect native controls/file dialogs/image preview to the validated document and bridge; migrate existing settings without requiring a Node/browser process. |
+| APP-004 | Keep the selected theme working when the manager closes; make any tray/background behavior deliberate and lightweight. |
 | QLTY-001 | Audit each control against native ranges/effect/scope. Fix opacity minima/default fallback, define explicit zero behavior and remove or document hidden role multipliers. |
 | QLTY-002 | Introduce a shared capability/control descriptor and contract fixtures. Preview, validation, export and native parsing use matching supported values. |
 | QLTY-003 | Add session identity, executable fingerprint, capabilities, heartbeat and revision status; distinguish parsed, resources-ready and first-presented stages. |
@@ -247,7 +251,7 @@ Keep personal images, live Discord screenshots, session data and detailed diagno
 
 ## 7. Active implementation queue
 
-Start with **QLTY-001 → QLTY-002 and IMG-001 → IMG-002**, then native acknowledgement and image application fixes. These resolve misleading controls and the photo workflow before the plugin platform expands the surface area.
+Start with **APP-001/APP-002**, alongside **QLTY-001 → QLTY-002 and IMG-001 → IMG-002**, then wire the native interface to acknowledgement and image application. These replace the prototype UI and resolve misleading controls before the plugin platform expands the surface area.
 
 In parallel with that implementation, design the versioned capability/receipt model and perform the source-only host choice spike. Do not begin mass plugin ports while native state and cleanup are unreliable.
 

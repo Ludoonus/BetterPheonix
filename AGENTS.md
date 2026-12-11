@@ -17,6 +17,7 @@ See `docs/PLAN.md` for milestones, evidence and unresolved work.
 ## Delivery priorities
 
 - Product goal: `docs/GOAL.md`. Current execution milestone and acceptance gates: `docs/PLAN.md`. Source inventory: `docs/feature-backlog.json`.
+- Product interface: a clean, lightweight native desktop manager. The browser studio is development-only; do not promote its screenshots or package it inside an Electron/webview shell as the product. Current source can remain published as groundwork while the native interface is built.
 - P0 repairs: editor/native control ranges and semantics, decoded image validation and usable upload feedback, last-good wallpaper recovery, and real session/revision acknowledgement.
 - P1 addons: Oneko first; SpotifyControls and SpotifyCrack next, with source-only native-hook research in parallel. All three remain requested priorities. Implement a narrow real plugin-host slice rather than a browser-only plugin list.
 - Existing opacity minima/role multipliers and radius exclusions are documented defects/limits. A decoded wallpaper or written config is not proof of native visual success.

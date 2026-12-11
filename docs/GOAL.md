@@ -4,23 +4,24 @@ As of **2026-12-10, America/New_York**. Execution status and dependencies live i
 
 ## Objective
 
-Build a dependable Windows customization and custom-plugin platform for Discord Phoenix, with the useful feature coverage of BetterDiscord and Vencord, starting with trustworthy appearance controls and **Oneko, SpotifyCrack and SpotifyControls**.
+Build a clean, lightweight **native Windows desktop application** and custom-plugin platform for Discord Phoenix, with the useful feature coverage of BetterDiscord and Vencord, starting with trustworthy appearance controls and **Oneko, SpotifyCrack and SpotifyControls**. The manager must work without a browser, web-app window or localhost HTTP server. The existing browser studio is a development prototype, not the product UI.
 
 The reference is the user's actual Discord experience: controls must change the native client, plugins must execute through a native integration, and failures must be visible and recoverable. A browser preview, a written config file, or a loaded DLL alone does not satisfy that goal.
 
 ## What completion means
 
-1. **Appearance works end to end.** Supported palette, wallpaper, transparency, rounding, typography and layout settings have native implementations, a documented range, an apply receipt from the running client, and repeatable visual checks. Controls unsupported by a particular build are clearly unavailable.
-2. **Images are easy to use.** Choose, drop or paste an image; inspect a thumbnail and dimensions; adjust the supported framing options; apply; undo or remove it. Invalid files, orientation, decoding errors and unsupported formats produce useful feedback without losing the previous background.
-3. **Custom plugins are real.** A user can install an original local plugin, inspect its required capabilities, enable it, change its settings, reload it and remove it. Restart preserves enabled state; disabling removes its handlers, timers and surfaces; a failing plugin does not make the client unusable.
-4. **The requested trio works in native Phoenix.** Oneko follows the pointer within the intended window and cleans up correctly. SpotifyControls reports the real active Spotify session and provides each advertised working action. SpotifyCrack has separately verified behavior for its three upstream features; unsupported hooks are reported instead of faking success.
-5. **Parity is tracked rather than assumed.** Every item in the pinned Vencord inventory and each BetterDiscord platform capability has an explicit outcome: native implementation, verified port, supported subset with named gaps, justified platform/service limitation, or unfinished work. Unassessed items remain unfinished. New community plugins enter a continuing compatibility backlog.
-6. **Updates are manageable.** Client and bridge identities are checked, incompatible hooks are disabled, a last-known-good configuration is recoverable, and the regular Discord launch path remains usable.
-7. **The result is maintainable.** A versioned SDK, plugin examples, source attribution, a compatibility matrix and meaningful native regression checks accompany the implementation.
+1. **The manager is a native desktop app.** It launches into a compact appearance/plugin/client interface without a browser or local web server. File picking, image preview, keyboard navigation, status and settings are native. Measure startup, idle memory and package size before choosing the toolkit; avoid an Electron or embedded-webview wrapper as a substitute.
+2. **Appearance works end to end.** Supported palette, wallpaper, transparency, rounding, typography and layout settings have native implementations, a documented range, an apply receipt from the running client, and repeatable visual checks. Controls unsupported by a particular build are clearly unavailable.
+3. **Images are easy to use.** Choose, drop or paste an image; inspect a thumbnail and dimensions; adjust the supported framing options; apply; undo or remove it. Invalid files, orientation, decoding errors and unsupported formats produce useful feedback without losing the previous background.
+4. **Custom plugins are real.** A user can install an original local plugin, inspect its required capabilities, enable it, change its settings, reload it and remove it. Restart preserves enabled state; disabling removes its handlers, timers and surfaces; a failing plugin does not make the client unusable.
+5. **The requested trio works in native Phoenix.** Oneko follows the pointer within the intended window and cleans up correctly. SpotifyControls reports the real active Spotify session and provides each advertised working action. SpotifyCrack has separately verified behavior for its three upstream features; unsupported hooks are reported instead of faking success.
+6. **Parity is tracked rather than assumed.** Every item in the pinned Vencord inventory and each BetterDiscord platform capability has an explicit outcome: native implementation, verified port, supported subset with named gaps, justified platform/service limitation, or unfinished work. Unassessed items remain unfinished. New community plugins enter a continuing compatibility backlog.
+7. **Updates are manageable.** Client and bridge identities are checked, incompatible hooks are disabled, a last-known-good configuration is recoverable, and the regular Discord launch path remains usable.
+8. **The result is maintainable.** A versioned SDK, plugin examples, source attribution, a compatibility matrix and meaningful native regression checks accompany the implementation.
 
 ## Priority agreement
 
-- **P0:** repair the appearance contract, photo workflow and apply feedback already exposed by the first build.
+- **P0:** build the lightweight native desktop manager while repairing the appearance contract, photo workflow and apply feedback exposed by the prototype.
 - **P1:** establish the plugin host and SDK, then deliver Oneko, SpotifyControls and SpotifyCrack. All three are requested priorities. Controls may reach an initial OS-backed implementation before the deeper Discord hooks needed by SpotifyCrack are available.
 - **P2:** expand semantic styling, plugin management and shared APIs, then work through the complete feature backlog.
 - **P3:** broader compatibility, packaging and additional operating systems after Windows behavior is dependable.

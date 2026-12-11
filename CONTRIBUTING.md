@@ -51,4 +51,4 @@ This uses an existing Chrome installation and a disposable project-local profile
 
 Describe the problem, resulting behavior and validation. Preserve the spelling **BetterPheonix**, keep documentation links working, and label planned or preview-only features accurately. The repository templates request the relevant details.
 
-Do not commit `.local/`, `build/`, `exports/`, account information, credentials, personal photos or live Discord screenshots. The published studio screenshot must use sample conversation content.
+Do not commit `.local/`, `build/`, `exports/`, account information, credentials, personal photos or live Discord screenshots. Do not promote the browser prototype as the product interface; the target is a lightweight native desktop manager. Add genuine desktop screenshots only when that interface exists, using nonpersonal sample data.

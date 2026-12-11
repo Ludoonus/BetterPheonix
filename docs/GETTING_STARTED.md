@@ -1,6 +1,6 @@
 # Getting started
 
-There are two paths: use the studio to author themes, or build the experimental Windows native renderer to apply them to Phoenix. Native support and planned features are listed in [Current support](COMPATIBILITY.md).
+This guide covers the current source groundwork and native Windows renderer. The lightweight native desktop manager is the next interface milestone. The browser studio is optional internal development tooling, not the planned product UI. Native support and planned features are listed in [Current support](COMPATIBILITY.md).
 
 ## Requirements
 
@@ -14,7 +14,7 @@ The studio has no npm dependencies. The build script uses installed tools and do
 
 Obtain prerequisites from [Node.js](https://nodejs.org/en/download), [Git](https://git-scm.com/downloads) and [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio). For native compilation, select **Desktop development with C++**, including x64 MSVC tools and a Windows SDK. Full Visual Studio and standalone Build Tools installations can both be discovered.
 
-## Start the studio
+## Optional development prototype
 
 Clone the repository into the workspace you intend to keep:
 
@@ -128,6 +128,6 @@ npm run export
 
 `.local/` holds personal settings, imported images and private diagnostics. `build/` holds compiled output and build receipts. `exports/` holds generated bundles. All three are excluded from git.
 
-The committed studio screenshot uses sample conversation data. Do not replace it with live account screenshots or personal photos.
+Do not publish the browser prototype as the product's interface. Keep personal photos and live account screenshots out of committed assets; add genuine native desktop screenshots only when that interface exists.
 
 For problems, use [Troubleshooting](TROUBLESHOOTING.md). For the planned plugin platform and first ports, see [the roadmap](PLAN.md).

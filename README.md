@@ -17,32 +17,31 @@
   <p><a href="docs/GETTING_STARTED.md"><strong>Get started</strong></a> · <a href="docs/COMPATIBILITY.md">Current support</a> · <a href="docs/PLAN.md">Roadmap</a> · <a href="CONTRIBUTING.md">Contributing</a></p>
 </div>
 
-BetterPheonix is a Windows-first customization project for Discord Phoenix, Discord's native Rust client. It starts with a local theme studio and a source-built native renderer: build a palette, select a background, tune supported appearance settings, and keep the configuration in your own workspace. The studio uses sample content and needs no package installation.
+BetterPheonix is a Windows-first customization project for Discord Phoenix, Discord's native Rust client. The product direction is a clean, lightweight native desktop companion for appearance, backgrounds and custom plugins. The current source provides the native appearance renderer, standalone launcher, theme documents and development tooling. A native desktop manager is the next interface milestone.
 
-The longer-term goal is a native extension platform inspired by BetterDiscord and Vencord: local custom plugins, managed lifecycle, persistent settings and useful in-client APIs. Oneko, SpotifyControls and SpotifyCrack are the first planned ports. Their [specifications](docs/research/PRIORITY_PLUGINS.md) describe the required native behavior and acceptance checks; the plugin runtime is still in development.
+The extension platform is inspired by BetterDiscord and Vencord: local custom plugins, managed lifecycle, persistent settings and useful in-client APIs. Oneko, SpotifyControls and SpotifyCrack are the first planned ports. Their [specifications](docs/research/PRIORITY_PLUGINS.md) describe the required native behavior and acceptance checks; the plugin runtime is still in development. The existing browser studio remains a development prototype, rather than the planned desktop application's interface.
 
 > [!IMPORTANT]
 > **Early preview.** Ember colors have been observed in native Phoenix build `2.0.101321`. Wallpaper, opacity and rounding still have known gaps; blur, spacing and text size are preview-only. Read [current support](docs/COMPATIBILITY.md) before using the native renderer.
 
 ## Get started
 
-**Studio:** Git and Node.js 22 or newer. No `npm install` step is needed.
+**Current source build:** Windows x64, Git, Node.js 22+, C++ tools and a Windows SDK. See the [prerequisites and launch guide](docs/GETTING_STARTED.md#requirements). No `npm install` step is needed.
 
 ```sh
 git clone https://github.com/Ludoonus/BetterPheonix.git
 cd BetterPheonix
-npm start
+npm run build:native
+npm run inspect
 ```
 
-Open **http://127.0.0.1:4317**. Choose Ember, Midnight or Moss, adjust the palette, and save. The studio prepares a theme; native changes require launching an available Phoenix client through BetterPheonix.
-
-**Native Windows setup:** install the C++ toolchain prerequisites, build locally, locate Phoenix and validate the selected executable. Follow the [step-by-step setup guide](docs/GETTING_STARTED.md#use-the-native-windows-renderer).
+Select an available native Phoenix executable from the inventory, validate it, and launch it through BetterPheonix. Follow the [step-by-step Windows guide](docs/GETTING_STARTED.md#use-the-native-windows-renderer). The current launch flow is command-line based; the native desktop manager has not shipped yet.
 
 ## Recent Updates
 
 ### Unreleased — appearance groundwork and platform roadmap
 
-- **Theme studio:** three presets, local backgrounds, palette controls, versioned documents and native bundle export.
+- **Appearance groundwork:** three presets, versioned theme documents and native bundle export; a native desktop manager is the next interface milestone.
 - **Windows renderer:** a standalone source-built launcher with explicit client paths and project-local configuration.
 - **Platform direction:** a custom-plugin design, 26 checks for the priority trio, and a pinned catalog of 168 user plugins, six core plugins and 14 API modules.
 - **Quality first:** the next milestone repairs native control semantics, image handling and live apply feedback. See the [delivery plan](docs/PLAN.md).
@@ -51,21 +50,17 @@ Open **http://127.0.0.1:4317**. Choose Ember, Midnight or Moss, adjust the palet
 
 | Area | Current state |
 | --- | --- |
-| Theme authoring | Three presets, eight palette controls, local image selection, import/export and saved settings |
+| Theme documents | Three presets, eight palette values, asset references, import/export and saved settings |
+| Native desktop manager | Planned; the current source uses a command-line launch flow |
 | Native colors | Ember observed on the signed-in Friends screen of the tested Windows build |
 | Wallpaper and opacity | Experimental; decoding/reload exercised, with known visual and control-range gaps |
 | Corner rounding | Partial native effect on eligible existing corners |
 | Blur, spacing, text size | Studio preview only |
 | Custom plugin runtime | Planned; existing BetterDiscord/Vencord addons do not run unchanged |
 
-<details>
-  <summary><strong>See the theme studio</strong> — sample conversation, no account data</summary>
-  <p><img src="assets/screenshots/studio.png" alt="BetterPheonix studio showing the Ember preset, appearance controls and a sample conversation." width="100%"></p>
-</details>
-
 ## Native extension roadmap
 
-1. **Reliable appearance:** consistent controls, usable photo handling and acknowledged native application.
+1. **Native desktop app and reliable appearance:** a clean desktop manager, consistent controls, usable photos and acknowledged native application.
 2. **Custom-plugin foundation:** local packages, settings, lifecycle, cleanup, capabilities and native UI surfaces.
 3. **Oneko:** a pointer-following cat in the real Phoenix window.
 4. **SpotifyControls and SpotifyCrack:** real player controls and separately verified Discord policy hooks.

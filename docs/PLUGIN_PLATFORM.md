@@ -18,9 +18,11 @@ Adding a JS interpreter to the existing theme DLL is insufficient. The host must
 | Native bridge | Bind tested window/render/UI/policy integration and report per-build capabilities |
 | UI surface service | Own overlays and semantic panel slots; remove them when their plugin/session ends |
 | Media providers | Supply real session state and acknowledged commands; expose actual optional capabilities |
-| Manager UI | Install/enable/disable/reload/remove, show dependency and compatibility errors, edit settings |
+| Native desktop manager | Install/enable/disable/reload/remove, show dependency and compatibility errors, edit appearance/settings without a browser or localhost web server |
 
 Proposed implementation direction: Rust controller/broker with a small Windows native adapter and a TypeScript/JavaScript SDK. Compare using an existing runtime adapter with independent hosting before selecting the execution engine. Source-backed host alternatives and licence facts are in [CURRENT_NATIVE_GAPS.md](research/CURRENT_NATIVE_GAPS.md#source-observed-alternatives-proposed-host-choice).
+
+The primary manager is a compact native desktop application. The existing Node/browser studio is development tooling, not the future frontend. Select the native toolkit through a small measured spike; preserve the document/SDK boundary and do not embed the prototype website in an app window.
 
 ## Package and manifest
 
