@@ -614,9 +614,12 @@ void JsCompatRuntime::tick() {
         ClientToScreen(client, &origin);
     }
 
-    // BD/Vencord semantics: the cat lives INSIDE the client window. Never
-    // float above other applications, and hide together with the client
-    // (minimized/closed). With no client attached (standalone demo) the
+    // BD/Vencord semantics: the cat lives INSIDE the client window. The
+    // overlay is pinned directly above the client only when activation moved
+    // it back down, so it stays above the client content and below every
+    // other top-level window without re-pinning z-order every tick (which
+    // fought window activation and caused z-fighting). Hide together with the
+    // client (minimized/closed). With no client attached (standalone demo) the
     // overlay keeps its topmost presentation.
     if (i->overlay) {
         LONG_PTR ex = GetWindowLongPtrW(i->overlay, GWL_EXSTYLE);
@@ -625,7 +628,13 @@ void JsCompatRuntime::tick() {
             ShowWindow(i->overlay, onScreen ? SW_SHOWNA : SW_HIDE);
             if (onScreen) {
                 if (ex & WS_EX_TOPMOST) SetWindowLongPtrW(i->overlay, GWL_EXSTYLE, ex & ~WS_EX_TOPMOST);
-                SetWindowPos(i->overlay, client, 0, 0, 0, 0,
+                bool pinned = false;
+                HWND above = client;
+                for (int steps = 0; steps < 128 && above && !pinned; ++steps) {
+                    pinned = above == i->overlay;
+                    above = GetWindow(above, GW_HWNDPREV);
+                }
+                if (!pinned) SetWindowPos(i->overlay, client, 0, 0, 0, 0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
             }
         } else if (!(ex & WS_EX_TOPMOST)) {
