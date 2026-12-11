@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4 — 2026-12-11
+
+- Oneko occlusion culling fixed: only windows that really paint in front of Discord cull the cat now; cloaked shells, layered/transparent overlays and the wallpaper no longer empty its region, so the cat is visible again while Discord is focused.
+
 ## 0.1.3 — 2026-12-11
 
 - Oneko overlay z-order fixed: the cat stays topmost but is occlusion-culled against every foreign top-level window and clipped to the Discord client bounds, so it renders inside Discord, hides behind other windows and stops chasing the pointer off-window. Mousemove is now dispatched only while the cursor is inside the client viewport, matching BetterDiscord document semantics.
