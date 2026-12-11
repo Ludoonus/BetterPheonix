@@ -592,6 +592,60 @@ bool JsCompatRuntime::start() {
     return true;
 }
 
+// BD/Vencord semantics: the cat lives INSIDE the client window. Discord
+// composites its content through DComp visuals that sit above normal sibling
+// windows, so z-order pinning cannot win; instead the overlay stays topmost
+// and is occlusion-culled by hand: the painted region is the cat rect minus
+// every top-level window that covers it (and minus anything outside the
+// client bounds), which is exactly what the BD viewport clip gives the DOM
+// cat. With no client ever attached (standalone demo) it shows unculled.
+void JsCompatRuntime::applyOverlayZOrder(HWND overlay, HWND client) {
+    if (!overlay) return;
+    if (!client || !IsWindow(client) || IsIconic(client) || IsWindowVisible(client) == FALSE) {
+        ShowWindow(overlay, SW_HIDE);
+        return;
+    }
+    if (!overlayTopmost_) {
+        SetWindowPos(overlay, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        overlayTopmost_ = true;
+    }
+    POINT origin{};
+    ClientToScreen(client, &origin);
+    RECT cat{ origin.x + impl_->left, origin.y + impl_->top,
+        origin.x + impl_->left + kCell, origin.y + impl_->top + kCell };
+    RECT clientRect{};
+    GetWindowRect(client, &clientRect);
+    RECT local{};
+    if (!IntersectRect(&local, &cat, &clientRect)) {
+        ShowWindow(overlay, SW_HIDE);
+        return;
+    }
+    // Region lives in window-local coordinates (window origin = cat top-left).
+    HRGN region = CreateRectRgn(0, 0, kCell, kCell);
+    DWORD clientPid = 0;
+    GetWindowThreadProcessId(client, &clientPid);
+    struct Ctx { RECT cat; HWND self; HWND client; DWORD pid; HRGN region; } ctx{ cat, overlay, client, clientPid, region };
+    EnumWindows([](HWND hwnd, LPARAM param) -> BOOL {
+        auto* c = reinterpret_cast<Ctx*>(param);
+        if (hwnd == c->self || hwnd == c->client) return TRUE;
+        if (!IsWindowVisible(hwnd)) return TRUE;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        if (pid == c->pid) return TRUE;  // Discord's own top-level panels sit inside the client
+        RECT cover{};
+        if (!GetWindowRect(hwnd, &cover)) return TRUE;
+        RECT scratch{};
+        if (!IntersectRect(&scratch, &c->cat, &cover)) return TRUE;
+        HRGN part = CreateRectRgn(cover.left - c->cat.left, cover.top - c->cat.top,
+            cover.right - c->cat.left, cover.bottom - c->cat.top);
+        CombineRgn(c->region, c->region, part, RGN_DIFF);
+        DeleteObject(part);
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&ctx));
+    ShowWindow(overlay, SW_SHOWNA);
+    SetWindowRgn(overlay, region, TRUE);
+}
+
 void JsCompatRuntime::tick() {
     auto* i = impl_;
     if (!i->started || !i->context) return;
@@ -603,6 +657,8 @@ void JsCompatRuntime::tick() {
         const HWND resolved = resolver_();
         if (resolved) client = resolved;
     }
+    if (client && IsWindow(client)) hadClient_ = true;
+    applyOverlayZOrder(i->overlay, client);
     RECT bounds{};
     int width = 800, height = 600;
     POINT origin{ 0, 0 };
@@ -614,45 +670,6 @@ void JsCompatRuntime::tick() {
         ClientToScreen(client, &origin);
     }
 
-    // BD/Vencord semantics: the cat lives INSIDE the client window. The
-    // overlay is pinned directly above the client only when activation moved
-    // it back down, so it stays above the client content and below every
-    // other top-level window without re-pinning z-order every tick (which
-    // fought window activation and caused z-fighting). Hide together with the
-    // client (minimized/closed). With no client attached (standalone demo) the
-    // overlay keeps its topmost presentation.
-    if (i->overlay) {
-        LONG_PTR ex = GetWindowLongPtrW(i->overlay, GWL_EXSTYLE);
-        if (client && IsWindow(client)) {
-            RECT cr{};
-            GetWindowRect(client, &cr);
-            RECT catRect{ i->left, i->top, i->left + kCell, i->top + kCell };
-            RECT inter{};
-            const BOOL clipped = IntersectRect(&inter, &catRect, &cr);
-            const bool onScreen = IsWindowVisible(client) != FALSE && IsIconic(client) == FALSE && clipped;
-            ShowWindow(i->overlay, onScreen ? SW_SHOWNA : SW_HIDE);
-            if (onScreen) {
-                if (ex & WS_EX_TOPMOST) SetWindowLongPtrW(i->overlay, GWL_EXSTYLE, ex & ~WS_EX_TOPMOST);
-                bool pinned = false;
-                HWND above = client;
-                for (int steps = 0; steps < 128 && above && !pinned; ++steps) {
-                    pinned = above == i->overlay;
-                    above = GetWindow(above, GW_HWNDPREV);
-                }
-                if (!pinned) SetWindowPos(i->overlay, client, 0, 0, 0, 0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-                // BD clips the DOM cat to the viewport: clip the overlay to the
-                // client window so it never paints outside the Discord bounds.
-                HRGN rgn = CreateRectRgn(inter.left - catRect.left, inter.top - catRect.top,
-                    inter.right - catRect.left, inter.bottom - catRect.top);
-                SetWindowRgn(i->overlay, rgn, TRUE);
-            }
-        } else if (!(ex & WS_EX_TOPMOST)) {
-            SetWindowLongPtrW(i->overlay, GWL_EXSTYLE, ex | WS_EX_TOPMOST);
-            SetWindowPos(i->overlay, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        }
-    }
-
     // Keep window.innerWidth/innerHeight current for clamping and wall scratch.
     {
         JSValue win = JS_GetPropertyStr(i->context, i->global, "window");
@@ -661,26 +678,35 @@ void JsCompatRuntime::tick() {
         JS_FreeValue(i->context, win);
     }
 
-    // Sampled cursor, mapped into the client coordinate space.
+    // BD fires document mousemove only while the cursor is inside the
+    // viewport, with viewport-relative coordinates. Sampling the global
+    // cursor every tick made the plugin chase the pointer off-window, so
+    // the clipped cat blinked out and jumped. Dispatch only inside bounds.
     if (!JS_IsUndefined(i->mouseCallback)) {
         POINT cursor{};
         GetCursorPos(&cursor);
         POINT local = cursor;
-        if (client && IsWindow(client)) ScreenToClient(client, &local);
-        JSValue event = JS_NewObject(i->context);
-        JS_SetPropertyStr(i->context, event, "clientX", JS_NewInt32(i->context, local.x));
-        JS_SetPropertyStr(i->context, event, "clientY", JS_NewInt32(i->context, local.y));
-        JSValue argv[1] = { event };
-        JSValue returned = JS_Call(i->context, i->mouseCallback, i->mouseCallback, 1, argv);
-        if (JS_IsException(returned)) {
-            JSValue exception = JS_GetException(i->context);
-            const char* message = JS_ToCString(i->context, exception);
-            lastError_ = L"mousemove callback threw: " + narrowToWide(message ? message : "unknown");
-            if (message) JS_FreeCString(i->context, message);
-            JS_FreeValue(i->context, exception);
+        bool insideViewport = true;
+        if (client && IsWindow(client)) {
+            ScreenToClient(client, &local);
+            insideViewport = local.x >= 0 && local.y >= 0 && local.x < width && local.y < height;
         }
-        JS_FreeValue(i->context, returned);
-        JS_FreeValue(i->context, event);
+        if (insideViewport) {
+            JSValue event = JS_NewObject(i->context);
+            JS_SetPropertyStr(i->context, event, "clientX", JS_NewInt32(i->context, local.x));
+            JS_SetPropertyStr(i->context, event, "clientY", JS_NewInt32(i->context, local.y));
+            JSValue argv[1] = { event };
+            JSValue returned = JS_Call(i->context, i->mouseCallback, i->mouseCallback, 1, argv);
+            if (JS_IsException(returned)) {
+                JSValue exception = JS_GetException(i->context);
+                const char* message = JS_ToCString(i->context, exception);
+                lastError_ = L"mousemove callback threw: " + narrowToWide(message ? message : "unknown");
+                if (message) JS_FreeCString(i->context, message);
+                JS_FreeValue(i->context, exception);
+            }
+            JS_FreeValue(i->context, returned);
+            JS_FreeValue(i->context, event);
+        }
     }
     if (!JS_IsUndefined(i->rafCallback)) {
         JSValue argv[1] = { JS_NewInt64(i->context, static_cast<int64_t>(i->tick * 100)) };
