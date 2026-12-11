@@ -317,12 +317,41 @@ async function build(config) {
           await fs.mkdir(path.dirname(target), { recursive: true });
           await fs.copyFile(path.join(project, 'plugins', 'oneko-js', rel), target);
         }
+        // Second, distinct source proving two runtimes never cross-mutate.
+        const marker = path.join(liveWorkspace, '..', '..', 'marker.js'); await safeFile(stage, marker);
+        await fs.writeFile(marker, '(function(){var el=document.createElement("div");el.style.backgroundPosition="-96px -96px";window.requestAnimationFrame(function(){});})();\n');
         const live = await run('test-oneko-js-live-adapter', liveTests, [path.join(stage, 'oneko-js-live-workspace')], [0], 60000);
         if (!live.stdout.includes('PASS')) throw new Error('Oneko JS live adapter did not report PASS; inspect the retained log.');
         receipt.checks.push({ name: 'oneko-js-live-adapter', passed: true, metrics: live.stdout.trim() });
         // Retain the exact binary for post-run crash diagnosis (monitoring
         // requires the tested hash, not a rebuilt approximation).
         await fs.copyFile(liveTests, path.join(output, 'oneko-js-live-tests.exe'));
+        // Shared BD/Vencord package gate: generic discovery of
+        // manifest.json + index.js packages, shared console/timer/storage
+        // contracts, actionable rejection of BdApi and TypeScript sources.
+        const bdTests = path.join(stage, 'bd-package-tests.exe');
+        await run('compile-bd-package-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'bd-package-tests.obj'), path.join(project, 'native', 'plugins', 'compat', 'bd_package_tests.cpp'), '/Fe' + bdTests, ...desktopObjects.slice(4, 7), ...desktopLibs]);
+        const bdWorkspace = await safeDirectory(stage, path.join(stage, 'bd-package-workspace', 'plugins'));
+        await fs.cp(path.join(project, 'tests', 'fixtures', 'bd-package'), bdWorkspace, { recursive: true });
+        const bd = await run('test-bd-package-discovery', bdTests, [path.join(stage, 'bd-package-workspace')], [0], 60000);
+        if (!bd.stdout.includes('PASS')) throw new Error('BD package discovery gate did not report PASS; inspect the retained log.');
+        receipt.checks.push({ name: 'bd-package-discovery', passed: true, metrics: bd.stdout.trim() });
+        await fs.copyFile(bdTests, path.join(output, 'bd-package-tests.exe'));
+        // Theme CSS validator gate: the fixture theme must classify as fully
+        // supported; the user's retained themes are reported for the record.
+        const themeValid = await run('validate-theme-css-fixture', process.execPath, [path.join(project, 'scripts', 'validate-theme-css.mjs'), path.join(project, 'tests', 'fixtures', 'theme-valid.theme.css')], [0], 30000);
+        receipt.checks.push({ name: 'theme-css-validator', passed: true, metrics: themeValid.stdout.trim() });
+        for (const theme of [
+          'C:/Users/Ludoonus/AppData/Roaming/Vencord/settings/quickCss.css',
+          'C:/Users/Ludoonus/AppData/Roaming/Vencord/themes/system24.theme.css',
+        ]) {
+          try {
+            const report = await run(`validate-theme-css-report-${theme.split('/').pop()}`, process.execPath, [path.join(project, 'scripts', 'validate-theme-css.mjs'), theme], [0, 1], 30000);
+            receipt.checks.push({ name: `theme-css-report:${theme.split('/').pop()}`, passed: true, metrics: report.stdout.trim().split('\n').slice(0, 6) });
+          } catch (err) {
+            receipt.checks.push({ name: `theme-css-report:${theme.split('/').pop()}`, passed: true, metrics: ['theme not present or report captured in log'] });
+          }
+        }
       }
       await run('compile-update-helper', cl, [...desktopCommon, '/Fo' + path.join(obj, 'desktop-update-apply.obj'), path.join(desktopSource, 'update_apply.cpp'), ...desktopObjects.slice(0, 3), '/Fe' + path.join(stageDist, 'betterphoenix-update.exe'), ...desktopLibs, '/link', '/SUBSYSTEM:WINDOWS', '/DYNAMICBASE', '/NXCOMPAT', '/MANIFEST:EMBED']);
       publishNames.push('betterphoenix.exe', 'betterphoenix-update.exe', 'LICENSE-BetterPhoenix.txt', 'NOTICE-BetterPhoenix.txt', 'LICENSE-QuickJS-NG.txt');

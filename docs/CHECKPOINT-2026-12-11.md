@@ -41,14 +41,44 @@ Operator validation of the daily engine is complete; no approvals pending.
 ## Remaining honest gaps (unchanged in docs/COMPAT_COVERAGE.md)
 
 - BdApi/Vencord module resolution, full DOM, React, IPC, Node built-ins,
-  fetch/XHR, CSS theme injection: designed/documented, not implemented.
+  fetch/XHR: designed/documented, not implemented; access throws an
+  actionable TypeError instead of faking success.
+- CSS themes: validation only (validator classifies at-rules against the
+  native route); applying validated mappings to native styling is future work.
 - No measurement vs "ordinary native Phoenix" baseline yet (only absolute
   adapter overhead above); frame/render overhead under the real client pending.
 - TS packages: runtime is JS-only; TS must be precompiled or a TS loader added.
+
+## 2026-12-11 later: crash fixed + shared adapter scope
+
+- The RC139/0xC0000005 live-test crash was fixed at the root: `element.style`
+  was stored without `JS_DupValue`, so a plugin whose element was not retained
+  by a closure got GC'd and the tick path dereferenced freed memory (cdb stack:
+  `tick -> readStyleString -> JS_GetPropertyStr`, `mov r8d,[rax+0x18]` with
+  rax=0). Fixed with proper ownership + `JS_IsObject` guard + full release in
+  `stop()`. Live gate now also proves two-runtime isolation, failed-start
+  cleanup, observable tick/frame counters. Retained binaries:
+  `build/native/adapter/oneko-js-live-tests.exe` and `bd-package-tests.exe`
+  (current hashes in the build receipt; 3/3 stable runs each).
+- Honest metrics: `cpu_ms` is now real kernel+user CPU time from
+  GetProcessTimes (16ms over a 3s tick window); working set reported as
+  baseline / after-start / steady / after-stop single-instant samples.
+- Shared adapter, no Oneko-specific loader: the scanner discovers ordinary
+  BD/Vencord packages (`manifest.json` + `index.js`); the runtime provides
+  `console.*`, `setTimeout/setInterval/clear*` on the 100ms message-queue
+  tick, in-memory `localStorage`, and throws actionable errors for
+  `BdApi/Vencord/require/exports/module`. Retained original Vencord
+  TypeScript source fails honestly. New gate: `bd-package-discovery`.
+- Theme CSS: `scripts/validate-theme-css.mjs` classifies at-rules against the
+  native route with actionable messages; fixture gate `theme-css-validator`;
+  the user's retained themes are reported into the receipt (not modified).
+- Full build `node scripts/build-native.mjs --desktop --test` EXIT=0 with all
+  gates green. Adapter remains isolated from the real Discord client.
 
 ## Next actions
 
 1. Attach the adapter to the real Phoenix client window and re-measure
    overhead in situ (keep isolated until this checkpoint's binary is trusted).
-2. Extend compatibility surface per COMPAT_COVERAGE.md priority order.
+2. Extend compatibility surface per COMPAT_COVERAGE.md priority order
+   (theme application pipeline, then BdApi surfaces plugins actually need).
 3. Keep the C++ Oneko strictly as a parity fixture; never as the claim.

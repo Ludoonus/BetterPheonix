@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "js_compat.hpp"
 #include "../../../vendor/quickjs-ng/quickjs.h"
+#include <algorithm>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <unordered_map>
 #include <vector>
 #include <wincodec.h>
 
@@ -15,9 +18,16 @@ namespace bp::compat {
 
 namespace {
 
-// The shared adapter currently hosts one JS runtime per process (one
-// compatibility layer instance); callbacks resolve through this slot.
-JsCompatRuntime* g_active = nullptr;
+// Callback dispatch registry: native bindings receive only a JSContext, so
+// ownership is resolved per invoking context. All dispatch happens on the
+// UI thread that owns the tick timers; runtimes never cross-call.
+struct RuntimeRegistry {
+    std::unordered_map<JSContext*, JsCompatRuntime*> byContext;
+};
+RuntimeRegistry& registry() {
+    static RuntimeRegistry r;
+    return r;
+}
 
 constexpr UINT_PTR kTickTimer = 101;
 constexpr int kCell = 32;
@@ -61,7 +71,7 @@ bool decodeSheet(const std::filesystem::path& file, std::vector<uint32_t>& pixel
 }
 
 std::wstring readStyleString(JSContext* ctx, JSValue style, const char* key) {
-    if (JS_IsUndefined(style)) return {};
+    if (!JS_IsObject(style)) return {};
     JSValue value = JS_GetPropertyStr(ctx, style, key);
     const char* text = JS_ToCString(ctx, value);
     std::wstring out = text ? narrowToWide(text) : std::wstring();
@@ -78,11 +88,11 @@ struct JsCompatRuntime::Impl {
     std::filesystem::path sourceFile;
     JSRuntime* runtime = nullptr;
     JSContext* context = nullptr;
-    JSValue global{};
-    JSValue rafCallback{};
-    JSValue mouseCallback{};
-    JSValue element{};
-    JSValue style{};
+    JSValue global = JS_UNDEFINED;
+    JSValue rafCallback = JS_UNDEFINED;
+    JSValue mouseCallback = JS_UNDEFINED;
+    JSValue element = JS_UNDEFINED;
+    JSValue style = JS_UNDEFINED;
     bool connected = false;
     std::vector<uint32_t> sheet;
     uint32_t sheetWidth = 0, sheetHeight = 0;
@@ -92,10 +102,33 @@ struct JsCompatRuntime::Impl {
     int left = 0, top = 0, cellX = 0, cellY = 0;
     bool visible = false;
     bool started = false;
+    unsigned long long ticks = 0;
+    unsigned long long framesRendered = 0;
+    std::vector<std::string> log;
+    struct Timer { unsigned long long id; JSValue callback; unsigned long long dueMs; unsigned long long intervalMs; };
+    std::vector<Timer> timers;
+    unsigned long long nextTimerId = 1;
+    std::unordered_map<std::string, std::string> storage;
 };
 
+JsCompatRuntime* JsCompatRuntime::fromContext(JSContext* ctx) {
+    auto it = registry().byContext.find(ctx);
+    return it == registry().byContext.end() ? nullptr : it->second;
+}
+
+unsigned long long JsCompatRuntime::tickCount() const { return impl_->ticks; }
+unsigned long long JsCompatRuntime::framesRendered() const { return impl_->framesRendered; }
+
+std::wstring JsCompatRuntime::styleValue(const char* key) const {
+    return readStyleString(impl_->context, impl_->style, key);
+}
+
+const std::vector<std::string>& JsCompatRuntime::pluginLog() const { return impl_->log; }
+
 static JSValue bpRequestAnimationFrame(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-    auto* self = g_active;
+    auto* self = JsCompatRuntime::fromContext(ctx);
+    if (!self) return JS_ThrowInternalError(ctx, "requestAnimationFrame: unknown runtime context");
+    if (!JS_IsFunction(ctx, argv[0])) return JS_ThrowTypeError(ctx, "requestAnimationFrame expects a function");
     JS_DupValue(ctx, (JSValue)argv[0]);
     JS_FreeValue(ctx, self->impl()->rafCallback);
     self->impl()->rafCallback = argv[0];
@@ -109,12 +142,17 @@ static JSValue bpMatchMedia(JSContext* ctx, JSValueConst, int, JSValueConst*) {
 }
 
 static JSValue bpCreateElement(JSContext* ctx, JSValueConst, int, JSValueConst*) {
-    auto* self = g_active;
+    auto* self = JsCompatRuntime::fromContext(ctx);
+    if (!self) return JS_ThrowInternalError(ctx, "createElement: unknown runtime context");
     JSValue element = JS_NewObject(ctx);
     JSValue style = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, element, "style", style);
     JS_SetPropertyStr(ctx, element, "isConnected", JS_NewBool(ctx, true));
     JS_SetPropertyStr(ctx, element, "tagName", JS_NewString(ctx, "DIV"));
+    // Keep our own references: the element/style JSValues are owned by the
+    // script too, and the runtime outlives any single script evaluation.
+    JS_DupValue(ctx, element);
+    JS_DupValue(ctx, style);
     self->impl()->element = element;
     self->impl()->style = style;
     self->impl()->connected = true;
@@ -122,9 +160,14 @@ static JSValue bpCreateElement(JSContext* ctx, JSValueConst, int, JSValueConst*)
 }
 
 static JSValue bpAddEventListener(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
-    auto* self = g_active;
+    auto* self = JsCompatRuntime::fromContext(ctx);
+    if (!self) return JS_ThrowInternalError(ctx, "addEventListener: unknown runtime context");
     const char* name = JS_ToCString(ctx, argv[0]);
     if (name && strcmp(name, "mousemove") == 0) {
+        if (!JS_IsFunction(ctx, argv[1])) {
+            if (name) JS_FreeCString(ctx, name);
+            return JS_ThrowTypeError(ctx, "addEventListener(\"mousemove\") expects a function");
+        }
         JS_DupValue(ctx, (JSValue)argv[1]);
         JS_FreeValue(ctx, self->impl()->mouseCallback);
         self->impl()->mouseCallback = argv[1];
@@ -134,6 +177,90 @@ static JSValue bpAddEventListener(JSContext* ctx, JSValueConst, int, JSValueCons
 }
 
 static JSValue bpAppendChild(JSContext*, JSValueConst, int, JSValueConst*) { return JS_UNDEFINED; }
+
+// console.* → per-plugin log, in order, truthfully.
+static const char* kConsoleLevels[] = { "log", "warn", "error", "info", "debug" };
+template <int Idx>
+static JSValue bpConsoleMethodMagic(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int) {
+    auto* self = JsCompatRuntime::fromContext(ctx);
+    std::string line = kConsoleLevels[Idx];
+    line += ": ";
+    for (int i = 0; i < argc; ++i) {
+        if (i) line += " ";
+        const char* text = JS_ToCString(ctx, argv[i]);
+        line += text ? text : "?";
+        if (text) JS_FreeCString(ctx, text);
+    }
+    if (self) self->impl()->log.push_back(line);
+    return JS_UNDEFINED;
+}
+
+// setTimeout/setInterval run on the same 100ms message-queue tick; no busy
+// polling, no extra threads.
+static JSValue bpScheduleTimer(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, bool repeat) {
+    auto* self = JsCompatRuntime::fromContext(ctx);
+    if (!self) return JS_ThrowInternalError(ctx, "timer: unknown runtime context");
+    if (argc < 1 || !JS_IsFunction(ctx, argv[0])) return JS_ThrowTypeError(ctx, "timer expects a callback function");
+    unsigned long long delayMs = 0;
+    if (argc >= 2) { int32_t delay = 0; JS_ToInt32(ctx, &delay, argv[1]); if (delay > 0) delayMs = (unsigned long long)delay; }
+    auto* i = self->impl();
+    auto nowMs = i->ticks * 100;
+    JS_DupValue(ctx, argv[0]);
+    i->timers.push_back({ i->nextTimerId++, argv[0], nowMs + delayMs, repeat ? (delayMs ? delayMs : 100) : 0 });
+    return JS_NewInt64(ctx, (int64_t)i->nextTimerId - 1);
+}
+
+static JSValue bpSetTimeout(JSContext* ctx, JSValueConst t, int n, JSValueConst* a) { return bpScheduleTimer(ctx, t, n, a, false); }
+static JSValue bpSetInterval(JSContext* ctx, JSValueConst t, int n, JSValueConst* a) { return bpScheduleTimer(ctx, t, n, a, true); }
+
+static JSValue bpClearTimer(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
+    auto* self = JsCompatRuntime::fromContext(ctx);
+    if (!self) return JS_UNDEFINED;
+    int32_t id = 0;
+    JS_ToInt32(ctx, &id, argv[0]);
+    auto& timers = self->impl()->timers;
+    timers.erase(std::remove_if(timers.begin(), timers.end(),
+        [id](const auto& timer) { return timer.id == (unsigned long long)id; }), timers.end());
+    return JS_UNDEFINED;
+}
+
+// localStorage: per-runtime in-memory store (BD plugins persist settings here).
+static JSValue bpStorageGet(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
+    auto* self = JsCompatRuntime::fromContext(ctx);
+    const char* key = JS_ToCString(ctx, argv[0]);
+    JSValue value = JS_UNDEFINED;
+    if (self && key) {
+        auto it = self->impl()->storage.find(key);
+        if (it != self->impl()->storage.end()) value = JS_NewString(ctx, it->second.c_str());
+    }
+    if (key) JS_FreeCString(ctx, key);
+    return value;
+}
+static JSValue bpStorageSet(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
+    auto* self = JsCompatRuntime::fromContext(ctx);
+    const char* key = JS_ToCString(ctx, argv[0]);
+    const char* value = JS_ToCString(ctx, argv[1]);
+    if (self && key && value) self->impl()->storage[key] = value;
+    if (key) JS_FreeCString(ctx, key);
+    if (value) JS_FreeCString(ctx, value);
+    return JS_UNDEFINED;
+}
+static JSValue bpStorageRemove(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
+    auto* self = JsCompatRuntime::fromContext(ctx);
+    const char* key = JS_ToCString(ctx, argv[0]);
+    if (self && key) self->impl()->storage.erase(key);
+    if (key) JS_FreeCString(ctx, key);
+    return JS_UNDEFINED;
+}
+
+// Unsupported contracts fail loudly and actionably instead of faking success.
+static const char* kUnsupportedNames[] = { "BdApi", "Vencord", "require", "exports", "module" };
+template <int Idx>
+static JSValue unsupportedGetter(JSContext* ctx, JSValueConst, int, JSValueConst*) {
+    return JS_ThrowTypeError(ctx,
+        "unsupported contract: %s is a BetterDiscord/Vencord host API that is not implemented yet; see docs/COMPAT_COVERAGE.md",
+        kUnsupportedNames[Idx]);
+}
 
 LRESULT CALLBACK tickWindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_TIMER && wparam == kTickTimer) {
@@ -156,7 +283,9 @@ JsCompatRuntime::~JsCompatRuntime() { stop(); delete impl_; }
 bool JsCompatRuntime::start() {
     auto* i = impl_;
     if (i->started) return true;
-    if (!decodeSheet(i->spriteFile, i->sheet, i->sheetWidth, i->sheetHeight)) {
+    // The sprite sheet is optional: BD/Vencord plugins without an overlay
+    // asset still run their logic; they simply render nothing.
+    if (!i->spriteFile.empty() && !decodeSheet(i->spriteFile, i->sheet, i->sheetWidth, i->sheetHeight)) {
         error_ = L"Original sprite sheet could not be decoded";
         return false;
     }
@@ -165,7 +294,7 @@ bool JsCompatRuntime::start() {
     if (!i->runtime || !i->context) { error_ = L"Could not create the JavaScript runtime"; return false; }
     i->global = JS_GetGlobalObject(i->context);
     JS_SetRuntimeOpaque(i->runtime, this);
-    g_active = this;
+    registry().byContext[i->context] = this;
 
     JSValue win = JS_NewObject(i->context);
     JSValue doc = JS_NewObject(i->context);
@@ -186,10 +315,51 @@ bool JsCompatRuntime::start() {
     JS_SetPropertyStr(i->context, win, "innerHeight", JS_NewInt32(i->context, 600));
     JS_SetPropertyStr(i->context, i->global, "window", win);
     JS_SetPropertyStr(i->context, i->global, "document", doc);
+    JS_SetPropertyStr(i->context, i->global, "requestAnimationFrame",
+        JS_NewCFunction(i->context, bpRequestAnimationFrame, "requestAnimationFrame", 0));
+
+    // Shared contract surface for ordinary BD/Vencord packages.
+    JSValue console = JS_NewObject(i->context);
+    JSValue consoleLevels[] = {
+        JS_NewCFunctionMagic(i->context, bpConsoleMethodMagic<0>, "log", 0, JS_CFUNC_generic_magic, 0),
+        JS_NewCFunctionMagic(i->context, bpConsoleMethodMagic<1>, "warn", 0, JS_CFUNC_generic_magic, 1),
+        JS_NewCFunctionMagic(i->context, bpConsoleMethodMagic<2>, "error", 0, JS_CFUNC_generic_magic, 2),
+        JS_NewCFunctionMagic(i->context, bpConsoleMethodMagic<3>, "info", 0, JS_CFUNC_generic_magic, 3),
+        JS_NewCFunctionMagic(i->context, bpConsoleMethodMagic<4>, "debug", 0, JS_CFUNC_generic_magic, 4),
+    };
+    for (size_t n = 0; n < std::size(kConsoleLevels); ++n)
+        JS_SetPropertyStr(i->context, console, kConsoleLevels[n], consoleLevels[n]);
+    JS_SetPropertyStr(i->context, i->global, "console", console);
+    JS_SetPropertyStr(i->context, i->global, "setTimeout",
+        JS_NewCFunction(i->context, bpSetTimeout, "setTimeout", 0));
+    JS_SetPropertyStr(i->context, i->global, "setInterval",
+        JS_NewCFunction(i->context, bpSetInterval, "setInterval", 0));
+    JS_SetPropertyStr(i->context, i->global, "clearTimeout",
+        JS_NewCFunction(i->context, bpClearTimer, "clearTimeout", 0));
+    JS_SetPropertyStr(i->context, i->global, "clearInterval",
+        JS_NewCFunction(i->context, bpClearTimer, "clearInterval", 0));
+    JSValue storage = JS_NewObject(i->context);
+    JS_SetPropertyStr(i->context, storage, "getItem",
+        JS_NewCFunction(i->context, bpStorageGet, "getItem", 0));
+    JS_SetPropertyStr(i->context, storage, "setItem",
+        JS_NewCFunction(i->context, bpStorageSet, "setItem", 0));
+    JS_SetPropertyStr(i->context, storage, "removeItem",
+        JS_NewCFunction(i->context, bpStorageRemove, "removeItem", 0));
+    JS_SetPropertyStr(i->context, i->global, "localStorage", storage);
+    JSValue unsupportedGetters[] = {
+        JS_NewCFunction(i->context, unsupportedGetter<0>, "BdApi", 0),
+        JS_NewCFunction(i->context, unsupportedGetter<1>, "Vencord", 0),
+        JS_NewCFunction(i->context, unsupportedGetter<2>, "require", 0),
+        JS_NewCFunction(i->context, unsupportedGetter<3>, "exports", 0),
+        JS_NewCFunction(i->context, unsupportedGetter<4>, "module", 0),
+    };
+    for (size_t n = 0; n < std::size(kUnsupportedNames); ++n)
+        JS_DefinePropertyGetSet(i->context, i->global,
+            JS_NewAtom(i->context, kUnsupportedNames[n]), unsupportedGetters[n], JS_UNDEFINED, JS_PROP_CONFIGURABLE);
 
     // Evaluate the ORIGINAL plugin source, unmodified.
     std::ifstream source(i->sourceFile);
-    if (!source) { error_ = L"Original plugin source is missing"; return false; }
+    if (!source) { error_ = L"Original plugin source is missing"; stop(); return false; }
     const std::string text((std::istreambuf_iterator<char>(source)), std::istreambuf_iterator<char>());
     JSValue result = JS_Eval(i->context, text.c_str(), text.size(), "oneko-original.js", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(result)) {
@@ -199,6 +369,7 @@ bool JsCompatRuntime::start() {
         if (message) JS_FreeCString(i->context, message);
         JS_FreeValue(i->context, exception);
         JS_FreeValue(i->context, result);
+        stop();
         return false;
     }
     JS_FreeValue(i->context, result);
@@ -226,6 +397,7 @@ void JsCompatRuntime::tick() {
     auto* i = impl_;
     if (!i->started || !i->context) return;
     i->tick += 1;
+    i->ticks += 1;
 
     HWND client = i->clientWindow;
     if (resolver_) {
@@ -260,17 +432,55 @@ void JsCompatRuntime::tick() {
         JS_SetPropertyStr(i->context, event, "clientX", JS_NewInt32(i->context, local.x));
         JS_SetPropertyStr(i->context, event, "clientY", JS_NewInt32(i->context, local.y));
         JSValue argv[1] = { event };
-        JS_Call(i->context, i->mouseCallback, i->mouseCallback, 1, argv);
+        JSValue returned = JS_Call(i->context, i->mouseCallback, i->mouseCallback, 1, argv);
+        if (JS_IsException(returned)) {
+            JSValue exception = JS_GetException(i->context);
+            const char* message = JS_ToCString(i->context, exception);
+            lastError_ = L"mousemove callback threw: " + narrowToWide(message ? message : "unknown");
+            if (message) JS_FreeCString(i->context, message);
+            JS_FreeValue(i->context, exception);
+        }
+        JS_FreeValue(i->context, returned);
         JS_FreeValue(i->context, event);
     }
     if (!JS_IsUndefined(i->rafCallback)) {
         JSValue argv[1] = { JS_NewInt64(i->context, static_cast<int64_t>(i->tick * 100)) };
-        JS_Call(i->context, i->rafCallback, i->rafCallback, 1, argv);
+        JSValue returned = JS_Call(i->context, i->rafCallback, i->rafCallback, 1, argv);
+        if (JS_IsException(returned)) {
+            JSValue exception = JS_GetException(i->context);
+            const char* message = JS_ToCString(i->context, exception);
+            lastError_ = L"animation-frame callback threw: " + narrowToWide(message ? message : "unknown");
+            if (message) JS_FreeCString(i->context, message);
+            JS_FreeValue(i->context, exception);
+        }
+        JS_FreeValue(i->context, returned);
         JS_FreeValue(i->context, argv[0]);
     }
 
+    // setTimeout/setInterval fire on this same message-queue tick.
+    if (!i->timers.empty()) {
+        const auto nowMs = i->ticks * 100;
+        for (size_t n = 0; n < i->timers.size(); ) {
+            auto& timer = i->timers[n];
+            if (timer.dueMs > nowMs) { ++n; continue; }
+            JSValue returned = JS_Call(i->context, timer.callback, timer.callback, 0, nullptr);
+            if (JS_IsException(returned)) {
+                JSValue exception = JS_GetException(i->context);
+                const char* message = JS_ToCString(i->context, exception);
+                lastError_ = L"timer callback threw: " + narrowToWide(message ? message : "unknown");
+                if (message) JS_FreeCString(i->context, message);
+                JS_FreeValue(i->context, exception);
+            }
+            JS_FreeValue(i->context, returned);
+            if (timer.intervalMs) { timer.dueMs = nowMs + timer.intervalMs; ++n; continue; }
+            JS_FreeValue(i->context, timer.callback);
+            timer.callback = JS_UNDEFINED;
+            i->timers.erase(i->timers.begin() + static_cast<ptrdiff_t>(n));
+        }
+    }
+
     // Render whatever style the original engine last set.
-    if (!i->connected) return;
+    if (!i->connected || i->sheet.empty()) return;
     const std::wstring leftText = readStyleString(i->context, i->style, "left");
     const std::wstring topText = readStyleString(i->context, i->style, "top");
     const std::wstring bgText = readStyleString(i->context, i->style, "backgroundPosition");
@@ -310,6 +520,7 @@ void JsCompatRuntime::tick() {
         SIZE size{ kCell, kCell };
         BLENDFUNCTION blend{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
         UpdateLayeredWindow(i->overlay, screen, &target, &size, memory, &source, 0, &blend, ULW_ALPHA);
+        i->framesRendered += 1;
         SelectObject(memory, old);
     }
     DeleteObject(bitmap);
@@ -322,13 +533,22 @@ void JsCompatRuntime::stop() {
     if (i->tickHwnd) { KillTimer(i->tickHwnd, kTickTimer); DestroyWindow(i->tickHwnd); i->tickHwnd = nullptr; }
     if (i->overlay) { DestroyWindow(i->overlay); i->overlay = nullptr; }
     if (i->context) {
+        for (auto& timer : i->timers) JS_FreeValue(i->context, timer.callback);
+        i->timers.clear();
         JS_FreeValue(i->context, i->rafCallback);
         JS_FreeValue(i->context, i->mouseCallback);
+        JS_FreeValue(i->context, i->element);
+        JS_FreeValue(i->context, i->style);
         JS_FreeValue(i->context, i->global);
+        i->rafCallback = JS_UNDEFINED;
+        i->mouseCallback = JS_UNDEFINED;
+        i->element = JS_UNDEFINED;
+        i->style = JS_UNDEFINED;
+        i->global = JS_UNDEFINED;
         JS_FreeContext(i->context);
     }
     if (i->runtime) JS_FreeRuntime(i->runtime);
-    if (g_active == this) g_active = nullptr;
+    if (i->context) registry().byContext.erase(i->context);
     i->context = nullptr;
     i->runtime = nullptr;
     i->started = false;

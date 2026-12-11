@@ -1,0 +1,6 @@
+{
+  "name": "SharedContractProbe",
+  "description": "Fixture exercising the shared BD/Vencord contract surface",
+  "authors": [{"name": "BetterPhoenix"}],
+  "license": "Apache-2.0"
+}

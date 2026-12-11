@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Live verification of the shared compatibility adapter: runs the ORIGINAL
-// oneko.js through the JS runtime against the ORIGINAL sprite, checks
-// start/stop/cleanup lifecycle through the real PluginHost, and measures
-// process CPU time and working-set delta while the 100 ms tick timer runs.
+// oneko.js through the JS runtime against the ORIGINAL sprite via the real
+// PluginHost, checks observable lifecycle (ticks, rendered frames, style
+// updates), start/stop/cleanup, failed-start cleanup and two-runtime
+// isolation, and measures process CPU time and working set honestly.
 // Exit code 0 + PASS on stdout is the gate; metrics are printed, never faked.
 #include "../host.hpp"
 #include "js_compat.hpp"
@@ -10,6 +11,7 @@
 #include <psapi.h>
 #include <cstdio>
 #include <chrono>
+#include <stdexcept>
 #include <thread>
 
 #pragma comment(lib, "user32.lib")
@@ -17,9 +19,11 @@
 
 namespace {
 
+// Returns kernel+user CPU milliseconds, or throws on API failure.
 unsigned long long processCpuMs() {
-    FILETIME idle{}, kernel{}, user{}, exit{};
-    GetProcessTimes(GetCurrentProcess(), &idle, &kernel, &user, &exit);
+    FILETIME creation{}, exit{}, kernel{}, user{};
+    if (!GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &user))
+        throw std::runtime_error("GetProcessTimes failed");
     auto toMs = [](const FILETIME& ft) {
         ULARGE_INTEGER v{}; v.LowPart = ft.dwLowDateTime; v.HighPart = ft.dwHighDateTime;
         return v.QuadPart / 10000;
@@ -27,10 +31,24 @@ unsigned long long processCpuMs() {
     return toMs(kernel) + toMs(user);
 }
 
+// Working set in KB; each value is a single sampling instant (noise of a few
+// hundred KB is normal), so deltas are indicative, not exact.
 unsigned long long workingSetKb() {
     PROCESS_MEMORY_COUNTERS pmc{}; pmc.cb = sizeof(pmc);
     if (!GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) return 0;
     return pmc.WorkingSetSize / 1024;
+}
+
+void pumpFor(std::chrono::milliseconds duration) {
+    const auto deadline = std::chrono::steady_clock::now() + duration;
+    MSG msg;
+    while (std::chrono::steady_clock::now() < deadline) {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
 }
 
 LRESULT CALLBACK dummyProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) { return DefWindowProcW(hwnd, message, wparam, lparam); }
@@ -40,8 +58,9 @@ LRESULT CALLBACK dummyProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam
 int main(int argc, char** argv) {
     if (argc < 2) { std::printf("usage: oneko-js-live-tests <workspace>\n"); return 2; }
     // The sprite decoder uses WIC, which requires COM on this thread.
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) { std::printf("FAIL: CoInitializeEx\n"); return 1; }
     const bp::fs::path workspace = bp::fs::path(argv[1]);
+    const auto sprite = workspace / L"plugins/oneko-js/assets/oneko.gif";
 
     // Dummy "client" window so overlay coordinates resolve to a real screen rect.
     WNDCLASSEXW wc{ sizeof(WNDCLASSEXW) };
@@ -53,52 +72,58 @@ int main(int argc, char** argv) {
         100, 100, 800, 600, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!client) { std::printf("FAIL: client window\n"); return 1; }
 
+    // ---- Failed-start cleanup: missing source must fail with an error and
+    // ---- leave nothing registered for dispatch.
+    {
+        bp::compat::JsCompatRuntime broken(client, sprite, workspace / L"plugins/oneko-js/assets/does-not-exist.js");
+        broken.setClientWindowResolver([client] { return client; });
+        if (broken.start()) { std::printf("FAIL: missing source started\n"); return 1; }
+        if (broken.error().empty()) { std::printf("FAIL: missing source gave no error\n"); return 1; }
+        if (broken.tickCount() != 0) { std::printf("FAIL: failed start still ticked\n"); return 1; }
+    }
+
+    // ---- Two-runtime isolation: a second runtime with a distinct source
+    // ---- must tick and style independently of the first.
+    {
+        bp::compat::JsCompatRuntime marker(client, sprite, workspace / L"marker.js");
+        marker.setClientWindowResolver([client] { return client; });
+        if (!marker.start()) { std::printf("FAIL: marker runtime start: %ls\n", marker.error().c_str()); return 1; }
+        pumpFor(std::chrono::milliseconds(350));
+        if (marker.tickCount() == 0) { std::printf("FAIL: marker runtime did not tick\n"); return 1; }
+        if (marker.lastError() != L"") { std::printf("FAIL: marker runtime error: %ls\n", marker.lastError().c_str()); return 1; }
+        const std::wstring markerStyle = marker.styleValue("backgroundPosition");
+        if (markerStyle != L"-96px -96px") { std::printf("FAIL: marker style drifted: %ls\n", markerStyle.c_str()); return 1; }
+        marker.stop();
+        if (marker.tickCount() == 0) { std::printf("FAIL: marker lost counters\n"); return 1; }
+    }
+
+    // ---- Main lifecycle through the real PluginHost. ----
     bp::PluginHost host(workspace, client);
-    host.setClientWindowResolver([&client] { return client; });
-    const auto scanned = host.scan();
+    host.setClientWindowResolver([client] { return client; });
     bool found = false;
-    for (const auto& p : scanned) if (p.id == L"oneko-js") found = true;
+    for (const auto& p : host.scan()) if (p.id == L"oneko-js") found = true;
     if (!found) { std::printf("FAIL: oneko-js not scanned\n"); return 1; }
 
-    std::printf("step: before host.start\n"); std::fflush(stdout);
-    const bool started = host.start(L"oneko-js");
-    std::printf("step: host.start -> %d\n", started); std::fflush(stdout);
-    if (!started) {
-        // Diagnose directly through the adapter so the failure is never masked.
-        std::printf("step: before diag.start\n"); std::fflush(stdout);
-        bp::compat::JsCompatRuntime diag(client, workspace / L"plugins/oneko-js/assets/oneko.gif",
-            workspace / L"plugins/oneko-js/assets/oneko-original.js");
-        diag.setClientWindowResolver([&client] { return client; });
-        const bool diagOk = diag.start();
-        std::printf("FAIL: start (adapter: %ls)\n", diagOk ? L"ok" : diag.error().c_str());
-        return 1;
-    }
+    const auto memBaseline = workingSetKb();
+    if (!host.start(L"oneko-js")) { std::printf("FAIL: host start\n"); return 1; }
+    const auto memAfterStart = workingSetKb();
 
-    // Run the real message loop for 3 seconds (30 ticks at 100 ms).
     const auto cpuBefore = processCpuMs();
-    const auto memBefore = workingSetKb();
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
-    MSG msg;
-    while (std::chrono::steady_clock::now() < deadline) {
-        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
+    pumpFor(std::chrono::milliseconds(3000));
     const auto cpuAfter = processCpuMs();
-    const auto memAfter = workingSetKb();
+    const auto memSteady = workingSetKb();
 
     host.stop(L"oneko-js");
-    // Cleanup check: after stop, a rescan must report the plugin as not running.
+    const auto memAfterStop = workingSetKb();
     bool stoppedClean = false;
     for (const auto& p : host.scan()) if (p.id == L"oneko-js") stoppedClean = !p.running;
+    if (!stoppedClean) { std::printf("FAIL: cleanup (still running after stop)\n"); return 1; }
 
     DestroyWindow(client);
     CoUninitialize();
-    if (!stoppedClean) { std::printf("FAIL: cleanup (still running after stop)\n"); return 1; }
 
-    std::printf("PASS oneko-js-live cpu_ms=%llu working_set_delta_kb=%llu\n",
-        cpuAfter - cpuBefore, memAfter > memBefore ? memAfter - memBefore : 0);
+    std::printf("PASS oneko-js-live cpu_ms=%llu mem_baseline_kb=%llu mem_after_start_kb=%llu "
+                "mem_steady_kb=%llu mem_after_stop_kb=%llu (single-instant working-set samples)\n",
+        cpuAfter - cpuBefore, memBaseline, memAfterStart, memSteady, memAfterStop);
     return 0;
 }

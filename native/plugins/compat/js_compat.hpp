@@ -17,7 +17,10 @@
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <vector>
 #include <windows.h>
+
+struct JSContext;
 
 namespace bp::compat {
 
@@ -34,6 +37,11 @@ public:
 
     // Human-readable failure reason when start() returns false.
     const std::wstring& error() const { return error_; }
+    // Most recent in-run JS exception (e.g. a callback that threw). Empty
+    // when no exception was observed. Reported truthfully; never swallowed.
+    const std::wstring& lastError() const { return lastError_; }
+    // console.* lines emitted by the plugin source, in order.
+    const std::vector<std::string>& pluginLog() const;
 
     // Creates the runtime, evaluates the original source and starts the
     // 100ms message-queue tick timer. Returns false without side effects on
@@ -47,6 +55,16 @@ public:
     // Stops the timer, destroys the overlay and frees the JS context.
     void stop();
 
+    // Observable lifecycle counters for tests and the UI.
+    unsigned long long tickCount() const;
+    unsigned long long framesRendered() const;
+    // Current value of one element style property (test/diagnostic access).
+    std::wstring styleValue(const char* key) const;
+
+    // Resolves the runtime that owns a native callback invocation. Multiple
+    // runtimes may coexist; dispatch never crosses instances.
+    static JsCompatRuntime* fromContext(JSContext* ctx);
+
     // Access for the native-binding C callbacks registered below.
     struct Impl;
     Impl* impl() const { return impl_; }
@@ -54,6 +72,7 @@ public:
 private:
     Impl* impl_ = nullptr;
     std::wstring error_;
+    std::wstring lastError_;
     std::function<HWND()> resolver_;
 };
 

@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: Apache-2.0
+// Gate for the shared BD/Vencord package contract: a manifest.json + index.js
+// package is discovered generically, the shared runtime provides console /
+// timers / localStorage on the message-queue tick, and unsupported contracts
+// (BdApi) fail with an actionable error. A retained original TypeScript source
+// (Vencord oneko wrapper) must fail honestly, never silently.
+#include "../host.hpp"
+#include "js_compat.hpp"
+#include <objbase.h>
+#include <cstdio>
+#include <chrono>
+#include <thread>
+
+#pragma comment(lib, "user32.lib")
+
+namespace {
+LRESULT CALLBACK dummyProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) { return DefWindowProcW(hwnd, message, wparam, lparam); }
+void pumpFor(std::chrono::milliseconds duration) {
+    const auto deadline = std::chrono::steady_clock::now() + duration;
+    MSG msg;
+    while (std::chrono::steady_clock::now() < deadline) {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2) { std::printf("usage: bd-package-tests <workspace>\n"); return 2; }
+    if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) { std::printf("FAIL: CoInitializeEx\n"); return 1; }
+    const bp::fs::path workspace = bp::fs::path(argv[1]);
+
+    // Dummy client window (overlay coordinates resolve to a real rect).
+    WNDCLASSEXW wc{ sizeof(WNDCLASSEXW) };
+    wc.lpfnWndProc = dummyProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"BdPackageClient";
+    RegisterClassExW(&wc);
+    HWND client = CreateWindowExW(WS_EX_TOOLWINDOW, L"BdPackageClient", L"", WS_POPUP,
+        100, 100, 800, 600, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!client) { std::printf("FAIL: client window\n"); return 1; }
+
+    // ---- Generic discovery: BD/Vencord-style packages are found by the
+    // ---- shared scanner, not a Oneko-specific loader.
+    bp::PluginHost host(workspace, client);
+    bool jsPackageFound = false;
+    for (const auto& p : host.scan()) {
+        if (p.id == L"SharedContractProbe" && p.runtime == L"js") jsPackageFound = true;
+    }
+    if (!jsPackageFound) { std::printf("FAIL: BD-style package not discovered\n"); return 1; }
+
+    // ---- Shared contracts on the original fixture source (no sprite).
+    {
+        bp::compat::JsCompatRuntime probe(client, bp::fs::path(),
+            workspace / L"plugins/bd-probe/index.js");
+        probe.setClientWindowResolver([client] { return client; });
+        if (!probe.start()) { std::printf("FAIL: probe start: %ls\n", probe.error().c_str()); return 1; }
+        pumpFor(std::chrono::milliseconds(700));
+        probe.stop();
+        if (probe.lastError() != L"") { std::printf("FAIL: probe error: %ls\n", probe.lastError().c_str()); return 1; }
+        const auto& log = probe.pluginLog();
+        bool hasStart = false, hasStore = false, hasTimer = false, hasReject = false;
+        for (const auto& line : log) {
+            if (line.find("log: contract-probe-start") != std::string::npos) hasStart = true;
+            if (line.find("log: stored:ok") != std::string::npos) hasStore = true;
+            if (line.find("log: timer-fired") != std::string::npos) hasTimer = true;
+            if (line.find("log: bdapi:rejected") != std::string::npos) hasReject = true;
+        }
+        if (!hasStart) { std::printf("FAIL: console.log not observed\n"); return 1; }
+        if (!hasStore) { std::printf("FAIL: localStorage round trip not observed\n"); return 1; }
+        if (!hasTimer) { std::printf("FAIL: setTimeout did not fire on the tick\n"); return 1; }
+        if (!hasReject) { std::printf("FAIL: BdApi access did not fail actionably\n"); return 1; }
+    }
+
+    // ---- Original TypeScript source fails honestly (no silent no-op).
+    {
+        bp::compat::JsCompatRuntime ts(client, bp::fs::path(),
+            workspace / L"plugins/ts-fixture/index.ts");
+        ts.setClientWindowResolver([client] { return client; });
+        if (ts.start()) { std::printf("FAIL: TypeScript fixture unexpectedly started\n"); return 1; }
+        if (ts.error().empty()) { std::printf("FAIL: TypeScript fixture gave no error\n"); return 1; }
+    }
+
+    DestroyWindow(client);
+    CoUninitialize();
+    std::printf("PASS bd-package-discovery shared-contracts ts-rejection\n");
+    return 0;
+}

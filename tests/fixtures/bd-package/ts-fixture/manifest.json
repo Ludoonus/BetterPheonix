@@ -1,0 +1,6 @@
+{
+  "name": "TsFixture",
+  "description": "Retained original TypeScript source must fail honestly",
+  "authors": [{"name": "Vendicated"}],
+  "license": "GPL-3.0"
+}

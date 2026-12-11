@@ -126,6 +126,30 @@ std::vector<PluginInfo> PluginHost::scan() {
         if (!entry.is_directory()) continue;
         auto manifestPath = entry.path() / L"plugin.json";
         std::ifstream in(manifestPath);
+        // BetterDiscord/Vencord-style package: manifest.json + index.js entry.
+        // Discovered generically; the shared JS runtime owns the contract.
+        if (!in) {
+            auto bdManifest = entry.path() / L"manifest.json";
+            auto bdEntry = entry.path() / L"index.js";
+            if (fs::exists(bdManifest) && fs::exists(bdEntry)) {
+                PluginInfo info;
+                info.directory = entry.path();
+                info.enabled = readEnabled(entry.path());
+                std::ifstream bdIn(bdManifest);
+                std::stringstream bdBuf;
+                bdBuf << bdIn.rdbuf();
+                const auto bdJson = bdBuf.str();
+                info.id = narrowToWide(jsonGetString(bdJson, "name"));
+                if (info.id.empty()) info.id = entry.path().filename().wstring();
+                info.name = info.id;
+                info.runtime = L"js";
+                info.entryFile = bdEntry;
+                info.capabilities = BPH_CAP_OVERLAY;
+                info.status = info.enabled ? L"Ready to start" : L"Disabled";
+                impl_->plugins.push_back(info);
+                continue;
+            }
+        }
         PluginInfo info;
         info.directory = entry.path();
         info.enabled = readEnabled(entry.path());
@@ -196,7 +220,7 @@ bool PluginHost::start(const std::wstring& id) {
     if (!p) return false;
     if (p->running) return true;
     if (p->runtime == L"js") {
-        if (!fs::exists(p->entryFile) || !fs::exists(p->spriteFile)) { p->status = L"Plugin source or sprite is missing"; return false; }
+        if (!fs::exists(p->entryFile) || (!p->spriteFile.empty() && !fs::exists(p->spriteFile))) { p->status = L"Plugin source or sprite is missing"; return false; }
         auto* runtime = new bp::compat::JsCompatRuntime(clientWindow(), p->spriteFile, p->entryFile);
         runtime->setClientWindowResolver([this] { return clientWindow(); });
         if (!runtime->start()) { p->status = runtime->error(); delete runtime; return false; }
