@@ -34,3 +34,18 @@ Conclusion stands for the new client: Spotify 1.3.1.x does not register a System
 session on this PC, so SC-B cannot bind a Spotify session locally. Available local sources without SC-D
 authorization: window-title metadata ("Artist - Track") and media-key transport (play/pause/next/prev
 via `keybd_event`), which is what an SC-B increment can honestly ship as.
+
+
+## SCR baseline + hook status (2026-12-11)
+
+SCR-01 baseline captured with `native/probe/scr_baseline.cpp` (SpotifyCrack disabled): the native
+client keeps Spotify playing uninterrupted across 4 samples / 9 s (".local/scr/baseline.json").
+Discord's documented auto-pause trigger is 30 s of sustained microphone transmission; a voice
+session is required to exercise it and was not forced in this baseline (observables only).
+
+SCR-02 (`noSpotifyAutoPause`) and SCR-03 (`keepSpotifyActivityOnIdle`) are webpack patches against
+Discord's renderer modules. The vendored native renderer (phoenix-themes) hooks D3D11 only and has
+no JS injection channel into the CEF renderer, so neither patch can be applied yet. Per SCR-06 both
+features are reported unavailable-with-reason rather than faked; the SpotifyCrack bundle itself
+evaluates cleanly in the shared QuickJS runtime (commit c7e6adf). When a renderer JS channel exists,
+the declared patches in `plugins/spotify-crack-js/upstream/index.ts` are the exact work to register.
