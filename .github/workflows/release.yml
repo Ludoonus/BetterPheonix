@@ -39,12 +39,21 @@ jobs:
         run: node scripts/verify-release.mjs --tag "$env:GITHUB_REF_NAME" --dist build/desktop/dist
       - name: Package the portable desktop
         shell: pwsh
-        run: Compress-Archive -Path build/desktop/dist/* -DestinationPath build/desktop/BetterPhoenix-windows-x64.zip
+        run: node scripts/package-desktop.mjs
+      - name: Check extracted portable first launch
+        run: npm run package:check
       - name: Publish verified release files
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $releaseAssets = @(Get-ChildItem -LiteralPath build/desktop/dist -File | ForEach-Object { $_.FullName })
-          $releaseAssets += (Resolve-Path -LiteralPath build/desktop/BetterPhoenix-windows-x64.zip).Path
-          gh release create $env:GITHUB_REF_NAME @releaseAssets --verify-tag --generate-notes --title "BetterPhoenix $env:GITHUB_REF_NAME"
+          $releaseAssets += (Resolve-Path -LiteralPath build/desktop/releases/BetterPhoenix-windows-x64.zip).Path
+          $releaseAssets += (Resolve-Path -LiteralPath build/desktop/releases/SHA256SUMS.txt).Path
+          $releaseAssets += (Resolve-Path -LiteralPath build/desktop/releases/package-receipt.json).Path
+          $releaseNotes = "docs/releases/$env:GITHUB_REF_NAME.md"
+          if (Test-Path -LiteralPath $releaseNotes) {
+            gh release create $env:GITHUB_REF_NAME @releaseAssets --verify-tag --notes-file $releaseNotes --title "BetterPhoenix $env:GITHUB_REF_NAME"
+          } else {
+            gh release create $env:GITHUB_REF_NAME @releaseAssets --verify-tag --generate-notes --title "BetterPhoenix $env:GITHUB_REF_NAME"
+          }

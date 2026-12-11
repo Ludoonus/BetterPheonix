@@ -73,8 +73,8 @@
       "path": "src/d3d_theme_hook.hpp",
       "bytes": 61239,
       "upstreamSha256": "595bd6dcc72d3a9f2bdbed4150fe451b35c7bd0ae66a694ab38991a107bb0470",
-      "retainedBytes": 81321,
-      "retainedSha256": "b839c746562be84ca64c50916fded03a3b9b697aad01588850ce12e519823f23",
+      "retainedBytes": 93821,
+      "retainedSha256": "eb62deeccbe59ecf0ae93be32519da43c108d5febc66a0c5a5195e8e2dca7f89",
       "modified": true
     },
     {
@@ -89,8 +89,8 @@
       "path": "src/phoenix_themes.cpp",
       "bytes": 45893,
       "upstreamSha256": "bc3fb84dd8ebd9d8a4ec663beef86dc5c901c20228c53738db118f3b302110ac",
-      "retainedBytes": 54570,
-      "retainedSha256": "267a65be59e507d5ed19ba9c01a694140a86c6b80946932e08070d84e23323a1",
+      "retainedBytes": 56533,
+      "retainedSha256": "32463f0c78d6a92dbe7c70bde3495afe0c0030b8f0ba3195e26c1497ce99e601",
       "modified": true
     },
     {

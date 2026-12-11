@@ -3,13 +3,27 @@
   "version": "0.1.0",
   "private": true,
   "license": "Apache-2.0",
-  "repository": { "type": "git", "url": "git+https://github.com/Ludoonus/BetterPhoenix.git" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Ludoonus/BetterPhoenix.git"
+  },
   "homepage": "https://github.com/Ludoonus/BetterPhoenix#readme",
-  "bugs": { "url": "https://github.com/Ludoonus/BetterPhoenix/issues" },
-  "keywords": ["discord", "phoenix", "themes", "windows", "gpui", "client-mod"],
+  "bugs": {
+    "url": "https://github.com/Ludoonus/BetterPhoenix/issues"
+  },
+  "keywords": [
+    "discord",
+    "phoenix",
+    "themes",
+    "windows",
+    "gpui",
+    "client-mod"
+  ],
   "type": "module",
   "description": "Windows-first appearance customization for Discord Phoenix, with a native plugin platform in development.",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "start": "node scripts/cli.mjs desktop",
     "studio": "node scripts/cli.mjs studio",
@@ -23,6 +37,8 @@
     "desktop": "node scripts/cli.mjs desktop",
     "launch": "node scripts/cli.mjs launch",
     "validate": "node scripts/cli.mjs validate",
-    "smoke": "node scripts/smoke-studio.mjs"
+    "smoke": "node scripts/smoke-studio.mjs",
+    "package:desktop": "node scripts/package-desktop.mjs",
+    "package:check": "node scripts/check-portable.mjs"
   }
 }

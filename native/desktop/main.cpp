@@ -75,6 +75,7 @@ struct Options {
     bp::fs::path importImage;
     unsigned page = 0;
     unsigned quitAfterMs = 0;
+    bool noUpdateCheck = false;
     bool help = false;
 };
 
@@ -86,8 +87,43 @@ bp::fs::path executablePath() {
     return value;
 }
 
+bp::fs::path physicalDirectory(const bp::fs::path& path, bool rejectReparse = false) {
+    const HANDLE handle = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | (rejectReparse ? FILE_FLAG_OPEN_REPARSE_POINT : 0), nullptr);
+    if (handle == INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot access the portable app folder (Windows error " + std::to_string(GetLastError()) + ").");
+    std::unique_ptr<void, decltype(&CloseHandle)> directory(handle, CloseHandle);
+    BY_HANDLE_FILE_INFORMATION information{};
+    if (!GetFileInformationByHandle(directory.get(), &information)) throw std::runtime_error("Cannot inspect the portable app folder.");
+    if (!(information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) throw std::runtime_error("The portable data path must be a folder.");
+    if (rejectReparse && (information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) throw std::runtime_error("Portable data must be a normal folder inside the app folder; linked or redirected data folders are not supported.");
+    std::wstring value(32768, L'\0');
+    const DWORD length = GetFinalPathNameByHandleW(directory.get(), value.data(), static_cast<DWORD>(value.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (!length || length >= value.size()) throw std::runtime_error("Cannot resolve the physical portable app folder.");
+    value.resize(length);
+    if (value.rfind(L"\\\\?\\UNC\\", 0) == 0) value = L"\\\\" + value.substr(8);
+    else if (value.rfind(L"\\\\?\\", 0) == 0) value.erase(0, 4);
+    return bp::fs::path(value).lexically_normal();
+}
+
+bp::fs::path portableWorkspace(const bp::fs::path& installRoot) {
+    const auto data = installRoot / L"data";
+    if (!CreateDirectoryW(data.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
+        throw std::runtime_error("BetterPhoenix needs a writable app folder for its portable data. Move the extracted app to a folder you can write to and try again.");
+    const auto physical = physicalDirectory(data, true);
+    if (CompareStringOrdinal(physical.parent_path().c_str(), -1, installRoot.c_str(), -1, TRUE) != CSTR_EQUAL)
+        throw std::runtime_error("The portable data folder must remain inside the physical app folder on the same volume.");
+    const auto probe = physical / (L".write-check-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".tmp");
+    const HANDLE file = CreateFileW(probe.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        throw std::runtime_error("BetterPhoenix cannot write to its portable data folder. Move the extracted app to a writable folder and try again.");
+    CloseHandle(file);
+    return physical;
+}
+
 bp::fs::path findWorkspace() {
-    auto candidate = executablePath().parent_path();
+    const auto installRoot = physicalDirectory(executablePath().parent_path());
+    if (bp::fs::is_regular_file(installRoot / L"portable.flag")) return portableWorkspace(installRoot);
+    auto candidate = installRoot;
     for (unsigned depth = 0; depth < 9; ++depth) {
         if (bp::fs::exists(candidate / L"package.json") && bp::fs::exists(candidate / L"schema" / L"theme.schema.json")) return candidate;
         const auto parent = candidate.parent_path();
@@ -96,7 +132,7 @@ bp::fs::path findWorkspace() {
     }
     candidate = bp::fs::current_path();
     if (bp::fs::exists(candidate / L"package.json") && bp::fs::exists(candidate / L"schema" / L"theme.schema.json")) return candidate;
-    throw std::runtime_error("Run BetterPhoenix from its checkout, or provide --workspace with that folder's absolute path.");
+    return portableWorkspace(installRoot);
 }
 
 Options parseOptions() {
@@ -108,6 +144,7 @@ Options parseOptions() {
         for (int i = 1; i < count; ++i) {
             const std::wstring option = values[i];
             if (option == L"--help" || option == L"-h") result.help = true;
+            else if (option == L"--no-update-check") result.noUpdateCheck = true;
             else if (option == L"--workspace" && i + 1 < count) result.workspace = bp::fs::absolute(values[++i]);
             else if (option == L"--import-image" && i + 1 < count) {
                 result.importImage = values[++i];
@@ -604,7 +641,7 @@ private:
             startUpdateJob(UpdateKind::Inspect, [this](UpdateResult& result) {
                 result.updateSettings = updates_.settings(); result.settingsRead = true;
                 result.pendingUpdate = updates_.pending();
-                result.updateDue = updates_.due();
+                result.updateDue = !options_.noUpdateCheck && updates_.due();
             });
         } else if (startupUpdateDue_) {
             startupUpdateDue_ = false; checkUpdates();
@@ -626,7 +663,7 @@ private:
         auto settings = updateSettings_;
         settings.automatic = SendMessageW(control(kAutomaticUpdates), BM_GETCHECK, 0, 0) == BST_CHECKED;
         startUpdateJob(UpdateKind::Preference, [this, settings](UpdateResult& result) {
-            updates_.saveSettings(settings); result.updateSettings = settings; result.settingsRead = true; result.updateDue = updates_.due();
+            updates_.saveSettings(settings); result.updateSettings = settings; result.settingsRead = true; result.updateDue = !options_.noUpdateCheck && updates_.due();
         });
     }
     static std::wstring quoteArgument(const std::wstring& value) {
@@ -763,7 +800,13 @@ private:
         case kSave: save(); break;
         case kExport: exportTheme(); break;
         case kOpenFiles: open(model_.root()); break;
-        case kOpenPlan: open(model_.root() / L"docs" / L"PLAN.md"); break;
+        case kOpenPlan: {
+            const auto document = model_.root() / L"docs" / L"PLAN.md";
+            if (bp::fs::is_regular_file(document)) open(document);
+            else if (reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd_, L"open", L"https://github.com/Ludoonus/BetterPhoenix/blob/main/docs/PLAN.md", nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
+                setMessage(L"Windows could not open the project roadmap in your browser.", true);
+            break;
+        }
         case kScan: scanClients(); break;
         case kBrowseClient: browseClient(); break;
         case kDryRun: launch(true); break;
@@ -1006,7 +1049,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
     try {
         Options options = parseOptions();
         if (options.help) {
-            std::fwprintf(stdout, L"BetterPhoenix native desktop manager\nUsage: betterphoenix.exe [--workspace <checkout>] [--page appearance|background|plugins|client|updates] [--import-image <absolute-path>] [--quit-after-ms <100..3600000>]\n");
+            std::fwprintf(stdout, L"BetterPhoenix native desktop manager\nUsage: betterphoenix.exe [--workspace <folder>] [--page appearance|background|plugins|client|updates] [--import-image <absolute-path>] [--no-update-check] [--quit-after-ms <100..3600000>]\nWithout --workspace, packaged apps use their adjacent data folder. --no-update-check skips automatic checks for this session; Check now remains available.\n");
             result = 0;
         } else {
             if (options.workspace.empty()) options.workspace = findWorkspace();

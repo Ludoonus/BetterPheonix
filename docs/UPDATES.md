@@ -34,7 +34,7 @@ The builder emits `build/desktop/dist/betterphoenix-update.json`:
 
 The abbreviated example shows one entry. A real manifest must contain all eight fixed files: the manager, native launcher, update helper, renderer DLL and four licence/notice files. Each payload must be an asset of that same GitHub release. The client follows bounded HTTPS redirects to allowed GitHub download hosts and rejects path escapes, duplicate/missing entries, unsupported platforms and hash/length mismatches. Integrity checks are SHA-256 over release assets delivered through HTTPS; they are not a separate code-signing system.
 
-The [release workflow](../.github/workflows/release.yml) builds and tests a tag matching `v<package.json version>`, packages a portable ZIP, and publishes the individual files and manifest required by the updater. Normal main-branch pushes do not create releases. Keep the ZIP and individual assets from the same build. The ZIP is for first-time setup; updates consume the fixed release assets directly.
+The [release workflow](../.github/workflows/release.yml) builds and tests a tag matching `v<package.json version>`, packages a portable ZIP with npm run package:desktop, and publishes the individual files and manifest required by the updater. Normal main-branch pushes do not create releases. Keep the ZIP and individual assets from the same build. The ZIP is for first-time setup; updates consume the fixed release assets directly. The ZIP includes portable.flag and creates adjacent data on first launch. SHA256SUMS.txt covers the ZIP and individual update assets.
 
 ## Verification and remaining scope
 

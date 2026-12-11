@@ -4,7 +4,11 @@ Start with [Getting started](GETTING_STARTED.md) and [Current support](COMPATIBI
 
 ## The desktop executable is missing
 
-Run `npm run build:desktop` from the checkout, then `npm start`. No installer/downloaded binary is included in this source preview. If moving the built EXE, keep its adjacent renderer/launcher and notices together and pass `--workspace` with an existing writable workspace.
+Download **BetterPhoenix-windows-x64.zip** from the [official release](https://github.com/Ludoonus/BetterPhoenix/releases/latest), extract the entire ZIP and open betterphoenix.exe. Keep the renderer, launcher, helper, notices and portable.flag beside it. Developer builds use npm run build:desktop.
+
+## First launch or the data folder fails
+
+Extract into a folder you can write to. Portable mode creates adjacent data and rejects redirected data folders; move the app and its data together when changing location. The --workspace option deliberately overrides portable discovery. See [first launch](GETTING_STARTED.md#download-and-first-launch) for setup.
 
 ## The development studio port is busy
 
@@ -16,9 +20,9 @@ npm run studio -- --port 4318
 
 Then open the URL printed by the studio.
 
-## Node or npm is missing
+## Node or npm is missing during a source build
 
-Install Node.js 22 or newer from [the official download page](https://nodejs.org/en/download), open a new terminal and check `node --version`. npm is included with the standard Node.js installation. There is no dependency-install step for this repository.
+The precompiled app does not need Node.js. For source tools, install Node.js 22 or newer from [the official download page](https://nodejs.org/en/download), open a new terminal and check `node --version`. npm is included with the standard Node.js installation. There is no dependency-install step for this repository.
 
 ## The native build cannot find MSVC or a Windows SDK
 
@@ -38,7 +42,7 @@ node scripts/build-native.mjs --desktop --test --out-dir build/desktop/validatio
 
 ## The selected executable is Electron or an installation bootstrap
 
-Run `npm run inspect` and select the actual native candidate. The small executable at the installation root launches/updates Discord; `app-*` directories can contain Electron. Native payloads use a separate versioned `phoenix-*` directory in the tested installation.
+Use the manager’s **Client** page to scan or browse for the actual native candidate. Source users can also run `npm run inspect`. The small executable at the installation root launches/updates Discord; `app-*` directories can contain Electron. Native payloads use a separate versioned `phoenix-*` directory in the tested installation.
 
 Re-run the inventory after Discord updates. A previously copied path may no longer exist. BetterPhoenix does not download a mirror client or force Phoenix access.
 

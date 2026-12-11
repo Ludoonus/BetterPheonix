@@ -7,6 +7,7 @@
 #include <d3d11shader.h>
 #include <dxgi1_6.h>
 #include <atomic>
+#include <array>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -136,6 +137,8 @@ using PFN_CreateSwapChainForHwnd = HRESULT(STDMETHODCALLTYPE*)(
     const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*, IDXGISwapChain1**);
 using PFN_CreateSwapChainForComposition = HRESULT(STDMETHODCALLTYPE*)(
     IDXGIFactory2*, IUnknown*, const DXGI_SWAP_CHAIN_DESC1*, IDXGIOutput*, IDXGISwapChain1**);
+using PFN_CreateSwapChainForCompositionSurfaceHandle = HRESULT(STDMETHODCALLTYPE*)(
+    IDXGIFactoryMedia*, IUnknown*, HANDLE, const DXGI_SWAP_CHAIN_DESC1*, IDXGIOutput*, IDXGISwapChain1**);
 using PFN_SwapChainPresent = HRESULT(STDMETHODCALLTYPE*)(
     IDXGISwapChain*, UINT, UINT);
 
@@ -183,6 +186,7 @@ inline PFN_CreateDXGIFactory2 g_origCreateDXGIFactory2 = nullptr;
 inline std::unordered_map<void**, DevOrigVtbl> g_devOrigs;
 inline std::unordered_map<void**, PFN_SetMultithreadProtected> g_mtOrigs;
 inline std::unordered_map<void**, FactoryOrigVtbl> g_factoryOrigs;
+inline std::unordered_map<void**, PFN_CreateSwapChainForCompositionSurfaceHandle> g_factoryMediaOrigs;
 inline std::unordered_map<void**, PFN_SwapChainPresent> g_presentOrigs;
 inline std::unordered_map<void**, PFN_SwapChainPresent1> g_present1Origs;
 
@@ -234,6 +238,30 @@ inline std::atomic<HWND> g_statusWindow{nullptr};
 inline std::atomic<uint64_t> g_presentCalls{0}, g_present1Calls{0}, g_hwndChains{0}, g_compositionChains{0};
 inline std::atomic<uint64_t> g_legacyChains{0};
 inline std::atomic<uint64_t> g_factoryHookAttempts{0}, g_factoryHooks{0}, g_factoryHookFailures{0};
+inline std::atomic<uint64_t> g_createFactory1Calls{0}, g_createFactory2Calls{0}, g_factoryFromDevice{0};
+inline std::atomic<HRESULT> g_createFactory1LastHr{S_FALSE}, g_createFactory2LastHr{S_FALSE};
+struct FactoryIatDiagnostics {
+    std::atomic<int> state{0}; // 0=unattempted, 1=patched, -1=failed
+    std::atomic<DWORD> error{ERROR_SUCCESS};
+    std::atomic<bool> originalPresent{false}, targetInstalled{false};
+};
+inline FactoryIatDiagnostics g_factory1Iat, g_factory2Iat;
+inline std::atomic<int> g_factoryRequestedLevel{-1};
+inline std::atomic<uint32_t> g_factoryRequestedLevels{0};
+inline std::atomic<uint64_t> g_factoryUnknownRequests{0};
+inline std::atomic<bool> g_originalFactoryKnownBefore{false}, g_originalFactoryRecorded{false}, g_originalFactoryFullyHooked{false};
+inline std::atomic<uint64_t> g_mediaQueries{0}, g_mediaSupported{0}, g_mediaHooks{0}, g_mediaFailures{0}, g_mediaCalls{0}, g_mediaChains{0}, g_mediaHandles{0};
+inline std::atomic<HRESULT> g_mediaLastHr{S_FALSE};
+inline std::unordered_map<IDXGISwapChain*, HANDLE> g_swapChainSurfaceHandles; // Opaque only; never treated as an HWND.
+struct RenderTargetDiagnostic {
+    ID3D11Resource* identity = nullptr; // Diagnostic key only; never dereferenced after sampling.
+    UINT width = 0, height = 0, format = 0;
+    DXGI_USAGE usage = 0;
+    HRESULT usageHr = E_NOINTERFACE;
+};
+inline std::array<RenderTargetDiagnostic, 8> g_renderTargetDiagnostics{};
+inline size_t g_renderTargetDiagnosticCount = 0; // Protected by g_d3dLock.
+inline std::atomic<uint64_t> g_quadDrawChecks{0}, g_quadDrawCurrent{0};
 inline std::atomic<const char*> g_frameWaitReason{"no-native-present"};
 struct FrameEvidence { uint64_t quad = 0, wallpaper = 0, image = 0, imageRevision = 0; int imageError = 0; HRESULT imageHr = S_OK; };
 inline std::unordered_map<ID3D11Resource*, FrameEvidence> g_frameEvidence;
@@ -871,7 +899,30 @@ inline void HandleVSSetSRVsCommon(
     }
 }
 
+inline void SampleQuadRenderTarget(ID3D11Resource* resource) {
+    if (!resource) return;
+    AcquireSRWLockShared(&g_d3dLock);
+    bool skip = g_renderTargetDiagnosticCount >= g_renderTargetDiagnostics.size();
+    for (size_t i = 0; i < g_renderTargetDiagnosticCount; ++i) if (g_renderTargetDiagnostics[i].identity == resource) skip = true;
+    ReleaseSRWLockShared(&g_d3dLock);
+    if (skip) return;
+    RenderTargetDiagnostic sample; sample.identity = resource;
+    ID3D11Texture2D* texture = nullptr;
+    if (SUCCEEDED(resource->QueryInterface(__uuidof(ID3D11Texture2D),reinterpret_cast<void**>(&texture))) && texture) {
+        D3D11_TEXTURE2D_DESC description{}; texture->GetDesc(&description); texture->Release();
+        sample.width = description.Width; sample.height = description.Height; sample.format = static_cast<UINT>(description.Format);
+    }
+    IDXGIResource* dxgi = nullptr;
+    sample.usageHr = resource->QueryInterface(__uuidof(IDXGIResource),reinterpret_cast<void**>(&dxgi));
+    if (SUCCEEDED(sample.usageHr) && dxgi) { sample.usageHr = dxgi->GetUsage(&sample.usage); dxgi->Release(); }
+    AcquireSRWLockExclusive(&g_d3dLock);
+    bool duplicate = false;
+    for (size_t i = 0; i < g_renderTargetDiagnosticCount; ++i) if (g_renderTargetDiagnostics[i].identity == resource) duplicate = true;
+    if (!duplicate && g_renderTargetDiagnosticCount < g_renderTargetDiagnostics.size()) g_renderTargetDiagnostics[g_renderTargetDiagnosticCount++] = sample;
+    ReleaseSRWLockExclusive(&g_d3dLock);
+}
 inline void RecordQuadDraw(ID3D11DeviceContext* context) {
+    g_quadDrawChecks.fetch_add(1);
     const uint64_t generation = g_generation.load(); bool current = false;
     AcquireSRWLockShared(&g_d3dLock);
     const auto shader = g_boundVsKind.find(context);
@@ -886,10 +937,14 @@ inline void RecordQuadDraw(ID3D11DeviceContext* context) {
     }
     ReleaseSRWLockShared(&g_d3dLock);
     if (!current || !generation) return;
+    g_quadDrawCurrent.fetch_add(1);
     ID3D11RenderTargetView* target = nullptr; context->OMGetRenderTargets(1, &target, nullptr);
     if (!target) return;
     ID3D11Resource* resource = nullptr; target->GetResource(&resource); target->Release();
     if (!resource) return;
+    // Metadata only, before the known-backbuffer gate. Unknown targets cannot
+    // contribute presentation evidence, but reveal which renderer path is used.
+    SampleQuadRenderTarget(resource);
     AcquireSRWLockExclusive(&g_d3dLock);
     if (generation == g_generation.load() && g_swapChainBackBuffers.count(resource)) g_frameEvidence[resource].quad = generation;
     ReleaseSRWLockExclusive(&g_d3dLock); resource->Release();
@@ -1543,6 +1598,62 @@ inline void HookDxgiFactoryTable(IUnknown* factory, bool modern = true) {
     }
     ReleaseSRWLockExclusive(&g_d3dLock);
 }
+inline HRESULT STDMETHODCALLTYPE Hooked_CreateSwapChainForCompositionSurfaceHandle(
+    IDXGIFactoryMedia* self, IUnknown* device, HANDLE surface, const DXGI_SWAP_CHAIN_DESC1* description,
+    IDXGIOutput* restrictToOutput, IDXGISwapChain1** output) {
+    g_mediaCalls.fetch_add(1);
+    const auto table = *reinterpret_cast<void***>(self);
+    PFN_CreateSwapChainForCompositionSurfaceHandle original = nullptr;
+    AcquireSRWLockShared(&g_d3dLock); const auto found = g_factoryMediaOrigs.find(table);
+    if (found != g_factoryMediaOrigs.end()) original = found->second; ReleaseSRWLockShared(&g_d3dLock);
+    if (!original) { g_mediaLastHr.store(E_FAIL); return E_FAIL; }
+    const HRESULT result = original(self,device,surface,description,restrictToOutput,output); g_mediaLastHr.store(result);
+    if (SUCCEEDED(result) && output && *output) {
+        g_mediaChains.fetch_add(1); HookSwapChainVtable(*output);
+        if (surface) { AcquireSRWLockExclusive(&g_d3dLock); g_swapChainSurfaceHandles[*output] = surface; ReleaseSRWLockExclusive(&g_d3dLock); g_mediaHandles.fetch_add(1); }
+    }
+    return result;
+}
+inline void HookDxgiFactoryMediaTable(IUnknown* factory) {
+    if (!factory) return;
+    const auto table = *reinterpret_cast<void***>(factory);
+    AcquireSRWLockExclusive(&g_d3dLock);
+    if (g_factoryMediaOrigs.find(table) == g_factoryMediaOrigs.end()) {
+        auto original = reinterpret_cast<PFN_CreateSwapChainForCompositionSurfaceHandle>(table[3]);
+        if (!original || original == &Hooked_CreateSwapChainForCompositionSurfaceHandle) g_mediaFailures.fetch_add(1);
+        else {
+            void* previous = nullptr;
+            const bool patched = PatchSlot(table,3,reinterpret_cast<void*>(&Hooked_CreateSwapChainForCompositionSurfaceHandle),previous);
+            if (patched) original = reinterpret_cast<PFN_CreateSwapChainForCompositionSurfaceHandle>(previous);
+            g_factoryMediaOrigs[table] = original;
+            if (patched) g_mediaHooks.fetch_add(1); else g_mediaFailures.fetch_add(1);
+        }
+    }
+    ReleaseSRWLockExclusive(&g_d3dLock);
+}
+inline void RecordOriginalFactoryInterface(REFIID requested, IUnknown* returned) {
+    if (!returned) return;
+    const IID interfaces[] = { __uuidof(IDXGIFactory),__uuidof(IDXGIFactory1),__uuidof(IDXGIFactory2),__uuidof(IDXGIFactory3),__uuidof(IDXGIFactory4),__uuidof(IDXGIFactory5),__uuidof(IDXGIFactory6),__uuidof(IDXGIFactory7) };
+    int level = -1, index = 0;
+    for (const auto& iid : interfaces) { if (IsEqualIID(requested,iid)) level = index; ++index; }
+    g_factoryRequestedLevel.store(level);
+    g_originalFactoryKnownBefore.store(false); g_originalFactoryRecorded.store(false); g_originalFactoryFullyHooked.store(false);
+    if (level < 0) { g_factoryUnknownRequests.fetch_add(1); return; }
+    g_factoryRequestedLevels.fetch_or(static_cast<uint32_t>(1u << level));
+    const auto table = *reinterpret_cast<void***>(returned);
+    AcquireSRWLockShared(&g_d3dLock); g_originalFactoryKnownBefore.store(g_factoryOrigs.find(table) != g_factoryOrigs.end()); ReleaseSRWLockShared(&g_d3dLock);
+    // The requested IID is the ABI authority for this exact returned pointer.
+    // QI can expose a proxy table different from the one the caller will use.
+    HookDxgiFactoryTable(returned,level >= 2);
+    AcquireSRWLockShared(&g_d3dLock);
+    const auto found = g_factoryOrigs.find(table); const bool recorded = found != g_factoryOrigs.end();
+    bool complete = recorded && found->second.createLegacy && table[kIdxFactoryCreateSwapChain] == reinterpret_cast<void*>(&Hooked_CreateSwapChain);
+    if (complete && level >= 2) complete = found->second.createForHwnd && found->second.createForComp &&
+        table[kIdxFactoryCreateSwapChainForHwnd] == reinterpret_cast<void*>(&Hooked_CreateSwapChainForHwnd) &&
+        table[kIdxFactoryCreateSwapChainForComposition] == reinterpret_cast<void*>(&Hooked_CreateSwapChainForComposition);
+    g_originalFactoryRecorded.store(recorded); g_originalFactoryFullyHooked.store(complete);
+    ReleaseSRWLockShared(&g_d3dLock);
+}
 inline void HookDxgiFactory(IUnknown* unk) {
     if (!unk) return;
     g_factoryHookAttempts.fetch_add(1);
@@ -1564,19 +1675,28 @@ inline void HookDxgiFactory(IUnknown* unk) {
             supported = true; HookDxgiFactoryTable(view,false); view->Release();
         }
     }
+    g_mediaQueries.fetch_add(1);
+    IDXGIFactoryMedia* media = nullptr;
+    if (SUCCEEDED(unk->QueryInterface(__uuidof(IDXGIFactoryMedia),reinterpret_cast<void**>(&media))) && media) {
+        g_mediaSupported.fetch_add(1); HookDxgiFactoryMediaTable(media); media->Release();
+    }
     if (!supported) { g_factoryHookFailures.fetch_add(1); Log("The observed DXGI object exposes no supported factory interface"); }
 }
 
 inline HRESULT WINAPI Hooked_CreateDXGIFactory1(REFIID riid, void** ppFactory) {
-    if (!g_origCreateDXGIFactory1) return E_FAIL;
+    g_createFactory1Calls.fetch_add(1);
+    if (!g_origCreateDXGIFactory1) { g_createFactory1LastHr.store(E_FAIL); return E_FAIL; }
     HRESULT hr = g_origCreateDXGIFactory1(riid, ppFactory);
-    if (SUCCEEDED(hr) && ppFactory && *ppFactory) HookDxgiFactory(reinterpret_cast<IUnknown*>(*ppFactory));
+    g_createFactory1LastHr.store(hr);
+    if (SUCCEEDED(hr) && ppFactory && *ppFactory) { HookDxgiFactory(reinterpret_cast<IUnknown*>(*ppFactory)); RecordOriginalFactoryInterface(riid,reinterpret_cast<IUnknown*>(*ppFactory)); }
     return hr;
 }
 inline HRESULT WINAPI Hooked_CreateDXGIFactory2(UINT flags, REFIID riid, void** ppFactory) {
-    if (!g_origCreateDXGIFactory2) return E_FAIL;
+    g_createFactory2Calls.fetch_add(1);
+    if (!g_origCreateDXGIFactory2) { g_createFactory2LastHr.store(E_FAIL); return E_FAIL; }
     HRESULT hr = g_origCreateDXGIFactory2(flags, riid, ppFactory);
-    if (SUCCEEDED(hr) && ppFactory && *ppFactory) HookDxgiFactory(reinterpret_cast<IUnknown*>(*ppFactory));
+    g_createFactory2LastHr.store(hr);
+    if (SUCCEEDED(hr) && ppFactory && *ppFactory) { HookDxgiFactory(reinterpret_cast<IUnknown*>(*ppFactory)); RecordOriginalFactoryInterface(riid,reinterpret_cast<IUnknown*>(*ppFactory)); }
     return hr;
 }
 
@@ -1597,6 +1717,7 @@ inline HRESULT WINAPI Hooked_D3D11CreateDevice(
             if (SUCCEEDED(dxgiDevice->GetAdapter(&adapter)) && adapter) {
                 IDXGIFactory* factory = nullptr;
                 if (SUCCEEDED(adapter->GetParent(__uuidof(IDXGIFactory), reinterpret_cast<void**>(&factory))) && factory) {
+                    g_factoryFromDevice.fetch_add(1);
                     HookDxgiFactory(factory);
                     factory->Release();
                 }
@@ -1649,9 +1770,38 @@ inline void SetActiveTheme(const phoenix_theme::Theme& theme, float wallpaperOpa
 }
 
 inline void SetPresentationWindow(HWND window) { detail::g_statusWindow.store(window); }
+inline void RecordFactoryIatPatch(unsigned version, bool patched, DWORD error, bool originalPresent, bool targetInstalled) {
+    if (version != 1 && version != 2) return;
+    auto& diagnostic = version == 1 ? detail::g_factory1Iat : detail::g_factory2Iat;
+    diagnostic.error.store(error); diagnostic.originalPresent.store(originalPresent); diagnostic.targetInstalled.store(targetInstalled);
+    diagnostic.state.store(patched ? 1 : -1);
+}
 inline std::string PresentationDiagnosticsJson() {
+    std::array<detail::RenderTargetDiagnostic,8> samples{}; size_t count = 0;
+    AcquireSRWLockShared(&detail::g_d3dLock); samples = detail::g_renderTargetDiagnostics; count = detail::g_renderTargetDiagnosticCount; ReleaseSRWLockShared(&detail::g_d3dLock);
+    std::string targets = "[";
+    for (size_t i = 0; i < count; ++i) {
+        if (i) targets += ',';
+        const auto& sample = samples[i];
+        targets += "{\"id\":" + std::to_string(i + 1) + ",\"width\":" + std::to_string(sample.width) + ",\"height\":" + std::to_string(sample.height) + ",\"format\":" + std::to_string(sample.format) +
+            ",\"usage\":" + std::to_string(sample.usage) + ",\"usageHRESULT\":" + std::to_string(static_cast<unsigned long>(sample.usageHr)) +
+            ",\"backBuffer\":" + (SUCCEEDED(sample.usageHr) && (sample.usage & DXGI_USAGE_BACK_BUFFER) ? "true" : "false") + "}";
+    }
+    targets += ']';
     return "{\"presentCalls\":" + std::to_string(detail::g_presentCalls.load()) + ",\"present1Calls\":" + std::to_string(detail::g_present1Calls.load()) +
+        ",\"factoryRequest\":{\"lastLevel\":" + std::to_string(detail::g_factoryRequestedLevel.load()) + ",\"levelMask\":" + std::to_string(detail::g_factoryRequestedLevels.load()) + ",\"unknownRequests\":" + std::to_string(detail::g_factoryUnknownRequests.load()) +
+        ",\"originalTableKnownBefore\":" + (detail::g_originalFactoryKnownBefore.load() ? "true" : "false") + ",\"originalTableRecorded\":" + (detail::g_originalFactoryRecorded.load() ? "true" : "false") + ",\"originalTableFullyHooked\":" + (detail::g_originalFactoryFullyHooked.load() ? "true" : "false") + "}" +
+        ",\"factoryMedia\":{\"queries\":" + std::to_string(detail::g_mediaQueries.load()) + ",\"supported\":" + std::to_string(detail::g_mediaSupported.load()) + ",\"hooks\":" + std::to_string(detail::g_mediaHooks.load()) + ",\"failures\":" + std::to_string(detail::g_mediaFailures.load()) +
+        ",\"calls\":" + std::to_string(detail::g_mediaCalls.load()) + ",\"lastHRESULT\":" + std::to_string(static_cast<unsigned long>(detail::g_mediaLastHr.load())) + ",\"created\":" + std::to_string(detail::g_mediaChains.load()) + ",\"withOpaqueHandle\":" + std::to_string(detail::g_mediaHandles.load()) + "}" +
+        ",\"quadRenderTargets\":{\"drawChecks\":" + std::to_string(detail::g_quadDrawChecks.load()) + ",\"qualifiedDraws\":" + std::to_string(detail::g_quadDrawCurrent.load()) + ",\"resources\":" + targets + "}" +
         ",\"factoryHookAttempts\":" + std::to_string(detail::g_factoryHookAttempts.load()) + ",\"factoryHooks\":" + std::to_string(detail::g_factoryHooks.load()) + ",\"factoryHookFailures\":" + std::to_string(detail::g_factoryHookFailures.load()) +
+        ",\"factoryFromDevice\":" + std::to_string(detail::g_factoryFromDevice.load()) +
+        ",\"createFactory1Calls\":" + std::to_string(detail::g_createFactory1Calls.load()) + ",\"createFactory2Calls\":" + std::to_string(detail::g_createFactory2Calls.load()) +
+        ",\"createFactory1LastHRESULT\":" + std::to_string(static_cast<unsigned long>(detail::g_createFactory1LastHr.load())) + ",\"createFactory2LastHRESULT\":" + std::to_string(static_cast<unsigned long>(detail::g_createFactory2LastHr.load())) +
+        ",\"factory1IatState\":" + std::to_string(detail::g_factory1Iat.state.load()) + ",\"factory2IatState\":" + std::to_string(detail::g_factory2Iat.state.load()) +
+        ",\"factory1IatError\":" + std::to_string(detail::g_factory1Iat.error.load()) + ",\"factory2IatError\":" + std::to_string(detail::g_factory2Iat.error.load()) +
+        ",\"factory1IatOriginalPresent\":" + (detail::g_factory1Iat.originalPresent.load() ? "true" : "false") + ",\"factory2IatOriginalPresent\":" + (detail::g_factory2Iat.originalPresent.load() ? "true" : "false") +
+        ",\"factory1IatTargetInstalled\":" + (detail::g_factory1Iat.targetInstalled.load() ? "true" : "false") + ",\"factory2IatTargetInstalled\":" + (detail::g_factory2Iat.targetInstalled.load() ? "true" : "false") +
         ",\"hwndSwapchains\":" + std::to_string(detail::g_hwndChains.load()) + ",\"compositionSwapchains\":" + std::to_string(detail::g_compositionChains.load()) +
         ",\"legacySwapchains\":" + std::to_string(detail::g_legacyChains.load()) +
         ",\"selectedWindow\":" + (detail::g_statusWindow.load() ? "true" : "false") + ",\"waitReason\":\"" + detail::g_frameWaitReason.load() + "\"}";

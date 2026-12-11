@@ -11,7 +11,7 @@
     <a href="https://github.com/Ludoonus/BetterPhoenix/actions/workflows/checks.yml"><img src="https://github.com/Ludoonus/BetterPhoenix/actions/workflows/checks.yml/badge.svg?branch=main" alt="Checks"></a>
     <a href="docs/COMPATIBILITY.md"><img src="https://img.shields.io/badge/status-early_preview-f4b18b?style=flat-square&amp;labelColor=211a27" alt="Status: early preview"></a>
     <a href="docs/GETTING_STARTED.md"><img src="https://img.shields.io/badge/native-Windows_x64-c2adf4?style=flat-square&amp;labelColor=211a27" alt="Native target: Windows x64"></a>
-    <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-22%2B-a8c8aa?style=flat-square&amp;labelColor=211a27" alt="Node.js 22 or newer"></a>
+    <a href="https://github.com/Ludoonus/BetterPhoenix/releases/latest"><img src="https://img.shields.io/github/v/release/Ludoonus/BetterPhoenix?style=flat-square&amp;labelColor=211a27" alt="Latest release"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-c2adf4?style=flat-square&amp;labelColor=211a27" alt="Licence: Apache 2.0"></a>
   </p>
 
@@ -23,24 +23,23 @@ BetterPhoenix is a native Windows desktop companion for customizing Discord Phoe
 The extension platform is inspired by BetterDiscord and Vencord: local custom plugins, managed lifecycle, persistent settings and useful in-client APIs. Oneko, SpotifyControls and SpotifyCrack are the first planned ports. Their [specifications](docs/research/PRIORITY_PLUGINS.md) describe the required behavior and acceptance checks. The plugin runtime is not available yet; the desktop Plugins page records those priorities.
 
 > [!IMPORTANT]
-> **Early preview, built from source.** Ember colors have been observed in native Phoenix build `2.0.101321`. The renderer still uses graphics heuristics, so coverage varies across screens. Read [current support](docs/COMPATIBILITY.md) for tested behavior and remaining gaps.
+> **Early Windows desktop preview.** Ember colors have been observed in native Phoenix build `2.0.101321`. The renderer still uses graphics heuristics, so coverage varies across screens. Read [current support](docs/COMPATIBILITY.md) for tested behavior and remaining gaps.
 
-## Get started
+## Download and run
 
-**Current source build:** Windows x64, Git, Node.js 22+, C++ tools and a Windows SDK. See the [prerequisites and launch guide](docs/GETTING_STARTED.md#requirements). No `npm install` step is needed.
+**[Download BetterPhoenix for Windows x64](https://github.com/Ludoonus/BetterPhoenix/releases/latest/download/BetterPhoenix-windows-x64.zip)** · [All releases and checksums](https://github.com/Ludoonus/BetterPhoenix/releases)
 
-```sh
-git clone https://github.com/Ludoonus/BetterPhoenix.git
-cd BetterPhoenix
-npm run build:desktop
-npm start
-```
+1. Extract the entire ZIP to a folder you can write to.
+2. Open **betterphoenix.exe**. The app creates its adjacent **data** folder automatically.
+3. Choose your appearance, then use **Client** to find, validate and launch your installed native Phoenix client.
 
-Choose a preset in **Appearance**, add an image in **Background**, then save. In **Client**, scan for your installed native Phoenix executable, validate it and launch a themed instance. Follow the [Windows guide](docs/GETTING_STARTED.md#use-the-native-windows-renderer). After building, you can also open `build/desktop/dist/betterphoenix.exe` directly.
+The download runs without Node.js, Git or developer tools. Keep the data folder to preserve themes, backgrounds and settings. Updates are checked automatically and installed through **Restart to update** after verification.
+
+See [setup and first launch](docs/GETTING_STARTED.md), [current support](docs/COMPATIBILITY.md), or [build from source](docs/GETTING_STARTED.md#build-from-source).
 
 ## Recent Updates
 
-### Unreleased — native desktop foundation
+### 0.1.0 — native desktop preview
 
 - **Native manager:** Appearance, Background, Plugins, Client and Updates pages in a standalone Win32 executable.
 - **Better backgrounds:** full image decoding, EXIF orientation, bounded resizing, thumbnails and portable PNG assets; invalid replacements preserve the selected image.
@@ -52,7 +51,7 @@ Choose a preset in **Appearance**, add an image in **Background**, then save. In
 | Area | Current state |
 | --- | --- |
 | Theme documents | Three presets, eight palette values, asset references, import/export and saved settings |
-| Native desktop manager | Source-built Windows app; presets, palette dialogs, image picker/drop, save/export and client discovery |
+| Native desktop manager | Portable Windows app; presets, palette dialogs, image picker/drop, save/export and client discovery |
 | Native colors | Ember observed on the signed-in Friends screen of the tested Windows build |
 | Wallpaper and opacity | Decoded image import and matching 0–1 controls; broad native visual coverage remains experimental |
 | Corner rounding | Partial native effect on eligible existing corners |
@@ -76,7 +75,7 @@ The [product goal](docs/GOAL.md), [delivery plan](docs/PLAN.md), [SDK design](do
 
 | Guide | Use it for |
 | --- | --- |
-| [Getting started](docs/GETTING_STARTED.md) | Build and use the native app, launch Phoenix and export themes |
+| [Getting started](docs/GETTING_STARTED.md) | Download and set up the app, launch Phoenix and export themes |
 | [Updates](docs/UPDATES.md) | Automatic checks, verified staging, restart and release setup |
 | [Current support](docs/COMPATIBILITY.md) | Tested scope, preview-only controls and known limitations |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Build errors, client paths, ports and image problems |

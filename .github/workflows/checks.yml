@@ -53,3 +53,5 @@ jobs:
           package-manager-cache: false
       - name: Build and check the native desktop manager and renderer
         run: npm run build:desktop
+      - name: Package and check standalone first launch
+        run: npm run package:desktop && npm run package:check

@@ -1070,16 +1070,17 @@ DWORD WINAPI WindowWatcherProc(LPVOID) {
 // Generic IAT Patch Helper
 // ============================================================================
 
-bool PatchIatFunction(HMODULE module, const char* targetDll, const char* targetFunc, void* hookFn, void** origOut) {
-    if (!module) return false;
+bool PatchIatFunction(HMODULE module, const char* targetDll, const char* targetFunc, void* hookFn, void** origOut, bool* installedTarget = nullptr) {
+    if (installedTarget) *installedTarget = false;
+    if (!module) { SetLastError(ERROR_INVALID_HANDLE); return false; }
     auto* base = reinterpret_cast<BYTE*>(module);
     auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) { SetLastError(ERROR_BAD_EXE_FORMAT); return false; }
     auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
+    if (nt->Signature != IMAGE_NT_SIGNATURE) { SetLastError(ERROR_BAD_EXE_FORMAT); return false; }
 
     const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    if (!dir.VirtualAddress) return false;
+    if (!dir.VirtualAddress) { SetLastError(ERROR_PROC_NOT_FOUND); return false; }
 
     auto* desc = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress);
     for (; desc->Name != 0; ++desc) {
@@ -1098,14 +1099,18 @@ bool PatchIatFunction(HMODULE module, const char* targetDll, const char* targetF
                 if (VirtualProtect(&thunk->u1.Function, sizeof(void*), PAGE_READWRITE, &oldProt)) {
                     *origOut = reinterpret_cast<void*>(thunk->u1.Function);
                     thunk->u1.Function = reinterpret_cast<ULONG_PTR>(hookFn);
+                    if (installedTarget) *installedTarget = InterlockedCompareExchangePointer(
+                        reinterpret_cast<PVOID volatile*>(&thunk->u1.Function), nullptr, nullptr) == hookFn;
                     DWORD tmp = 0;
                     VirtualProtect(&thunk->u1.Function, sizeof(void*), oldProt, &tmp);
                     return true;
                 }
+                const DWORD error = GetLastError();
+                SetLastError(error); return false;
             }
         }
     }
-    return false;
+    SetLastError(ERROR_PROC_NOT_FOUND); return false;
 }
 
 } // namespace
@@ -1146,12 +1151,26 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
                              phoenix_d3d::GetCreateDeviceOrigSlot())) {
             WriteLog("Patched IAT: d3d11.dll!D3D11CreateDevice (Phoenix Themes GPUI engine active)");
         }
-        PatchIatFunction(mainMod, "dxgi.dll", "CreateDXGIFactory1",
+        bool factory1Target = false, factory2Target = false;
+        SetLastError(ERROR_SUCCESS);
+        const bool factory1Patched = PatchIatFunction(mainMod, "dxgi.dll", "CreateDXGIFactory1",
                          phoenix_d3d::GetCreateDxgiFactory1HookPtr(),
-                         phoenix_d3d::GetCreateDxgiFactory1OrigSlot());
-        PatchIatFunction(mainMod, "dxgi.dll", "CreateDXGIFactory2",
+                         phoenix_d3d::GetCreateDxgiFactory1OrigSlot(), &factory1Target);
+        const DWORD factory1Error = factory1Patched ? ERROR_SUCCESS : GetLastError();
+        SetLastError(ERROR_SUCCESS);
+        const bool factory2Patched = PatchIatFunction(mainMod, "dxgi.dll", "CreateDXGIFactory2",
                          phoenix_d3d::GetCreateDxgiFactory2HookPtr(),
-                         phoenix_d3d::GetCreateDxgiFactory2OrigSlot());
+                         phoenix_d3d::GetCreateDxgiFactory2OrigSlot(), &factory2Target);
+        const DWORD factory2Error = factory2Patched ? ERROR_SUCCESS : GetLastError();
+        const bool factory1Original = *phoenix_d3d::GetCreateDxgiFactory1OrigSlot() != nullptr;
+        const bool factory2Original = *phoenix_d3d::GetCreateDxgiFactory2OrigSlot() != nullptr;
+        phoenix_d3d::RecordFactoryIatPatch(1,factory1Patched,factory1Error,factory1Original,factory1Target);
+        phoenix_d3d::RecordFactoryIatPatch(2,factory2Patched,factory2Error,factory2Original,factory2Target);
+        char factoryLog[240] = {};
+        snprintf(factoryLog,sizeof(factoryLog),"DXGI factory1 IAT: patched=%d original=%d targetInstalled=%d error=%lu",factory1Patched ? 1 : 0,factory1Original ? 1 : 0,factory1Target ? 1 : 0,static_cast<unsigned long>(factory1Error));
+        WriteLog(factoryLog);
+        snprintf(factoryLog,sizeof(factoryLog),"DXGI factory2 IAT: patched=%d original=%d targetInstalled=%d error=%lu",factory2Patched ? 1 : 0,factory2Original ? 1 : 0,factory2Target ? 1 : 0,static_cast<unsigned long>(factory2Error));
+        WriteLog(factoryLog);
 
         if (phoenix_themes::GetEnvVar(L"PHOENIX_THEMES_NO_WATCHER").empty()) {
             g_statusThread = CreateThread(nullptr, 0, NativeStatusWorkerProc, nullptr, 0, nullptr);

@@ -106,14 +106,16 @@ void wait(OwnedApp& app, const std::function<bool()>& ready, const char* failure
     }
     throw std::runtime_error(std::string(failure) + diagnostic);
 }
-ULONGLONG launch(OwnedApp& app, const fs::path& executable, const fs::path& workspace, const fs::path& image = {}) {
+ULONGLONG launch(OwnedApp& app, const fs::path& executable, const fs::path& workspace = {}, const fs::path& image = {}) {
     require(!app.process, "Close the previous owned desktop process before relaunching");
-    auto command = quote(executable.wstring()) + L" --workspace " + quote(workspace.wstring()) + L" --quit-after-ms 25000";
+    auto command = quote(executable.wstring()) + L" --no-update-check --quit-after-ms 25000";
+    if (!workspace.empty()) command += L" --workspace " + quote(workspace.wstring());
     if (!image.empty()) command += L" --import-image " + quote(image.wstring());
     STARTUPINFOW startup{}; startup.cb = sizeof(startup);
     startup.dwFlags = STARTF_USESHOWWINDOW; startup.wShowWindow = SW_SHOWNOACTIVATE;
     PROCESS_INFORMATION process{}; const auto started = GetTickCount64();
-    if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, workspace.c_str(), &startup, &process))
+    const auto directory = workspace.empty() ? executable.parent_path() : workspace;
+    if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, directory.c_str(), &startup, &process))
         throw std::runtime_error("The owned desktop executable could not be started");
     app.process = process.hProcess; app.pid = process.dwProcessId; CloseHandle(process.hThread);
     try {
@@ -219,10 +221,38 @@ int wmain(int argc, wchar_t** argv) {
         PROCESS_MEMORY_COUNTERS memory{}; memory.cb = sizeof(memory);
         require(GetProcessMemoryInfo(app.process, &memory, sizeof(memory)) != FALSE, "Owned process memory metrics are unavailable");
         close(app);
+
+        // A release archive has no checkout metadata. Its marker must also win
+        // over this test install's enclosing developer checkout.
+        const auto portableInstall = workspace / L"portable install";
+        require(fs::create_directory(portableInstall), "The isolated portable install already exists");
+        const auto portableExecutable = portableInstall / L"betterphoenix.exe";
+        require(fs::copy_file(executable, portableExecutable), "The standalone desktop executable could not be copied");
+        { std::ofstream marker(portableInstall / L"portable.flag", std::ios::binary); if (!(marker << "BetterPhoenix portable\n")) throw std::runtime_error("The portable marker could not be written"); }
+        const auto portableData = portableInstall / L"data";
+        require(!fs::exists(portableData), "The portable data folder must be created by the app itself");
+        launch(app, portableExecutable);
+        require(fs::is_directory(portableData), "Standalone first launch did not create its adjacent data folder");
+        require(fs::canonical(portableData).parent_path() == fs::canonical(portableInstall), "Portable data escaped the owned physical install folder");
+        Model portableModel(portableData);
+        wait(app, [&] { return IsWindowEnabled(control(app, 801)) != FALSE; }, "Standalone update settings did not initialize offline");
+        require(send(control(app, 800), BM_GETCHECK) == BST_CHECKED, "The session-only offline flag must preserve the default automatic-update preference");
+        click(app, 132);
+        const std::wstring portableName = L"Portable smoke — saved locally";
+        send(control(app, 120), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(portableName.c_str()));
+        save(app, portableModel, [&](const Theme& theme) { return theme.name == portableName && theme.colors == preset(2).colors; });
+        require(fs::is_regular_file(portableData / L".local" / L"theme.json"), "Portable Save did not publish data/.local/theme.json");
+        close(app);
+        launch(app, portableExecutable);
+        require(text(control(app, 120)) == portableName, "Standalone restart did not retain the saved portable theme name");
+        require(portableModel.load().colors == preset(2).colors, "Standalone restart did not retain the saved portable palette");
+        noFalseReceipt(app);
+        close(app);
+
         const auto physical = fs::canonical(workspace);
         require(physical.parent_path() == parent && physical.filename().wstring().rfind(L"owned-ui-", 0) == 0, "Owned-app cleanup left the isolated workspace");
         fs::remove_all(physical);
-        std::cout << "Native desktop UI: PASS (" << checks << " checks; startup " << startupMs << " ms; working set " << memory.WorkingSetSize / 1024 << " KiB; CLI import callback).\n";
+        std::cout << "Native desktop UI: PASS (" << checks << " checks; startup " << startupMs << " ms; working set " << memory.WorkingSetSize / 1024 << " KiB; CLI import callback; standalone portable save/restart).\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "Native desktop UI failed: " << error.what() << "\n"; return 1;

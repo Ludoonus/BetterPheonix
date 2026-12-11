@@ -4,7 +4,7 @@ BetterPhoenix is an **early source preview**. Its Windows desktop app runs nativ
 
 ## Platform scope
 
-- **Desktop manager:** Windows x64; build with installed MSVC tools and a Windows SDK with C++/WinRT headers.
+- **Desktop manager:** precompiled portable Windows 10/11 x64 app from [Releases](https://github.com/Ludoonus/BetterPhoenix/releases); adjacent data is created on first launch. Developer builds use installed MSVC/SDK tools.
 - **Native renderer:** Windows x64 with an available Phoenix client and compatible D3D11 rendering path.
 - **Observed native build:** Phoenix `2.0.101321`; Ember palette observed on its signed-in Friends screen. This does not establish support for every screen or subsequent update.
 - **Other platforms:** not implemented. Electron, browser Discord and mobile use different adapters.

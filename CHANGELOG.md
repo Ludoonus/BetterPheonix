@@ -2,12 +2,17 @@
 
 ## Unreleased
 
+## 0.1.0 — 2026-12-10
+
+- Added the precompiled portable Windows ZIP, checksums and download-first setup guide.
+- Added standalone first launch with adjacent data, save/restart persistence and extracted-archive verification.
+
 ### Native desktop foundation
 
 - Renamed the product, GitHub references, executable names and project folder to BetterPhoenix; retained legacy revision-key read support.
 - Added native automatic release checks, verified background staging, independent cancelable update work, a transactional restart helper and tag-driven release packaging.
 
-- Added a standalone Win32 manager with Appearance, Background, Plugins and Client pages; `npm start` now opens it, and `npm run studio` explicitly runs the development prototype.
+- Added a standalone Win32 manager with Appearance, Background, Plugins, Client and Updates pages; `npm start` now opens it, and `npm run studio` explicitly runs the development prototype.
 - Added full Windows image decode, supported EXIF orientation, bounded resize/PNG normalization, source metadata and failed-replacement retention.
 - Aligned opacity ranges with zero support, removed hidden role multipliers, honored PNG alpha and made native wallpaper replacement transactional.
 - Added revision/session/heartbeat status with successful visible-frame acknowledgement, replacing historical-observation connection feedback.
