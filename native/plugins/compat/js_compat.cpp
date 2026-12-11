@@ -9,10 +9,12 @@
 #include <unordered_map>
 #include <vector>
 #include <wincodec.h>
+#include <dwmapi.h>
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "windowscodecs.lib")
+#pragma comment(lib, "dwmapi.lib")
 
 namespace bp::compat {
 
@@ -624,14 +626,27 @@ void JsCompatRuntime::applyOverlayZOrder(HWND overlay, HWND client) {
     HRGN region = CreateRectRgn(0, 0, kCell, kCell);
     DWORD clientPid = 0;
     GetWindowThreadProcessId(client, &clientPid);
-    struct Ctx { RECT cat; HWND self; HWND client; DWORD pid; HRGN region; } ctx{ cat, overlay, client, clientPid, region };
+    // Only windows that really paint in front of the client cull the cat:
+    // skip cloaked shells, transparent/layered overlays (agent cursor,
+    // NVIDIA OSD, tooltips) and anything behind the client (wallpaper,
+    // desktop). Walking up from the client gives the front stack.
+    std::vector<HWND> front;
+    for (HWND w = GetWindow(client, GW_HWNDPREV); w && front.size() < 256; w = GetWindow(w, GW_HWNDPREV))
+        front.push_back(w);
+    struct Ctx { RECT cat; HWND self; HWND client; DWORD pid; HRGN region; std::vector<HWND>* front; } ctx{ cat, overlay, client, clientPid, region, &front };
     EnumWindows([](HWND hwnd, LPARAM param) -> BOOL {
         auto* c = reinterpret_cast<Ctx*>(param);
         if (hwnd == c->self || hwnd == c->client) return TRUE;
         if (!IsWindowVisible(hwnd)) return TRUE;
+        if (std::find(c->front->begin(), c->front->end(), hwnd) == c->front->end()) return TRUE;
         DWORD pid = 0;
         GetWindowThreadProcessId(hwnd, &pid);
         if (pid == c->pid) return TRUE;  // Discord's own top-level panels sit inside the client
+        LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if (ex & (WS_EX_TRANSPARENT | WS_EX_LAYERED)) return TRUE;
+        int cloaked = 0;
+        DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+        if (cloaked) return TRUE;
         RECT cover{};
         if (!GetWindowRect(hwnd, &cover)) return TRUE;
         RECT scratch{};
