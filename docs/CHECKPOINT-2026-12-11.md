@@ -77,6 +77,11 @@ Operator validation of the daily engine is complete; no approvals pending.
   rejected: remote @import). Both are reported, not modified.
 - BdApi.DataStore (get/set/delete) implemented per runtime; every other BdApi
   member throws an actionable TypeError. Gate extended in `bd-package-tests`.
+- Classic BD plugin contract: `module.exports = { start, stop }` is detected
+  after evaluation and invoked by the host (start after eval, stop before
+  teardown); a throwing start fails the plugin with the original JS error.
+  The `exports` global alias is intentionally NOT exposed (a second writable
+  binding confused QuickJS GC ownership); use `module.exports`.
 - Full build `node scripts/build-native.mjs --desktop --test` EXIT=0 with all
   gates green. Adapter remains isolated from the real Discord client.
 

@@ -23,8 +23,9 @@ claim of full BdApi/Vencord support.
 | Plugin lifecycle | host start/stop, state.json enabled flag | truthful Running/Stopped status |
 | BD/Vencord package discovery | `manifest.json` + `index.js` scanned generically | no Oneko-specific loader |
 | `BdApi.DataStore` (get/set/delete) | per-runtime namespaced storage | observed in the package gate |
+| `module.exports = { start, stop }` (classic BD plugin contract) | host invokes start after eval and stop before teardown; a throwing start fails the plugin with the original error | observed in the package gate (`bd-lifecycle`) |
 | other `BdApi` members (UI, Components, Plugins, Patcher, Alerts, Modal, ContextMenu, webpack, Logger, Notifier) | getter throws actionable TypeError | explicit rejection, never silent no-op |
-| `Vencord`, `require`, `exports`, `module` | getter throws actionable TypeError | explicit rejection, never silent no-op |
+| `Vencord`, `require` | getter throws actionable TypeError | explicit rejection, never silent no-op |
 | TypeScript sources | evaluation fails with the original error | retained Vencord oneko wrapper fixture |
 
 ## Theme CSS (implemented: validation + palette extraction, not CSS injection)

@@ -93,8 +93,37 @@ int main(int argc, char** argv) {
         if (ts.error().empty()) { std::printf("FAIL: TypeScript fixture gave no error\n"); return 1; }
     }
 
+    // ---- BD lifecycle contract: module.exports {start,stop} is invoked by
+    // ---- the host around the run.
+    {
+        bp::compat::JsCompatRuntime lifecycle(client, bp::fs::path(),
+            workspace / L"plugins/bd-lifecycle/index.js");
+        lifecycle.setClientWindowResolver([client] { return client; });
+        if (!lifecycle.start()) { std::printf("FAIL: lifecycle start: %ls\n", lifecycle.error().c_str()); return 1; }
+        if (!lifecycle.hasLifecycle()) { std::printf("FAIL: lifecycle not detected from module.exports\n"); return 1; }
+        if (!lifecycle.invokeLifecycle("start")) { std::printf("FAIL: lifecycle start threw: %ls\n", lifecycle.lastError().c_str()); return 1; }
+        bool sawStart = false;
+        for (const auto& line : lifecycle.pluginLog())
+            if (line.find("log: bd-lifecycle-start") != std::string::npos) sawStart = true;
+        if (!sawStart) { std::printf("FAIL: lifecycle start not observed\n"); return 1; }
+        if (!lifecycle.invokeLifecycle("stop")) { std::printf("FAIL: lifecycle stop threw: %ls\n", lifecycle.lastError().c_str()); return 1; }
+        bool sawStop = false;
+        for (const auto& line : lifecycle.pluginLog())
+            if (line.find("log: bd-lifecycle-stop") != std::string::npos) sawStop = true;
+        if (!sawStop) { std::printf("FAIL: lifecycle stop not observed\n"); return 1; }
+        lifecycle.stop();
+    }
+
+    // ---- The same package runs through PluginHost (host-driven lifecycle).
+    {
+        bp::PluginHost host2(workspace, client);
+        host2.scan();
+        if (!host2.start(L"bd-lifecycle-probe")) { std::printf("FAIL: host did not start lifecycle package\n"); return 1; }
+        host2.stop(L"bd-lifecycle-probe");
+    }
+
     DestroyWindow(client);
     CoUninitialize();
-    std::printf("PASS bd-package-discovery shared-contracts ts-rejection\n");
+    std::printf("PASS bd-package-discovery shared-contracts ts-rejection bd-lifecycle\n");
     return 0;
 }

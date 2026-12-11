@@ -1,0 +1,6 @@
+{
+  "name": "bd-lifecycle-probe",
+  "description": "Classic BetterDiscord plugin contract: module.exports start/stop lifecycle.",
+  "author": "BetterPhoenix",
+  "version": "1.0.0"
+}

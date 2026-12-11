@@ -226,6 +226,15 @@ bool PluginHost::start(const std::wstring& id) {
         if (!runtime->start()) { p->status = runtime->error(); delete runtime; return false; }
         p->jsRuntime = runtime;
         p->running = true;
+        // BetterDiscord contract: module.exports.start() after evaluation.
+        if (runtime->hasLifecycle() && !runtime->invokeLifecycle("start")) {
+            p->status = runtime->lastError();
+            runtime->stop();
+            delete runtime;
+            p->jsRuntime = nullptr;
+            p->running = false;
+            return false;
+        }
         p->status = L"Running";
         return true;
     }
@@ -295,7 +304,13 @@ bool PluginHost::start(const std::wstring& id) {
 void PluginHost::stop(const std::wstring& id) {
     auto* p = impl_->byId(id);
     if (!p || !p->running) return;
-    if (p->jsRuntime) { delete static_cast<bp::compat::JsCompatRuntime*>(p->jsRuntime); p->jsRuntime = nullptr; }
+    if (p->jsRuntime) {
+        auto* runtime = static_cast<bp::compat::JsCompatRuntime*>(p->jsRuntime);
+        // BetterDiscord contract: module.exports.stop() before teardown.
+        if (runtime->hasLifecycle()) runtime->invokeLifecycle("stop");
+        delete runtime;
+        p->jsRuntime = nullptr;
+    }
     callExit(p->exit);
     if (p->module) { FreeLibrary(p->module); p->module = nullptr; }
     p->entry = nullptr;

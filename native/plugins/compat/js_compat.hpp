@@ -50,6 +50,12 @@ public:
     // Drives one tick: refreshes the viewport, dispatches mousemove and
     // requestAnimationFrame, then renders the styled element.
     void tick();
+    // True when module.exports exposed function-typed start/stop (the
+    // classic BetterDiscord plugin contract). The host invokes them.
+    bool hasLifecycle() const;
+    // Invokes lifecycle.start / lifecycle.stop. Returns false with lastError
+    // set when the callback threw; the runtime stays usable.
+    bool invokeLifecycle(const char* which);
     // Optional resolver for the live client window (host supplies it).
     void setClientWindowResolver(std::function<HWND()> resolver) { resolver_ = std::move(resolver); }
     // Stops the timer, destroys the overlay and frees the JS context.

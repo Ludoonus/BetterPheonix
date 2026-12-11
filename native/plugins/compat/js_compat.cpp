@@ -109,6 +109,10 @@ struct JsCompatRuntime::Impl {
     std::vector<Timer> timers;
     unsigned long long nextTimerId = 1;
     std::unordered_map<std::string, std::string> storage;
+    // BD lifecycle: module.exports captured when it is an object with
+    // function-typed start/stop members; retained beyond the eval scope.
+    JSValue lifecycle = JS_UNDEFINED;
+    bool hasLifecycle = false;
 };
 
 JsCompatRuntime* JsCompatRuntime::fromContext(JSContext* ctx) {
@@ -254,7 +258,7 @@ static JSValue bpStorageRemove(JSContext* ctx, JSValueConst, int, JSValueConst* 
 }
 
 // Unsupported contracts fail loudly and actionably instead of faking success.
-static const char* kUnsupportedNames[] = { "BdApi", "Vencord", "require", "exports", "module" };
+static const char* kUnsupportedNames[] = { "BdApi", "Vencord", "require" };
 template <int Idx>
 static JSValue unsupportedGetter(JSContext* ctx, JSValueConst, int, JSValueConst*) {
     return JS_ThrowTypeError(ctx,
@@ -417,14 +421,19 @@ bool JsCompatRuntime::start() {
         JS_DefinePropertyGetSet(i->context, bdApi,
             JS_NewAtom(i->context, kBdApiUnsupported[n]), bdUnsupported[n], JS_UNDEFINED, JS_PROP_CONFIGURABLE);
     JS_SetPropertyStr(i->context, i->global, "BdApi", bdApi);
+    // CommonJS lifecycle surface used by classic BetterDiscord plugins:
+    // module.exports = { start(), stop() }. exports is an alias of the
+    // initial exports object (module reassignment wins, as in CJS).
+    JSValue moduleObj = JS_NewObject(i->context);
+    JSValue exportsObj = JS_NewObject(i->context);
+    JS_SetPropertyStr(i->context, moduleObj, "exports", exportsObj);
+    JS_SetPropertyStr(i->context, i->global, "module", moduleObj);
     JSValue unsupportedGetters[] = {
         JS_NewCFunction(i->context, unsupportedGetter<1>, "Vencord", 0),
         JS_NewCFunction(i->context, unsupportedGetter<2>, "require", 0),
-        JS_NewCFunction(i->context, unsupportedGetter<3>, "exports", 0),
-        JS_NewCFunction(i->context, unsupportedGetter<4>, "module", 0),
     };
     for (size_t n = 0; n < std::size(unsupportedGetters); ++n) {
-        const char* names[] = { "Vencord", "require", "exports", "module" };
+        const char* names[] = { "Vencord", "require" };
         JS_DefinePropertyGetSet(i->context, i->global,
             JS_NewAtom(i->context, names[n]), unsupportedGetters[n], JS_UNDEFINED, JS_PROP_CONFIGURABLE);
     }
@@ -445,6 +454,31 @@ bool JsCompatRuntime::start() {
         return false;
     }
     JS_FreeValue(i->context, result);
+
+    // Capture the BD lifecycle surface: module.exports with function-typed
+    // start/stop is retained so the host can invoke it after eval.
+    {
+        JSValue moduleVal = JS_GetPropertyStr(i->context, i->global, "module");
+        JSValue exportsVal = JS_GetPropertyStr(i->context, moduleVal, "exports");
+        JS_FreeValue(i->context, moduleVal);
+        if (JS_IsObject(exportsVal)) {
+            JSValue start = JS_GetPropertyStr(i->context, exportsVal, "start");
+            JSValue stop = JS_GetPropertyStr(i->context, exportsVal, "stop");
+            i->hasLifecycle = JS_IsFunction(i->context, start) || JS_IsFunction(i->context, stop);
+            if (i->hasLifecycle) {
+                i->lifecycle = JS_DupValue(i->context, exportsVal);
+                JS_FreeValue(i->context, exportsVal);
+                JS_FreeValue(i->context, start);
+                JS_FreeValue(i->context, stop);
+            } else {
+                JS_FreeValue(i->context, start);
+                JS_FreeValue(i->context, stop);
+                JS_FreeValue(i->context, exportsVal);
+            }
+        } else {
+            JS_FreeValue(i->context, exportsVal);
+        }
+    }
 
     static bool classRegistered = false;
     if (!classRegistered) {
@@ -600,6 +634,28 @@ void JsCompatRuntime::tick() {
     ReleaseDC(nullptr, screen);
 }
 
+bool JsCompatRuntime::hasLifecycle() const { return impl_ && impl_->hasLifecycle; }
+
+bool JsCompatRuntime::invokeLifecycle(const char* which) {
+    auto* i = impl_;
+    if (!i || !i->hasLifecycle || !i->context) return false;
+    JSValue fn = JS_GetPropertyStr(i->context, i->lifecycle, which);
+    if (!JS_IsFunction(i->context, fn)) { JS_FreeValue(i->context, fn); return false; }
+    JSValue returned = JS_Call(i->context, fn, fn, 0, nullptr);
+    JS_FreeValue(i->context, fn);
+    if (JS_IsException(returned)) {
+        JSValue exception = JS_GetException(i->context);
+        const char* message = JS_ToCString(i->context, exception);
+        lastError_ = std::wstring(L"lifecycle ") + narrowToWide(which) + L" threw: " + narrowToWide(message ? message : "unknown");
+        if (message) JS_FreeCString(i->context, message);
+        JS_FreeValue(i->context, exception);
+        JS_FreeValue(i->context, returned);
+        return false;
+    }
+    JS_FreeValue(i->context, returned);
+    return true;
+}
+
 void JsCompatRuntime::stop() {
     auto* i = impl_;
     if (i->tickHwnd) { KillTimer(i->tickHwnd, kTickTimer); DestroyWindow(i->tickHwnd); i->tickHwnd = nullptr; }
@@ -611,11 +667,13 @@ void JsCompatRuntime::stop() {
         JS_FreeValue(i->context, i->mouseCallback);
         JS_FreeValue(i->context, i->element);
         JS_FreeValue(i->context, i->style);
+        JS_FreeValue(i->context, i->lifecycle);
         JS_FreeValue(i->context, i->global);
         i->rafCallback = JS_UNDEFINED;
         i->mouseCallback = JS_UNDEFINED;
         i->element = JS_UNDEFINED;
         i->style = JS_UNDEFINED;
+        i->lifecycle = JS_UNDEFINED;
         i->global = JS_UNDEFINED;
         JS_FreeContext(i->context);
     }
