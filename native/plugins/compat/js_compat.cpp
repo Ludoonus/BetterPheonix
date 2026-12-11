@@ -122,6 +122,9 @@ struct JsCompatRuntime::Impl {
     std::vector<std::string> log;
     struct Timer { unsigned long long id; JSValue callback; unsigned long long dueMs; unsigned long long intervalMs; };
     std::vector<Timer> timers;
+    // classList owner registry: breaks the element -> classList -> owner
+    // reference cycle (QuickJS refcounting has no cycle collector).
+    std::vector<JSValue> classListOwners;
     unsigned long long nextTimerId = 1;
     std::unordered_map<std::string, std::string> storage;
     // BD lifecycle: module.exports captured when it is an object with
@@ -164,23 +167,7 @@ static JSValue bpMatchMedia(JSContext* ctx, JSValueConst, int, JSValueConst*) {
     return result;
 }
 
-static JSValue bpCreateElement(JSContext* ctx, JSValueConst, int, JSValueConst*) {
-    auto* self = JsCompatRuntime::fromContext(ctx);
-    if (!self) return JS_ThrowInternalError(ctx, "createElement: unknown runtime context");
-    JSValue element = JS_NewObject(ctx);
-    JSValue style = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, element, "style", style);
-    JS_SetPropertyStr(ctx, element, "isConnected", JS_NewBool(ctx, true));
-    JS_SetPropertyStr(ctx, element, "tagName", JS_NewString(ctx, "DIV"));
-    // Keep our own references: the element/style JSValues are owned by the
-    // script too, and the runtime outlives any single script evaluation.
-    JS_DupValue(ctx, element);
-    JS_DupValue(ctx, style);
-    self->impl()->element = element;
-    self->impl()->style = style;
-    self->impl()->connected = true;
-    return element;
-}
+
 
 static JSValue bpAddEventListener(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
     auto* self = JsCompatRuntime::fromContext(ctx);
@@ -200,6 +187,207 @@ static JSValue bpAddEventListener(JSContext* ctx, JSValueConst, int, JSValueCons
 }
 
 static JSValue bpAppendChild(JSContext*, JSValueConst, int, JSValueConst*) { return JS_UNDEFINED; }
+
+// ---------------------------------------------------------------------------
+// Mini-DOM: enough of the Element tree for React's reconciler to mount
+// unmodified plugin bundles. Elements are plain JS objects with nodeType=1,
+// a childNodes array and a parentNode back-reference; tree mutations go
+// through the C functions below. This is the shared adapter surface every
+// Vencord/BD plugin gets from the runtime — no per-plugin rewrites.
+// ---------------------------------------------------------------------------
+
+static JSValue bpElementAppendChild(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst* argv) {
+    if (argc < 1 || !JS_IsObject(argv[0])) return JS_ThrowTypeError(ctx, "appendChild expects a node");
+    JSValue child = JS_DupValue(ctx, argv[0]); // consumed by the childNodes array
+    JS_SetPropertyStr(ctx, child, "parentNode", JS_DupValue(ctx, thisVal));
+    JSValue result = JS_DupValue(ctx, argv[0]); // fresh ref returned to the script
+    JSValue kids = JS_GetPropertyStr(ctx, thisVal, "childNodes");
+    JSValue lenVal = JS_GetPropertyStr(ctx, kids, "length");
+    uint32_t len = 0;
+    if (JS_ToUint32(ctx, &len, lenVal) == 0) JS_SetPropertyUint32(ctx, kids, len, child);
+    JS_FreeValue(ctx, lenVal);
+    JS_FreeValue(ctx, kids);
+    return result;
+}
+
+static JSValue bpElementInsertBefore(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst* argv) {
+    if (argc < 1 || !JS_IsObject(argv[0])) return JS_ThrowTypeError(ctx, "insertBefore expects a node");
+    JSValue child = JS_DupValue(ctx, argv[0]); // consumed by the childNodes array
+    JS_SetPropertyStr(ctx, child, "parentNode", JS_DupValue(ctx, thisVal));
+    JSValue result = JS_DupValue(ctx, argv[0]); // fresh ref returned to the script
+    JSValue kids = JS_GetPropertyStr(ctx, thisVal, "childNodes");
+    JSValue lenVal = JS_GetPropertyStr(ctx, kids, "length");
+    uint32_t len = 0;
+    JS_ToUint32(ctx, &len, lenVal);
+    JS_FreeValue(ctx, lenVal);
+    uint32_t idx = len;
+    if (argc >= 2 && JS_IsObject(argv[1])) {
+        for (uint32_t n = 0; n < len; ++n) {
+            JSValue cur = JS_GetPropertyUint32(ctx, kids, n);
+            const bool match = JS_VALUE_GET_TAG(cur) == JS_TAG_OBJECT &&
+                               JS_VALUE_GET_PTR(cur) == JS_VALUE_GET_PTR(argv[1]);
+            JS_FreeValue(ctx, cur);
+            if (match) { idx = n; break; }
+        }
+    }
+    // Grow then shift right from idx.
+    JS_SetPropertyUint32(ctx, kids, idx, child);
+    for (uint32_t n = len; n > idx; --n) {
+        JSValue moved = JS_GetPropertyUint32(ctx, kids, n - 1);
+        JS_SetPropertyUint32(ctx, kids, n, moved);
+    }
+    JS_FreeValue(ctx, kids);
+    return result;
+}
+
+static JSValue bpElementRemoveChild(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst* argv) {
+    if (argc < 1 || !JS_IsObject(argv[0])) return JS_ThrowTypeError(ctx, "removeChild expects a node");
+    JSValue child = JS_DupValue(ctx, argv[0]);
+    JSValue kids = JS_GetPropertyStr(ctx, thisVal, "childNodes");
+    JSValue lenVal = JS_GetPropertyStr(ctx, kids, "length");
+    uint32_t len = 0;
+    JS_ToUint32(ctx, &len, lenVal);
+    JS_FreeValue(ctx, lenVal);
+    for (uint32_t n = 0; n < len; ++n) {
+        JSValue cur = JS_GetPropertyUint32(ctx, kids, n);
+        const bool match = JS_VALUE_GET_TAG(cur) == JS_TAG_OBJECT &&
+                           JS_VALUE_GET_PTR(cur) == JS_VALUE_GET_PTR(argv[0]);
+        JS_FreeValue(ctx, cur);
+        if (match) {
+            for (uint32_t m = n; m + 1 < len; ++m) {
+                JSValue next = JS_GetPropertyUint32(ctx, kids, m + 1);
+                JS_SetPropertyUint32(ctx, kids, m, next);
+            }
+            JS_SetPropertyUint32(ctx, kids, len - 1, JS_UNDEFINED);
+            break;
+        }
+    }
+    JS_FreeValue(ctx, kids);
+    JS_SetPropertyStr(ctx, child, "parentNode", JS_NULL);
+    JS_FreeValue(ctx, child);
+    return JS_DupValue(ctx, argv[0]);
+}
+
+static JSValue bpElementSetAttribute(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst* argv) {
+    if (argc < 2) return JS_ThrowTypeError(ctx, "setAttribute expects (name, value)");
+    const char* name = JS_ToCString(ctx, argv[0]);
+    if (!name) return JS_EXCEPTION;
+    JS_SetPropertyStr(ctx, thisVal, name, JS_DupValue(ctx, argv[1]));
+    JS_FreeCString(ctx, name);
+    return JS_UNDEFINED;
+}
+
+static JSValue bpElementGetAttribute(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst* argv) {
+    if (argc < 1) return JS_NewString(ctx, "");
+    const char* name = JS_ToCString(ctx, argv[0]);
+    if (!name) return JS_EXCEPTION;
+    JSValue value = JS_GetPropertyStr(ctx, thisVal, name);
+    JS_FreeCString(ctx, name);
+    if (JS_IsUndefined(value)) {
+        JS_FreeValue(ctx, value);
+        return JS_NewString(ctx, "");
+    }
+    return value;
+}
+
+static JSValue bpElementAddEventListener(JSContext*, JSValueConst, int, JSValueConst*) { return JS_UNDEFINED; }
+static JSValue bpElementRemoveEventListener(JSContext*, JSValueConst, int, JSValueConst*) { return JS_UNDEFINED; }
+
+static JSValue bpElementContains(JSContext*, JSValueConst, int, JSValueConst*) { return JS_FALSE; }
+
+static JSValue bpClassListAdd(JSContext* c, JSValueConst self, int argc, JSValueConst* argv) {
+    // add() on a classList object: append tokens to the owner's class attribute.
+    auto* rt = JsCompatRuntime::fromContext(c);
+    if (!rt) return JS_ThrowInternalError(c, "classList: unknown runtime context");
+    JSValue idxVal = JS_GetPropertyStr(c, self, "__ownerIdx");
+    uint32_t idx = 0;
+    if (JS_ToUint32(c, &idx, idxVal) != 0 || idx >= rt->impl()->classListOwners.size()) {
+        JS_FreeValue(c, idxVal);
+        return JS_ThrowTypeError(c, "classList: owner index out of range");
+    }
+    JS_FreeValue(c, idxVal);
+    JSValue owner = JS_DupValue(c, rt->impl()->classListOwners[idx]);
+    for (int n = 0; n < argc; ++n) {
+        const char* token = JS_ToCString(c, argv[n]);
+        if (token) {
+            JSValue cur = JS_GetPropertyStr(c, owner, "class");
+            std::string merged = token;
+            if (JS_IsString(cur)) {
+                const char* curStr = JS_ToCString(c, cur);
+                if (curStr && *curStr) merged = std::string(curStr) + " " + token;
+                if (curStr) JS_FreeCString(c, curStr);
+            }
+            JS_SetPropertyStr(c, owner, "class", JS_NewString(c, merged.c_str()));
+            JS_FreeValue(c, cur);
+            JS_FreeCString(c, token);
+        }
+    }
+    JS_FreeValue(c, owner);
+    return JS_UNDEFINED;
+}
+
+static JSValue bpClassListNoop(JSContext*, JSValueConst, int, JSValueConst*) { return JS_UNDEFINED; }
+static JSValue bpClassListContains(JSContext*, JSValueConst, int, JSValueConst*) { return JS_FALSE; }
+
+static JSValue bpMakeClassList(JSContext* ctx, JSValueConst owner) {
+    JSValue list = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, list, "add", JS_NewCFunction(ctx, bpClassListAdd, "add", 0));
+    JS_SetPropertyStr(ctx, list, "remove", JS_NewCFunction(ctx, bpClassListNoop, "remove", 0));
+    JS_SetPropertyStr(ctx, list, "contains", JS_NewCFunction(ctx, bpClassListContains, "contains", 0));
+    JS_SetPropertyStr(ctx, list, "toggle", JS_NewCFunction(ctx, bpClassListNoop, "toggle", 0));
+    auto* rt = JsCompatRuntime::fromContext(ctx);
+    const uint32_t idx = static_cast<uint32_t>(rt->impl()->classListOwners.size());
+    rt->impl()->classListOwners.push_back(JS_DupValue(ctx, owner));
+    JS_SetPropertyStr(ctx, list, "__ownerIdx", JS_NewInt32(ctx, static_cast<int32_t>(idx)));
+    return list;
+}
+
+static JSValue bpCreateRealElement(JSContext* ctx, JSValueConst doc, const char* tag) {
+    JSValue element = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, element, "nodeType", JS_NewInt32(ctx, 1));
+    JS_SetPropertyStr(ctx, element, "tagName", JS_NewString(ctx, tag));
+    JS_SetPropertyStr(ctx, element, "nodeName", JS_NewString(ctx, tag));
+    JS_SetPropertyStr(ctx, element, "style", JS_NewObject(ctx));
+    JS_SetPropertyStr(ctx, element, "classList", bpMakeClassList(ctx, element));
+    JS_SetPropertyStr(ctx, element, "dataset", JS_NewObject(ctx));
+    JS_SetPropertyStr(ctx, element, "childNodes", JS_NewArray(ctx));
+    JS_SetPropertyStr(ctx, element, "parentNode", JS_NULL);
+    JS_SetPropertyStr(ctx, element, "isConnected", JS_NewBool(ctx, true));
+    JS_SetPropertyStr(ctx, element, "ownerDocument", JS_DupValue(ctx, doc));
+    JS_SetPropertyStr(ctx, element, "appendChild", JS_NewCFunction(ctx, bpElementAppendChild, "appendChild", 0));
+    JS_SetPropertyStr(ctx, element, "insertBefore", JS_NewCFunction(ctx, bpElementInsertBefore, "insertBefore", 0));
+    JS_SetPropertyStr(ctx, element, "removeChild", JS_NewCFunction(ctx, bpElementRemoveChild, "removeChild", 0));
+    JS_SetPropertyStr(ctx, element, "setAttribute", JS_NewCFunction(ctx, bpElementSetAttribute, "setAttribute", 0));
+    JS_SetPropertyStr(ctx, element, "getAttribute", JS_NewCFunction(ctx, bpElementGetAttribute, "getAttribute", 0));
+    JS_SetPropertyStr(ctx, element, "addEventListener", JS_NewCFunction(ctx, bpElementAddEventListener, "addEventListener", 0));
+    JS_SetPropertyStr(ctx, element, "removeEventListener", JS_NewCFunction(ctx, bpElementRemoveEventListener, "removeEventListener", 0));
+    JS_SetPropertyStr(ctx, element, "contains", JS_NewCFunction(ctx, bpElementContains, "contains", 0));
+    return element;
+}
+
+static JSValue bpCreateElementV2(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    auto* self = JsCompatRuntime::fromContext(ctx);
+    if (!self) return JS_ThrowInternalError(ctx, "createElement: unknown runtime context");
+    std::string tag = "DIV";
+    if (argc >= 1) {
+        const char* name = JS_ToCString(ctx, argv[0]);
+        if (name) { tag = name; JS_FreeCString(ctx, name); }
+    }
+    // Uppercase the tag like the DOM does.
+    for (char& c : tag) c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
+    JSValue doc = JS_GetPropertyStr(ctx, self->impl()->global, "document");
+    JSValue element = bpCreateRealElement(ctx, doc, tag.c_str());
+    JS_FreeValue(ctx, doc);
+    // Keep the oneko single-element render path working: the first element
+    // created stays the overlay render target when no tree is in play.
+    if (!JS_IsObject(self->impl()->element)) {
+        self->impl()->element = JS_DupValue(ctx, element);
+        // JS_GetPropertyStr already returns an owned reference.
+        self->impl()->style = JS_GetPropertyStr(ctx, element, "style");
+        self->impl()->connected = true;
+    }
+    return element;
+}
 
 // window.addEventListener/removeEventListener: newer oneko.js revisions
 // register beforeunload listeners with an AbortSignal. Listeners are stored
@@ -444,12 +632,14 @@ bool JsCompatRuntime::start() {
     // through the global scope, not the window object.
     JS_SetPropertyStr(i->context, i->global, "AbortController", JS_DupValue(i->context, abortCtor));
     JS_SetPropertyStr(i->context, doc, "createElement",
-        JS_NewCFunction(i->context, bpCreateElement, "createElement", 0));
+        JS_NewCFunction(i->context, bpCreateElementV2, "createElement", 0));
     JS_SetPropertyStr(i->context, doc, "addEventListener",
         JS_NewCFunction(i->context, bpAddEventListener, "addEventListener", 0));
     JS_SetPropertyStr(i->context, body, "appendChild",
         JS_NewCFunction(i->context, bpAppendChild, "appendChild", 0));
     JS_SetPropertyStr(i->context, doc, "body", body);
+    JSValue head = bpCreateRealElement(i->context, doc, "HEAD");
+    JS_SetPropertyStr(i->context, doc, "head", head);
     JSValue currentScript = JS_NewObject(i->context);
     JS_SetPropertyStr(i->context, currentScript, "dataset", JS_NewObject(i->context));
     JS_SetPropertyStr(i->context, doc, "currentScript", currentScript);
@@ -851,6 +1041,8 @@ void JsCompatRuntime::stop() {
         JS_FreeValue(i->context, i->mouseCallback);
         JS_FreeValue(i->context, i->element);
         JS_FreeValue(i->context, i->style);
+        for (JSValue owner : i->classListOwners) JS_FreeValue(i->context, owner);
+        i->classListOwners.clear();
         JS_FreeValue(i->context, i->lifecycle);
         JS_FreeValue(i->context, i->global);
         i->rafCallback = JS_UNDEFINED;

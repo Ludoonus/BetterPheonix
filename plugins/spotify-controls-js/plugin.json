@@ -1,0 +1,9 @@
+{
+  "id": "spotify-controls-js",
+  "name": "Spotify Controls (original Vencord)",
+  "version": "0.1.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "bundle/spotify-controls-bundle.js",
+  "capabilities": 28
+}

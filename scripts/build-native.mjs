@@ -326,6 +326,20 @@ async function build(config) {
         // Retain the exact binary for post-run crash diagnosis (monitoring
         // requires the tested hash, not a rebuilt approximation).
         await fs.copyFile(liveTests, path.join(output, 'oneko-js-live-tests.exe'));
+        // Live gate for the ORIGINAL Vencord spotifyControls bundle: the
+        // unmodified bundle evaluates in the shared JS runtime through the
+        // real PluginHost (no browser surface), with start/stop/cleanup.
+        const spotifyLiveTests = path.join(stage, 'spotify-js-live-tests.exe');
+        await run('compile-spotify-js-live-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'spotify-js-live-tests.obj'), path.join(project, 'native', 'plugins', 'compat', 'spotify_js_live_tests.cpp'), '/Fe' + spotifyLiveTests, ...desktopObjects.slice(4, 7), ...desktopLibs]);
+        const spotifyLiveWorkspace = await safeDirectory(stage, path.join(stage, 'spotify-js-live-workspace', 'plugins', 'spotify-controls-js'));
+        for (const rel of ['plugin.json', 'bundle/spotify-controls-bundle.js']) {
+          const target = path.join(spotifyLiveWorkspace, rel); await safeFile(stage, target);
+          await fs.mkdir(path.dirname(target), { recursive: true });
+          await fs.copyFile(path.join(project, 'plugins', 'spotify-controls-js', rel), target);
+        }
+        const spotifyLive = await run('test-spotify-js-live-adapter', spotifyLiveTests, [path.join(stage, 'spotify-js-live-workspace')], [0], 60000);
+        if (!spotifyLive.stdout.includes('PASS')) throw new Error('Spotify JS live adapter did not report PASS; inspect the retained log.');
+        receipt.checks.push({ name: 'spotify-js-live-adapter', passed: true, metrics: spotifyLive.stdout.trim() });
         // Shared BD/Vencord package gate: generic discovery of
         // manifest.json + index.js packages, shared console/timer/storage
         // contracts, actionable rejection of BdApi and TypeScript sources.
