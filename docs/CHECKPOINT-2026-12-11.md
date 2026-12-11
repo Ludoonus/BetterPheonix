@@ -85,6 +85,17 @@ Operator validation of the daily engine is complete; no approvals pending.
 - Full build `node scripts/build-native.mjs --desktop --test` EXIT=0 with all
   gates green. Adapter remains isolated from the real Discord client.
 
+## Visual proof (added after checkpoint)
+
+Screenshot proof of actual on-screen behavior, not counters: `adapter-demo.exe`
+runs the original oneko.js + original sprite through the shared runtime and
+keeps the layered overlay on screen for a bounded window. Capturing the desktop
+mid-run exposed two real bugs the counter-based gates could not see: the
+overlay window lacked `WS_VISIBLE`, and the WIC GIF decode returned palette
+indices (alpha always 0). Both fixed; `overlayVisible()` is now a gate
+assertion in `oneko-js-live`. Proof captures (full desktop + 4x crop of the
+sprite at its probed window rect) retained in the session image cache.
+
 ## Next actions
 
 1. Attach the adapter to the real Phoenix client window and re-measure
