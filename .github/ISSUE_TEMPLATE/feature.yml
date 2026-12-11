@@ -1,0 +1,23 @@
+name: Feature or plugin request
+description: Propose a native capability, improvement or specific plugin port.
+title: "[Feature]: "
+body:
+  - type: input
+    id: reference
+    attributes:
+      label: Reference feature or plugin
+      description: Link the upstream source or an existing roadmap item when available.
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Desired native behavior
+      description: Describe what should happen in Phoenix and why it is useful.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: How would we verify it works?
+      description: Include settings, edge cases and an observable result in the native client.
+    validations:
+      required: true

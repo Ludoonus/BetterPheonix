@@ -1,88 +1,109 @@
-# BetterPheonix
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/banner-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/banner-light.svg">
+    <img src="assets/brand/banner-dark.svg" alt="BetterPheonix — Make Phoenix yours." width="100%">
+  </picture>
 
-BetterDiscord / Vencord but for the Rust rewrite of Discord: Phoenix. **Windows desktop first.**
+  <p><strong>Native customization for Discord Phoenix.</strong></p>
 
-BetterPheonix starts with UI and background customization: a local theme studio, versioned theme documents, portable native exports, a client inventory command, and a source-built standalone Windows renderer. The studio works without npm dependencies and uses sample conversation content, so themes can be designed independently of a running Discord session.
+  <p>
+    <a href="https://github.com/Ludoonus/BetterPheonix/actions/workflows/checks.yml"><img src="https://github.com/Ludoonus/BetterPheonix/actions/workflows/checks.yml/badge.svg?branch=main" alt="Checks"></a>
+    <a href="docs/COMPATIBILITY.md"><img src="https://img.shields.io/badge/status-early_preview-f4b18b?style=flat-square&amp;labelColor=211a27" alt="Status: early preview"></a>
+    <a href="docs/GETTING_STARTED.md"><img src="https://img.shields.io/badge/native-Windows_x64-c2adf4?style=flat-square&amp;labelColor=211a27" alt="Native target: Windows x64"></a>
+    <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-22%2B-a8c8aa?style=flat-square&amp;labelColor=211a27" alt="Node.js 22 or newer"></a>
+  </p>
 
-**Ember colors were verified in the signed-in native Friends screen on build 2.0.101321.** Native wallpaper loading and live theme reload were exercised; wallpaper visual quality and broader UI behavior still need checking. Plugins and semantic layout customization are planned after the appearance adapter is dependable.
+  <p><a href="docs/GETTING_STARTED.md"><strong>Get started</strong></a> · <a href="docs/COMPATIBILITY.md">Current support</a> · <a href="docs/PLAN.md">Roadmap</a> · <a href="CONTRIBUTING.md">Contributing</a></p>
+</div>
 
-## Try the studio
+BetterPheonix is a Windows-first customization project for Discord Phoenix, Discord's native Rust client. It starts with a local theme studio and a source-built native renderer: build a palette, select a background, tune supported appearance settings, and keep the configuration in your own workspace. The studio uses sample content and needs no package installation.
 
-From this directory, with Node.js 22 or newer:
+The longer-term goal is a native extension platform inspired by BetterDiscord and Vencord: local custom plugins, managed lifecycle, persistent settings and useful in-client APIs. Oneko, SpotifyControls and SpotifyCrack are the first planned ports. Their [specifications](docs/research/PRIORITY_PLUGINS.md) describe the required native behavior and acceptance checks; the plugin runtime is still in development.
 
-```powershell
-node scripts/cli.mjs studio
+> [!IMPORTANT]
+> **Early preview.** Ember colors have been observed in native Phoenix build `2.0.101321`. Wallpaper, opacity and rounding still have known gaps; blur, spacing and text size are preview-only. Read [current support](docs/COMPATIBILITY.md) before using the native renderer.
+
+## Get started
+
+**Studio:** Git and Node.js 22 or newer. No `npm install` step is needed.
+
+```sh
+git clone https://github.com/Ludoonus/BetterPheonix.git
+cd BetterPheonix
+npm start
 ```
 
-Open **http://127.0.0.1:4317**. No dependency installation is required. Choose Ember, Midnight or Moss, edit the palette, pick a local background, adjust opacity and corners, then save. The conversation is sample content. Changes are local until Phoenix is launched through the native launcher.
+Open **http://127.0.0.1:4317**. Choose Ember, Midnight or Moss, adjust the palette, and save. The studio prepares a theme; native changes require launching an available Phoenix client through BetterPheonix.
+
+**Native Windows setup:** install the C++ toolchain prerequisites, build locally, locate Phoenix and validate the selected executable. Follow the [step-by-step setup guide](docs/GETTING_STARTED.md#use-the-native-windows-renderer).
 
 ## Recent Updates
 
-### Unreleased — initial appearance groundwork
+### Unreleased — appearance groundwork and platform roadmap
 
-- Added the local editor, three presets, theme validation and native bundle export.
-- Added a standalone Windows launcher and pinned renderer source with retained licences.
-- Verified Ember colors on Phoenix `2.0.101321`; broader rendering checks remain in the [development plan](docs/PLAN.md).
+- **Theme studio:** three presets, local backgrounds, palette controls, versioned documents and native bundle export.
+- **Windows renderer:** a standalone source-built launcher with explicit client paths and project-local configuration.
+- **Platform direction:** a custom-plugin design, 26 checks for the priority trio, and a pinned catalog of 168 user plugins, six core plugins and 14 API modules.
+- **Quality first:** the next milestone repairs native control semantics, image handling and live apply feedback. See the [delivery plan](docs/PLAN.md).
 
-## Appearance controls
+## What works today
 
-| Control | Studio | Initial Windows renderer |
-| --- | --- | --- |
-| Surface, accent, text and border colors | Available | Ember observed on native Friends screen; broader screens pending |
-| PNG/JPEG/WebP/BMP wallpaper | Available | PNG loading exercised; visual coverage pending |
-| Wallpaper and panel opacity | Available | Applied in runtime probe; visual verification pending |
-| Corner rounding scale | Available | Implemented; live verification pending |
-| Blur, message spacing and text size | Preview only | Planned |
-| Plugins and semantic layout changes | Planned | Planned |
+| Area | Current state |
+| --- | --- |
+| Theme authoring | Three presets, eight palette controls, local image selection, import/export and saved settings |
+| Native colors | Ember observed on the signed-in Friends screen of the tested Windows build |
+| Wallpaper and opacity | Experimental; decoding/reload exercised, with known visual and control-range gaps |
+| Corner rounding | Partial native effect on eligible existing corners |
+| Blur, spacing, text size | Studio preview only |
+| Custom plugin runtime | Planned; existing BetterDiscord/Vencord addons do not run unchanged |
 
-**Save theme** writes `.local/theme.json` and the native configuration under `.local/native/`. The renderer watches theme/config changes while running. **Export native theme** creates `exports/config.json`, `exports/themes/betterpheonix.theme.css`, and an adjacent wallpaper. Keep that directory structure together. **Download JSON** saves the appearance settings; choose the image again when importing on another computer.
+<details>
+  <summary><strong>See the theme studio</strong> — sample conversation, no account data</summary>
+  <p><img src="assets/screenshots/studio.png" alt="BetterPheonix studio showing the Ember preset, appearance controls and a sample conversation." width="100%"></p>
+</details>
 
-## Locate and test Phoenix
+## Native extension roadmap
 
-```powershell
-node scripts/cli.mjs inspect
+1. **Reliable appearance:** consistent controls, usable photo handling and acknowledged native application.
+2. **Custom-plugin foundation:** local packages, settings, lifecycle, cleanup, capabilities and native UI surfaces.
+3. **Oneko:** a pointer-following cat in the real Phoenix window.
+4. **SpotifyControls and SpotifyCrack:** real player controls and separately verified Discord policy hooks.
+5. **Broader parity:** semantic theming, commands, menus, message utilities, voice, profiles, developer tools and recovery.
+
+The [product goal](docs/GOAL.md), [delivery plan](docs/PLAN.md), [SDK design](docs/PLUGIN_PLATFORM.md) and [reference backlog](docs/feature-backlog.json) distinguish planned, source-assessed and natively verified work.
+
+## Documentation
+
+| Guide | Use it for |
+| --- | --- |
+| [Getting started](docs/GETTING_STARTED.md) | Requirements, studio setup, native build, launch and export |
+| [Current support](docs/COMPATIBILITY.md) | Tested scope, preview-only controls and known limitations |
+| [Troubleshooting](docs/TROUBLESHOOTING.md) | Build errors, client paths, ports and image problems |
+| [Contributing](CONTRIBUTING.md) | Development checks, native verification and source conventions |
+| [Roadmap](docs/PLAN.md) | Milestones, dependencies and acceptance gates |
+| [Brand](docs/BRAND.md) | Name, original artwork and visual conventions |
+
+## Development
+
+```sh
+npm run check
+npm run docs:check
+npm test
 ```
 
-The inspector checks standard Discord installation directories and saves executable metadata and native-candidate SHA-256 hashes under `.local/reports/`. It does not read account or message databases. The tested payload was `%LOCALAPPDATA%\Discord\phoenix-2.0.101321\Discord.exe`; use the path reported on the current machine because Discord updates can change it. Finding an executable does not establish account access or renderer compatibility.
+Windows native build and checks:
 
-To start another themed session later, close the existing themed instance and use its actual native executable:
-
-```powershell
-node scripts/cli.mjs launch --client "$env:LOCALAPPDATA\Discord\phoenix-2.0.101321\Discord.exe" --dry-run
-node scripts/cli.mjs launch --client "$env:LOCALAPPDATA\Discord\phoenix-2.0.101321\Discord.exe"
+```sh
+npm run build:native
 ```
 
-Dry-run checks paths and PE format, and refuses recognized Electron or installation bootstrap executables. It starts no client and does not verify rendering. The normal command loads the project-built DLL into the selected client process. The regular Discord installation and shortcuts remain usable. To return to the regular client, quit the themed process and open Discord normally. Local themes can be reset through the studio.
+GitHub Actions checks JavaScript on Windows/Linux with Node 22/26, documentation links and the inventory, plus the Windows native build. The optional `npm run smoke` uses an existing Chrome installation for the studio's browser flow. See [Contributing](CONTRIBUTING.md) for details.
 
-The native renderer is adapted from [Phoenix Themes](https://github.com/sh-ayu/phoenix-themes), pinned to `19233b0dfca14658b2b4787169493660af5a655b`. It uses D3D11 geometry/color heuristics; results need checking against each target build. BetterDiscord/Vencord browser selectors cannot be applied directly to GPUI. Our launcher uses explicit paths and project-local storage. Upstream installation, downloads, shortcuts, Sunbird loading, and access-gate changes are excluded. Runtime observations are retained privately under `.local/reports/`; window screenshots contain the user's own Discord UI and are excluded from git.
+## Credits and licensing
 
-## Build and checks
+The native appearance adapter is based on [Phoenix Themes](https://github.com/sh-ayu/phoenix-themes), pinned with its MIT notice and bundled MinHook licence. [BetterDiscord](https://github.com/BetterDiscord/BetterDiscord) and [Vencord](https://github.com/Vendicated/Vencord) are feature and documentation references; their plugins require native ports or explicit compatibility work.
 
-```powershell
-node scripts/check.mjs
-node --test tests/theme.test.mjs tests/integration.test.mjs
-node scripts/smoke-studio.mjs
-powershell.exe -NoProfile -File scripts/build-native.ps1 -Test
-```
+Original BetterPheonix code currently has no open-source licence selected. See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md). The package is marked private to prevent accidental npm publication.
 
-Native compilation needs Visual Studio 2022 Community with C++ x64 tools, a Windows SDK and [Rust Token Killer (`rtk`)](https://github.com/rtk-ai/rtk), which the build script uses to run external commands. Output is `build/native/dist/`, with licence notices. The initial native compilation and three upstream test modes passed; build hashes/results are recorded locally. The PowerShell wrapper has not been verified end to end; the initial build used its equivalent command driver. A fresh checkout must build the native artifacts before launch.
-
-The optional browser check uses an existing Chrome installation, a private project-local temporary profile, and sample data. It checks the controls/save/export flow and both layouts, retains screenshots in `.local/reports/`, then removes that profile. Set `BETTERPHEONIX_CHROME` if Chrome is installed elsewhere. It downloads no browser.
-
-## Project map
-
-```text
-src/                  Theme validation, export, storage, local API, client inventory
-studio/               Dependency-free theme editor and sample conversation
-themes/               Versioned starter theme documents
-schema/               Theme JSON schema
-scripts/              CLI, syntax check, native build
-tests/                Theme contract, API, portable export and inventory tests
-vendor/phoenix-themes Pinned, modified native renderer and licence notices
-docs/PLAN.md          Scope, architecture, milestones and unresolved work
-.local/               Personal theme, imported images, runtime config and receipts
-build/native/         Native outputs, private temp and build receipts
-exports/              Portable native theme bundle
-```
-
-Unaffiliated with Discord. Original BetterPheonix code has no open-source licence selected yet; see [LICENSE](LICENSE). Vendored code retains its own terms in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+BetterPheonix is independent of Discord, BetterDiscord, Vencord and Sunbird. Their names identify the related platforms and references; no affiliation or endorsement is implied.

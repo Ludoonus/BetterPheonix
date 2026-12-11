@@ -1,0 +1,35 @@
+name: Bug report
+description: Report a reproducible studio, theme or native-client problem.
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the known limitations in docs/COMPATIBILITY.md first. Describe whether the problem affects the studio, native Phoenix, or both.
+        Keep account details, tokens, private messages and personal images out of reports.
+  - type: input
+    id: version
+    attributes:
+      label: BetterPheonix commit and Phoenix version
+      description: Include the source commit and the native client build, if applicable.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Include the selected preset, control values and image format/dimensions where relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Relevant diagnostics
+      description: Share only the relevant error text. Redact local personal paths and private content.
+      render: text

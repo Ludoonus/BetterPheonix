@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Presentation and setup
+
+- Added original phoenix branding, light/dark README banners and a studio screenshot generated from sample data.
+- Reorganized the README and added setup, compatibility, troubleshooting, contribution and brand guides.
+- Added check-backed CI badges, JavaScript/documentation checks on Windows/Linux, and a Windows native build job.
+- Replaced the machine-specific native build flow with a dependency-free Node builder that discovers installed MSVC/SDK tools, confines outputs to the project drive and records results. The PowerShell entry delegates to it.
+- Added structured issue forms and a pull request template; kept current preview limitations and planned plugins explicit.
+
+### Planning
+
+- Expanded the goal and roadmap to cover native custom plugins and BetterDiscord/Vencord feature families.
+- Snapshotted 168 Vencord user plugins, six core plugins and 14 API dependencies; prioritized Oneko, SpotifyCrack and SpotifyControls.
+- Documented control-range/rounding/wallpaper gaps and reproduced acceptance of a non-decodable PNG-shaped upload.
+- Defined native host/SDK options, milestone dependencies and per-plugin acceptance gates. These documents do not imply the planned runtime or plugins are implemented.
+
 ### Added
 
 - Local theme studio with Ember, Midnight and Moss presets, palette controls, local wallpaper import, opacity and rounding controls.

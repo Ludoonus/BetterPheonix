@@ -38,6 +38,7 @@ export async function createStudioServer({ projectRoot = sourceRoot, port = 4317
     ['/app.mjs', ['studio/app.mjs', 'text/javascript; charset=utf-8']],
     ['/style.css', ['studio/style.css', 'text/css; charset=utf-8']],
     ['/theme.mjs', ['src/theme.mjs', 'text/javascript; charset=utf-8']],
+    ['/brand.svg', ['assets/brand/mark.svg', 'image/svg+xml; charset=utf-8']],
   ]);
   const server = http.createServer(async (req, res) => {
     const reply = (status, value) => {

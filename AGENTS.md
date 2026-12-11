@@ -9,7 +9,16 @@ Personal appearance and future plugin platform for Discord Phoenix. Preserve the
 - Require observations on the recorded executable hash before compatibility claims. Ember colors were observed on native Friends in build 2.0.101321; image loading and reload were exercised, but wallpaper visual quality, media preservation and broader screens remain pending. GPU buffer transformations use heuristics. A successful build or dry-run does not establish correct rendering.
 - Keep `.local/`, `build/`, `exports/`, downloads, temp files and receipts on this workspace's physical drive. Resolve links before choosing a write location. Never read credentials or account databases for client inventory.
 - Use `rtk` for shell commands. Serena, Context Mode and REA were unavailable during initial setup; prefer them when connected, otherwise use bounded authoritative inspection.
-- Validate JavaScript with `rtk proxy node scripts/check.mjs` and `rtk proxy node --test tests/theme.test.mjs tests/integration.test.mjs`. Native build: `rtk proxy powershell.exe -NoProfile -File scripts/build-native.ps1`. Initial compilation also has a retained equivalent command driver in `build/native/build.cmd` because PowerShell startup stalled in that session.
+- Validate JavaScript with `rtk proxy npm.cmd run check`, `rtk proxy npm.cmd run docs:check` and `rtk proxy npm.cmd test`. Native build: `rtk proxy node scripts/build-native.mjs --test`. The Node builder discovers installed tools and is the primary public route; the PowerShell wrapper delegates to it. Use a separate project-local `--out-dir` to validate without replacing an in-use DLL.
 - Do not install to AppData, replace the regular Discord shortcut, force an account rollout, or silently terminate an existing Discord session.
 
 See `docs/PLAN.md` for milestones, evidence and unresolved work.
+
+## Delivery priorities
+
+- Product goal: `docs/GOAL.md`. Current execution milestone and acceptance gates: `docs/PLAN.md`. Source inventory: `docs/feature-backlog.json`.
+- P0 repairs: editor/native control ranges and semantics, decoded image validation and usable upload feedback, last-good wallpaper recovery, and real session/revision acknowledgement.
+- P1 addons: Oneko first; SpotifyControls and SpotifyCrack next, with source-only native-hook research in parallel. All three remain requested priorities. Implement a narrow real plugin-host slice rather than a browser-only plugin list.
+- Existing opacity minima/role multipliers and radius exclusions are documented defects/limits. A decoded wallpaper or written config is not proof of native visual success.
+- Treat proposed SDK/capability names as designs until implemented. Do not claim existing BetterDiscord/Vencord DOM/React/webpack code runs unchanged in GPUI.
+- Vencord-derived GPL code and Sunbird EUPL code need an explicit licensing/integration decision before reuse in the reserved-rights project. Oneko's independent MIT source/art can be adapted with notices.

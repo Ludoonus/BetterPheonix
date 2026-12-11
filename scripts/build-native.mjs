@@ -1,0 +1,299 @@
+#!/usr/bin/env node
+/** Build the pinned Windows adapter with installed MSVC/SDK tools only. */
+import { createHash, randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { createReadStream, createWriteStream } from 'node:fs';
+import * as fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const projectPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const minFreeBytes = 512n * 1024n * 1024n;
+const upstreamCommit = '19233b0dfca14658b2b4787169493660af5a655b';
+const help = [
+  'BetterPheonix Windows native builder (Node.js 22+)', '',
+  'Usage: node scripts/build-native.mjs [--test] [--out-dir <project-local path>]', '',
+  '  --test       Run native parser/config/font tests and launcher validation checks.',
+  '  --out-dir    Output below this project\'s build/ directory (default: build/native).',
+  '  --help       Show this help.', '',
+  'Requires an installed MSVC x64 C++ toolset, Visual Studio Installer\'s vswhere.exe,',
+  'and a Windows 10/11 SDK. Build Tools, Community, Professional and Enterprise are',
+  'supported. No downloads, installations, RTK, or PowerShell are required.',
+  'Output contains dist/, logs/, tmp/ and receipt.json. Tests never launch Discord.',
+].join('\n');
+
+function options(args) {
+  const result = { test: false, outDir: 'build/native', help: false };
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--help' || args[i] === '-h') result.help = true;
+    else if (args[i] === '--test') result.test = true;
+    else if (args[i] === '--out-dir' && args[i + 1] && !args[i + 1].startsWith('--')) result.outDir = args[++i];
+    else throw new Error('Unknown option or missing value: ' + args[i] + '. Use --help.');
+  }
+  return result;
+}
+function within(parent, child) {
+  const relative = path.relative(parent, child);
+  return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep));
+}
+async function exists(file) { try { await fs.access(file); return true; } catch { return false; } }
+async function prospectiveRealPath(input) {
+  let current = path.resolve(input);
+  const missing = [];
+  for (;;) {
+    try { return path.join(await fs.realpath(current), ...missing.reverse()); }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      const parent = path.dirname(current);
+      if (parent === current) throw error;
+      missing.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+async function safeDirectory(base, target) {
+  const resolved = await prospectiveRealPath(target);
+  if (!within(base, resolved)) throw new Error('Output link escapes its allowed directory: ' + target);
+  await fs.mkdir(resolved, { recursive: true });
+  const actual = await fs.realpath(resolved);
+  if (!within(base, actual)) throw new Error('Output directory escaped its allowed location: ' + target);
+  return actual;
+}
+async function safeFile(base, file) {
+  if (!within(base, await prospectiveRealPath(file))) throw new Error('Output file escapes its allowed directory: ' + file);
+  try { if ((await fs.lstat(file)).isSymbolicLink()) throw new Error('Refusing to replace an output symlink: ' + file); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
+function versionCompare(a, b) {
+  const left = a.split('.').map(Number), right = b.split('.').map(Number);
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const delta = (left[i] || 0) - (right[i] || 0);
+    if (delta) return delta;
+  }
+  return 0;
+}
+async function versions(dir) {
+  try { return (await fs.readdir(dir, { withFileTypes: true })).filter(e => e.isDirectory() && /^\d+(?:\.\d+)+$/.test(e.name)).map(e => e.name).sort(versionCompare).reverse(); }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+}
+function scopedEnvironment(overrides) {
+  const wanted = new Set(Object.keys(overrides).map(k => k.toUpperCase()));
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !wanted.has(key.toUpperCase())));
+  return { ...environment, ...overrides };
+}
+async function hash(file) {
+  const sha = createHash('sha256');
+  for await (const chunk of createReadStream(file)) sha.update(chunk);
+  return sha.digest('hex');
+}
+async function writeJson(base, file, value) {
+  await safeFile(base, file);
+  await fs.writeFile(file, JSON.stringify(value, null, 2) + '\n', { encoding: 'utf8' });
+}
+
+async function build(config) {
+  if (process.platform !== 'win32') throw new Error('Native builds require Windows x64 MSVC and a Windows SDK. No files were built.');
+  if (Number(process.versions.node.split('.')[0]) < 22) throw new Error('Node.js 22 or newer is required.');
+  const project = await fs.realpath(projectPath);
+  const requested = path.resolve(projectPath, config.outDir);
+  if (!within(path.join(projectPath, 'build'), requested)) throw new Error('--out-dir must be inside this project\'s build/ directory.');
+  const buildRoot = await prospectiveRealPath(path.join(project, 'build'));
+  const output = await prospectiveRealPath(requested);
+  const drive = path.parse(project).root.toLowerCase();
+  if (!within(project, buildRoot) || !within(buildRoot, output) || path.parse(output).root.toLowerCase() !== drive) {
+    throw new Error('Resolved output must stay inside the project build/ directory on its physical drive. Junctions and symlinks cannot redirect the build elsewhere.');
+  }
+  const space = await fs.statfs(project, { bigint: true });
+  const freeBytes = space.bavail * space.bsize;
+  if (freeBytes < minFreeBytes) throw new Error('At least 512 MiB free is required on the project drive; ' + (Number(freeBytes) / 1048576).toFixed(0) + ' MiB is available. No build started.');
+  await safeDirectory(project, buildRoot);
+  await safeDirectory(buildRoot, output);
+  const dist = await safeDirectory(output, path.join(output, 'dist'));
+  const tempRoot = await safeDirectory(output, path.join(output, 'tmp'));
+  const logRoot = await safeDirectory(output, path.join(output, 'logs'));
+  const session = new Date().toISOString().replaceAll(':', '-') + '-' + randomUUID().slice(0, 8);
+  const temp = await safeDirectory(output, path.join(tempRoot, session));
+  const logs = await safeDirectory(output, path.join(logRoot, session));
+  const receipt = { status: 'building', startedAtUtc: new Date().toISOString(), node: process.version, platform: process.platform,
+    project, output, freeBytesAtStart: freeBytes.toString(), upstream: 'https://github.com/sh-ayu/phoenix-themes',
+    commit: upstreamCommit, testsRequested: config.test, discordLaunched: false, steps: [], checks: [], artifacts: [] };
+  const receiptPath = path.join(output, 'receipt.json');
+  let stage;
+  let env = scopedEnvironment({ TEMP: temp, TMP: temp });
+  async function run(label, executable, args, expected = [0], timeout = 120000) {
+    const number = String(receipt.steps.length + 1).padStart(2, '0');
+    const logPath = path.join(logs, number + '-' + label.replace(/[^a-z0-9-]/gi, '-') + '.log');
+    const stream = createWriteStream(logPath, { flags: 'wx' });
+    const started = Date.now();
+    const step = { label, executable, args, log: path.relative(output, logPath), exitCode: null, signal: null };
+    receipt.steps.push(step);
+    stream.write(JSON.stringify({ executable, args }) + '\n');
+    let stdout = '', stderr = '', timedOut = false, logError;
+    stream.on('error', error => { logError = error; });
+    const childResult = await new Promise(resolve => {
+      const child = spawn(executable, args, { cwd: stage || output, env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      const timer = setTimeout(() => { timedOut = true; child.kill(); }, timeout);
+      child.stdout.on('data', data => { stream.write(data); stdout = (stdout + data.toString('utf8')).slice(-65536); });
+      child.stderr.on('data', data => { stream.write(data); stderr = (stderr + data.toString('utf8')).slice(-65536); });
+      child.once('error', error => { clearTimeout(timer); resolve({ error }); });
+      child.once('close', (code, signal) => { clearTimeout(timer); resolve({ code, signal }); });
+    });
+    if (logError) throw new Error('Cannot write build log: ' + logError.message);
+    await new Promise((resolve, reject) => { stream.once('error', reject); stream.end(resolve); });
+    step.durationMs = Date.now() - started;
+    step.exitCode = childResult.code ?? null;
+    step.signal = childResult.signal ?? null;
+    if (childResult.error) step.error = childResult.error.message;
+    if (timedOut) step.error = 'Timed out; stopped only this build/test child process.';
+    if (childResult.error || timedOut || !expected.includes(childResult.code)) {
+      const diagnostics = (stderr || stdout).slice(-4500).trim();
+      throw new Error(label + ' failed (' + (childResult.error?.code ?? childResult.code ?? childResult.signal ?? (timedOut ? 'timeout' : 'unknown')) + '). Log: ' + logPath + (diagnostics ? '\n' + diagnostics : ''));
+    }
+    return { stdout, stderr };
+  }
+  async function writableArtifacts() {
+    for (const name of ['betterpheonix-native.exe', 'phoenix-themes.dll']) {
+      const file = path.join(dist, name);
+      await safeFile(output, file);
+      if (await exists(file)) {
+        try { const handle = await fs.open(file, 'r+'); await handle.close(); }
+        catch (error) { throw new Error('Cannot replace ' + file + ' (' + error.code + '). It may be loaded by Discord. Keep that client running and use --out-dir build/native/another-build, or quit the selected client before rebuilding this output.'); }
+      }
+    }
+  }
+  try {
+    await writableArtifacts();
+    // Minimal build environments may omit ProgramFiles; use standard locations on the OS drive too.
+    const osDrive = path.parse(process.env.SystemRoot || process.execPath).root;
+    const programFiles = [...new Set([process.env['ProgramFiles(x86)'], process.env.ProgramFiles, path.join(osDrive, 'Program Files (x86)'), path.join(osDrive, 'Program Files')].filter(Boolean))];
+    const locatorCandidates = programFiles.map(p => path.join(p, 'Microsoft Visual Studio', 'Installer', 'vswhere.exe'));
+    const locator = (await Promise.all(locatorCandidates.map(async file => await exists(file) ? file : null))).find(Boolean) || 'vswhere.exe';
+    let installations;
+    try { installations = JSON.parse((await run('discover-msvc', locator, ['-all', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-format', 'json', '-utf8'])).stdout.replace(/^\uFEFF/, '')); }
+    catch (error) { throw new Error('Could not discover installed MSVC tools with vswhere.exe. Add the C++ x64 workload and a Windows SDK to your Visual Studio installation; this builder never installs tools.\n' + error.message); }
+    const toolsets = [];
+    for (const install of installations) {
+      const base = path.join(install.installationPath, 'VC', 'Tools', 'MSVC');
+      for (const version of await versions(base)) {
+        const folder = path.join(base, version), bin = path.join(folder, 'bin', 'Hostx64', 'x64');
+        if (await exists(path.join(bin, 'cl.exe')) && await exists(path.join(bin, 'link.exe')) && await exists(path.join(folder, 'lib', 'x64', 'libcmt.lib'))) toolsets.push({ version, folder, bin, installation: install.installationPath, edition: install.productId });
+      }
+    }
+    toolsets.sort((a, b) => versionCompare(b.version, a.version));
+    const msvc = toolsets[0];
+    if (!msvc) throw new Error('No usable installed MSVC Hostx64/x64 C++ toolset was found.');
+    const sdkRoots = new Set([process.env.WindowsSdkDir, ...programFiles.map(p => path.join(p, 'Windows Kits', '10'))].filter(Boolean));
+    for (const view of ['64', '32']) {
+      const found = await run('discover-sdk-registry-' + view, path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe'), ['query', 'HKLM\\SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots', '/v', 'KitsRoot10', '/reg:' + view], [0, 1]);
+      const value = found.stdout.match(/KitsRoot10\s+REG_(?:EXPAND_)?SZ\s+(.+)/i)?.[1]?.trim();
+      if (value) sdkRoots.add(value.replace(/%([^%]+)%/g, (_, key) => process.env[key] || '%' + key + '%'));
+    }
+    const sdks = [];
+    for (const sdkRoot of sdkRoots) {
+      for (const version of await versions(path.join(sdkRoot, 'Include'))) {
+        const inc = path.join(sdkRoot, 'Include', version), lib = path.join(sdkRoot, 'Lib', version);
+        if (await exists(path.join(inc, 'um', 'windows.h')) && await exists(path.join(inc, 'ucrt', 'stdio.h')) && await exists(path.join(inc, 'shared', 'sdkddkver.h')) && await exists(path.join(lib, 'um', 'x64', 'kernel32.lib')) && await exists(path.join(lib, 'ucrt', 'x64', 'ucrt.lib'))) sdks.push({ version, root: sdkRoot, inc, lib });
+      }
+    }
+    sdks.sort((a, b) => versionCompare(b.version, a.version));
+    const sdk = sdks[0];
+    if (!sdk) throw new Error('No complete installed Windows SDK with x64 libraries was found.');
+    receipt.toolchain = { msvc: msvc.version, installation: msvc.installation, edition: msvc.edition, sdk: sdk.version, sdkRoot: sdk.root };
+    const includes = [path.join(msvc.folder, 'include'), ...['ucrt', 'shared', 'um', 'winrt'].map(p => path.join(sdk.inc, p))];
+    const libs = [path.join(msvc.folder, 'lib', 'x64'), path.join(sdk.lib, 'ucrt', 'x64'), path.join(sdk.lib, 'um', 'x64')];
+    env = scopedEnvironment({ TEMP: temp, TMP: temp, PATH: msvc.bin + path.delimiter + (process.env.PATH || process.env.Path || ''), INCLUDE: includes.join(';'), LIB: libs.join(';') });
+    stage = await fs.mkdtemp(path.join(output, '.staging-'));
+    const actualStage = await fs.realpath(stage);
+    if (!within(output, actualStage)) throw new Error('Staging directory escaped its allowed output.');
+    stage = actualStage;
+    const stageDist = await safeDirectory(stage, path.join(stage, 'dist'));
+    const obj = await safeDirectory(stage, path.join(stage, 'obj'));
+    const vendor = path.join(project, 'vendor', 'phoenix-themes');
+    const cl = path.join(msvc.bin, 'cl.exe');
+    const minhook = path.join(vendor, 'third_party', 'minhook', 'src');
+    const objectFiles = [];
+    console.log('Building with MSVC ' + msvc.version + ', Windows SDK ' + sdk.version + '.');
+    for (const [name, source] of [['buffer', 'buffer.c'], ['hook', 'hook.c'], ['trampoline', 'trampoline.c'], ['hde64', path.join('hde', 'hde64.c')]]) {
+      const file = path.join(obj, 'mh-' + name + '.obj'); objectFiles.push(file);
+      await run('compile-minhook-' + name, cl, ['/nologo', '/c', '/O2', '/MT', '/W3', '/Fo' + file, path.join(minhook, source)]);
+    }
+    const common = ['/nologo', '/std:c++17', '/utf-8', '/O2', '/MT', '/W4', '/WX', '/EHsc'];
+    const dll = path.join(stageDist, 'phoenix-themes.dll');
+    const launcher = path.join(stageDist, 'betterpheonix-native.exe');
+    await run('compile-native-dll', cl, [...common, '/LD', '/Fo' + path.join(obj, 'phoenix-themes.obj'), path.join(vendor, 'src', 'phoenix_themes.cpp'), ...objectFiles, '/Fe' + dll, '/link', '/IMPLIB:' + path.join(obj, 'phoenix-themes.lib'), 'user32.lib', 'dwrite.lib', 'dwmapi.lib', 'ole32.lib', 'uuid.lib', 'comdlg32.lib', 'shell32.lib', 'windowscodecs.lib']);
+    await run('compile-native-launcher', cl, [...common, '/Fo' + path.join(obj, 'launcher.obj'), path.join(vendor, 'src', 'launcher.cpp'), '/Fe' + launcher, 'user32.lib', 'kernel32.lib', 'shell32.lib']);
+    const themeDir = await safeDirectory(stage, path.join(stageDist, 'themes'));
+    for (const entry of await fs.readdir(path.join(vendor, 'themes'))) if (entry.endsWith('.theme.css')) await fs.copyFile(path.join(vendor, 'themes', entry), path.join(themeDir, entry));
+    for (const [source, target] of [['LICENSE', 'LICENSE-Phoenix-Themes.txt'], [path.join('third_party', 'minhook', 'LICENSE.txt'), 'LICENSE-MinHook.txt']]) await fs.copyFile(path.join(vendor, source), path.join(stageDist, target));
+    if (config.test) {
+      const nativeTest = path.join(stage, 'test-themes.exe');
+      await run('compile-native-tests', cl, [...common, '/Fo' + path.join(obj, 'test-themes.obj'), path.join(vendor, 'tests', 'test_themes.cpp'), '/Fe' + nativeTest, 'dwrite.lib', 'ole32.lib']);
+      for (const mode of ['cjk_fallback', 'all', 'custom_file']) {
+        const result = await run('test-' + mode, nativeTest, [dll, mode], [0], 30000);
+        if (!result.stdout.includes('PASS: ' + mode)) throw new Error('Native test ' + mode + ' did not report PASS.');
+        receipt.checks.push({ name: mode, passed: true });
+      }
+      await run('test-launcher-help', launcher, ['--help'], [0], 10000);
+      const fixtures = await safeDirectory(stage, path.join(stage, 'launcher validation with spaces'));
+      const data = await safeDirectory(stage, path.join(fixtures, 'data'));
+      await safeDirectory(stage, path.join(data, 'themes'));
+      await fs.writeFile(path.join(data, 'config.json'), JSON.stringify({ active_theme: '', use_sunbird: false, auto_update_sunbird: false }));
+      async function check(name, target, expected, message) {
+        const result = await run(name, launcher, ['--discord-path', target, '--data-dir', data, '--dry-run'], [expected], 10000);
+        if (!message.test(result.stdout + result.stderr)) throw new Error(name + ' returned an unexpected diagnostic; inspect its log.');
+        receipt.checks.push({ name, passed: true });
+      }
+      await check('test-dry-run-format-only', launcher, 0, /No process started or modified/);
+      await check('test-missing-executable', path.join(fixtures, 'missing.exe'), 1, /existing absolute x64 executable/);
+      for (const [name, markers, pattern] of [['electron', ['v8_context_snapshot.bin'], /installation is Electron/], ['bootstrap', ['installer.db', 'Update.exe'], /updater\/bootstrap/]]) {
+        const folder = await safeDirectory(stage, path.join(fixtures, name));
+        const target = path.join(folder, 'Discord.exe'); await fs.copyFile(launcher, target);
+        for (const marker of markers) await fs.writeFile(path.join(folder, marker), 'fixture');
+        await check('test-reject-' + name, target, 1, pattern);
+      }
+      await run('test-reject-unknown-option', launcher, ['--unknown-option', '--dry-run'], [1], 10000);
+      receipt.checks.push({ name: 'launcher-help-and-unknown-option', passed: true });
+      console.log('Native tests passed: 3 parser/config/font modes and launcher validation guards.');
+    }
+    await writableArtifacts();
+    const finalThemes = await safeDirectory(output, path.join(dist, 'themes'));
+    for (const name of ['betterpheonix-native.exe', 'phoenix-themes.dll', 'LICENSE-Phoenix-Themes.txt', 'LICENSE-MinHook.txt']) {
+      const target = path.join(dist, name); await safeFile(output, target);
+      try { await fs.copyFile(path.join(stageDist, name), target); }
+      catch (error) { throw new Error('Cannot publish native artifact ' + target + ' (' + error.code + '). It may be in use; choose another --out-dir or quit the selected client before rebuilding this destination.'); }
+      receipt.artifacts.push({ name, bytes: (await fs.stat(target)).size, sha256: await hash(target) });
+    }
+    for (const name of await fs.readdir(themeDir)) {
+      const target = path.join(finalThemes, name); await safeFile(output, target); await fs.copyFile(path.join(themeDir, name), target);
+      receipt.artifacts.push({ name: path.join('themes', name), bytes: (await fs.stat(target)).size, sha256: await hash(target) });
+    }
+    receipt.sourceManifestSha256 = await hash(path.join(vendor, 'SOURCE.json'));
+    receipt.status = 'passed';
+    console.log('Built native artifacts: ' + dist);
+  } catch (error) {
+    receipt.status = 'failed'; receipt.error = error.message;
+    throw error;
+  } finally {
+    receipt.finishedAtUtc = new Date().toISOString();
+    // Keep each attempt, and retain the last good artifact receipt after a failed rebuild.
+    await writeJson(output, path.join(logs, 'receipt.json'), receipt);
+    if (receipt.status === 'passed' || !await exists(receiptPath)) await writeJson(output, receiptPath, receipt);
+    if (stage) {
+      const actual = await fs.realpath(stage);
+      if (!within(output, actual) || actual === output) throw new Error('Refusing cleanup outside the verified staging directory.');
+      await fs.rm(actual, { recursive: true, force: true });
+    }
+    const actualTemp = await fs.realpath(temp);
+    if (!within(output, actualTemp) || actualTemp === output) throw new Error('Refusing cleanup outside verified build temporary files.');
+    await fs.rm(actualTemp, { recursive: true, force: true });
+  }
+}
+
+try {
+  const config = options(process.argv.slice(2));
+  if (config.help) console.log(help);
+  else await build(config);
+} catch (error) {
+  console.error('BetterPheonix native build: ' + error.message);
+  process.exitCode = 1;
+}

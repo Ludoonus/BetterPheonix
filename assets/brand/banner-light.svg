@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" fill="none" role="img" aria-labelledby="title desc">
+  <title id="title">BetterPheonix — Make Phoenix yours.</title>
+  <desc id="desc">Native customization for Discord Phoenix. Ember and lavender phoenix branding on a warm light background.</desc>
+  <rect width="1280" height="360" rx="20" fill="#FBF7F3"/>
+  <path d="M895 360L1172 0M970 360L1247 0M1045 360L1322 0" stroke="#765499" stroke-opacity=".12"/>
+  <path d="M0 334H1280" stroke="#A85539" stroke-opacity=".18"/>
+  <g transform="translate(50 73) scale(1.7)">
+    <path d="M13 30C35 35 45 48 64 62C83 48 93 35 115 30C106 56 94 76 74 88L64 113L54 88C34 76 22 56 13 30Z" fill="#CE7650"/>
+    <path d="M64 14L82 31L71 34L64 45L53 32L64 14Z" fill="#8561AF"/>
+    <path d="M22 44L49 62L38 64L22 44ZM106 44L79 62L90 64L106 44Z" fill="#FBF7F3"/>
+    <path d="M48 73L64 84L80 73L71 92L64 108L57 92L48 73Z" fill="#916AB5"/>
+  </g>
+  <text x="300" y="120" fill="#765499" font-family="Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" letter-spacing="4">BUILT FOR NATIVE DISCORD</text>
+  <text x="295" y="188" fill="#29222F" font-family="Segoe UI,Arial,sans-serif" font-size="64" font-weight="700" letter-spacing="-2">BetterPheonix</text>
+  <text x="300" y="232" fill="#A85539" font-family="Segoe UI,Arial,sans-serif" font-size="27" font-weight="400">Make Phoenix yours.</text>
+  <circle cx="1185" cy="88" r="4" fill="#A85539"/>
+  <path d="M1173 88H1197M1185 76V100" stroke="#A85539" stroke-opacity=".7"/>
+</svg>

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-labelledby="title desc">
+  <title id="title">BetterPheonix</title>
+  <desc id="desc">An ascending phoenix with open wings, in ember and lavender.</desc>
+  <defs>
+    <linearGradient id="ember" x1="20" y1="32" x2="93" y2="106" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFD0AF"/>
+      <stop offset="1" stop-color="#EF996F"/>
+    </linearGradient>
+  </defs>
+  <path d="M13 30C35 35 45 48 64 62C83 48 93 35 115 30C106 56 94 76 74 88L64 113L54 88C34 76 22 56 13 30Z" fill="url(#ember)"/>
+  <path d="M64 14L82 31L71 34L64 45L53 32L64 14Z" fill="#C2ADF4"/>
+  <path d="M22 44L49 62L38 64L22 44ZM106 44L79 62L90 64L106 44Z" fill="#332338"/>
+  <path d="M48 73L64 84L80 73L71 92L64 108L57 92L48 73Z" fill="#BA9AE6"/>
+</svg>

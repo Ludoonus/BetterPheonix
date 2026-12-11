@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Setup and troubleshooting
+    url: https://github.com/Ludoonus/BetterPheonix/blob/main/docs/GETTING_STARTED.md
+    about: Start here for requirements, building, launching and common problems.
+  - name: Roadmap and priority plugins
+    url: https://github.com/Ludoonus/BetterPheonix/blob/main/docs/PLAN.md
+    about: Check the planned capabilities and first plugin priorities.

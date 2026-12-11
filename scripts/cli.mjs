@@ -42,7 +42,7 @@ try {
     if (candidate.machine !== 'x64') throw new Error('The initial renderer supports Windows x64 only.');
     if (process.platform !== 'win32') throw new Error('Native launch currently requires Windows.');
     const launcher = path.join(root, 'build/native/dist/betterpheonix-native.exe');
-    await stat(launcher).catch(() => { throw new Error('Build the native renderer first with scripts/build-native.ps1.'); });
+    await stat(launcher).catch(() => { throw new Error('Build the native renderer first with npm run build:native.'); });
     await saveTheme(root, await loadTheme(root));
     const launchArgs = ['--discord-path', candidate.path, '--data-dir', path.join(root, '.local/native')];
     if (args.includes('--dry-run')) launchArgs.push('--dry-run');
