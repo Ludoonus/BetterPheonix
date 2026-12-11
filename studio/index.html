@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="betterpheonix-token" content="SESSION_TOKEN">
+  <meta name="color-scheme" content="dark">
+  <title>BetterPheonix · Theme studio</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+  <header class="masthead">
+    <a class="wordmark" href="/" aria-label="BetterPheonix home"><span class="mark" aria-hidden="true">↟</span> BetterPheonix<span class="version">0.1 / LAB</span></a>
+    <span class="local-badge"><i></i> LOCAL THEME STUDIO</span>
+  </header>
+  <main>
+    <section class="intro"><div><p class="eyebrow">MAKE SOME ROOM FOR YOU</p><h1>Your Discord.<br><em>Your atmosphere.</em></h1><p class="lede">A little warmer. A little quieter. A space that feels like yours.</p></div><div class="intro-note"><span class="small-spark">✳</span><p>Appearance is our first chapter.<br>Built for the native Phoenix client.</p></div></section>
+    <div class="workspace">
+      <aside class="editor" aria-label="Theme controls">
+        <div class="section-top"><h2>Make it yours</h2><span>01 / APPEARANCE</span></div>
+        <label class="field">Theme name<input id="theme-name" maxlength="80" autocomplete="off"></label>
+        <fieldset><legend>Start with a mood</legend><div id="presets" class="presets"></div></fieldset>
+        <fieldset><legend>Your palette</legend><div id="colors" class="colors"></div></fieldset>
+        <fieldset class="wallpaper-controls"><legend>Set the scene</legend><button type="button" id="choose-wallpaper" class="image-picker"><span aria-hidden="true">＋</span><strong>Choose a background</strong><small>PNG, JPG, WebP or BMP · up to 20 MB</small></button><input type="file" id="wallpaper" accept="image/png,image/jpeg,image/webp,image/bmp" hidden><button type="button" id="clear-wallpaper" class="text-button">Remove background</button><label class="slider-label" for="opacity">Background opacity <output id="opacity-value"></output></label><input id="opacity" type="range" min="0" max="1" step="0.01"><label class="slider-label" for="panel-opacity">Panel opacity <output id="panel-opacity-value"></output></label><input id="panel-opacity" type="range" min="0" max="1" step="0.01"></fieldset>
+        <fieldset><legend>Soften the edges</legend><label class="slider-label" for="radius">Corner rounding <output id="radius-value"></output></label><input id="radius" type="range" min="0" max="2" step="0.05"></fieldset>
+        <details><summary>Explore future controls <span>PREVIEW ONLY</span></summary><p class="hint">These controls affect this preview. Native support is planned.</p><label class="slider-label" for="blur">Background blur <output id="blur-value"></output></label><input id="blur" type="range" min="0" max="32" step="1"><label class="slider-label" for="font-size">Text size <output id="font-size-value"></output></label><input id="font-size" type="range" min="12" max="22" step="1"><label class="field">Message spacing<select id="density"><option value="comfortable">Comfortable</option><option value="compact">Compact</option></select></label></details>
+      </aside>
+      <section class="preview-area" aria-label="Theme preview">
+        <div class="preview-top"><span><i></i> LIVE PREVIEW</span><span>Sample conversation</span></div>
+        <div class="discord" id="preview">
+          <div class="wallpaper-layer" id="wallpaper-layer"></div>
+          <nav class="server-rail" aria-label="Sample servers"><span class="server-icon home-icon">↟</span><span class="rail-line"></span><span class="server-icon selected">S</span><span class="server-icon mountain">⌁</span><span class="server-icon">✳</span><span class="server-icon add-icon">＋</span></nav>
+          <aside class="channels"><div class="server-title">The Slow Room <span>⌄</span></div><div class="channel-list"><p class="channel-heading">YOUR LITTLE CORNER <span>＋</span></p><div class="channel">♧ <span>the-lobby</span></div><div class="channel active"># <span>after-hours</span><span class="channel-dot"></span></div><div class="channel"># <span>on-repeat</span></div><div class="channel"># <span>made-something</span></div><p class="channel-heading voice-heading">STAY A WHILE <span>＋</span></p><div class="channel">♬ <span>Living room</span></div><div class="voice-person"><span class="tiny-avatar a-one">J</span> Jules</div><div class="voice-person"><span class="tiny-avatar a-two">M</span> Milo</div></div><div class="user-bar"><span class="avatar you">Y</span><div><strong>You</strong><small>Making it your own</small></div><span class="settings-icon">⚙</span></div></aside>
+          <section class="chat"><div class="chat-title"><span><b>#</b> after-hours</span><span class="chat-topic">a place to exhale</span><span class="chat-tools">⌕ &nbsp; ☰</span></div><div class="conversation"><div class="welcome"><div class="welcome-icon">☾</div><h2>A softer place to land.</h2><p>This is the beginning of <strong>#after-hours</strong>.</p></div><div class="date-divider"><span>Today</span></div><article class="message"><span class="avatar a-one">J</span><div><div class="message-heading"><strong>Jules</strong><time>8:42 PM</time></div><p>Rain outside. Good music on. Finally logging off work.</p><div class="reaction">☕ <span>3</span></div></div></article><article class="message"><span class="avatar a-two">M</span><div><div class="message-heading"><strong>Milo</strong><time>8:44 PM</time></div><p>That’s the whole mood tonight.</p><div class="music-card"><span class="album-art">♫</span><div><small>ON REPEAT</small><strong>Somewhere, slowly</strong><span>The evening playlist · 42 tracks</span></div><span class="play-icon">▶</span></div></div></article><article class="message"><span class="avatar you">Y</span><div><div class="message-heading"><strong>You</strong><span class="you-badge">YOU</span><time>8:46 PM</time></div><p>Just made this space feel a little more like home. <span class="accent-text">✳</span></p></div></article></div><div class="composer"><span class="composer-plus">＋</span><span>Message #after-hours</span><span>☺</span></div></section>
+        </div>
+        <div class="preview-caption"><span>✳ &nbsp;All conversation content is sample text.</span><button id="reset" class="text-button" type="button">Reset to Ember ↺</button></div>
+        <section class="connection"><div><p class="eyebrow">FROM THE STUDIO TO PHOENIX</p><h3 id="runtime-state">Checking the native renderer…</h3><p id="runtime-description">Save your theme, then launch your enabled Phoenix client using the project launcher.</p></div><button class="secondary-button" id="inspect" type="button">Find Phoenix ↗</button><pre id="inspection" hidden></pre></section>
+      </section>
+    </div>
+    <footer class="action-bar"><div><span class="status-dot" id="status-dot"></span><span id="status" role="status" aria-live="polite">Loading your theme…</span></div><div class="actions"><button class="secondary-button" id="import" type="button">Import JSON</button><input id="import-file" type="file" accept="application/json,.json" hidden><button class="secondary-button" id="export-json" type="button">Download JSON</button><button class="secondary-button" id="export-native" type="button">Export native theme ↗</button><button class="primary-button" id="save" type="button">Save theme <span>↗</span></button></div></footer>
+  </main>
+</body>
+</html>

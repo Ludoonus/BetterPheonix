@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "name": "Midnight",
+  "colors": {
+    "rail": "#10131d",
+    "sidebar": "#171c29",
+    "chat": "#1c2233",
+    "elevated": "#293148",
+    "accent": "#9bafff",
+    "border": "#39435f",
+    "text": "#e4e9ff",
+    "muted": "#9ba8c8"
+  },
+  "radiusScale": 1,
+  "wallpaper": {
+    "path": "",
+    "opacity": 0.45,
+    "panelOpacity": 0.82
+  },
+  "preview": {
+    "blur": 0,
+    "density": "comfortable",
+    "fontSize": 15
+  }
+}

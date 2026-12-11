@@ -1,0 +1,7 @@
+node_modules/
+.local/
+build/
+exports/
+*.log
+*.tmp
+.DS_Store

@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "name": "Ember",
+  "colors": {
+    "rail": "#151216",
+    "sidebar": "#1d1820",
+    "chat": "#241e27",
+    "elevated": "#302733",
+    "accent": "#f4a77f",
+    "border": "#443449",
+    "text": "#f4eaf0",
+    "muted": "#b6a4b4"
+  },
+  "radiusScale": 1,
+  "wallpaper": {
+    "path": "",
+    "opacity": 0.45,
+    "panelOpacity": 0.82
+  },
+  "preview": {
+    "blur": 0,
+    "density": "comfortable",
+    "fontSize": 15
+  }
+}

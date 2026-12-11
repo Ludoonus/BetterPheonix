@@ -1,0 +1,315 @@
+{
+  "upstream": "https://github.com/sh-ayu/phoenix-themes",
+  "commit": "19233b0dfca14658b2b4787169493660af5a655b",
+  "acquiredAtUtc": "2026-12-11T00:55:53.988Z",
+  "license": "MIT; bundled MinHook BSD-2-Clause (see licence text)",
+  "sourceBytes": 344630,
+  "files": [
+    {
+      "path": ".github/workflows/release.yml",
+      "bytes": 2099,
+      "upstreamSha256": "b360ea2351effd5312f28f061e8bb981c479ad1d5013307784d79c90dde45b84",
+      "retainedBytes": 2099,
+      "retainedSha256": "b360ea2351effd5312f28f061e8bb981c479ad1d5013307784d79c90dde45b84",
+      "modified": false
+    },
+    {
+      "path": ".gitignore",
+      "bytes": 82,
+      "upstreamSha256": "f1711c9d14cca697919c8ccc871d6dec0f56c29878215058179af78916479a7a",
+      "retainedBytes": 82,
+      "retainedSha256": "f1711c9d14cca697919c8ccc871d6dec0f56c29878215058179af78916479a7a",
+      "modified": false
+    },
+    {
+      "path": "LICENSE",
+      "bytes": 1063,
+      "upstreamSha256": "566c86c73dcd3946035650e1a342bf7f906a6fc0fa7c2836eab0485aa04c28c0",
+      "retainedBytes": 1063,
+      "retainedSha256": "566c86c73dcd3946035650e1a342bf7f906a6fc0fa7c2836eab0485aa04c28c0",
+      "modified": false
+    },
+    {
+      "path": "README.ja.md",
+      "bytes": 7281,
+      "upstreamSha256": "019f697fe766e489cb7fa09a120a1309e27b2d6b5cf2b7a5a7559ae4beeb3af0",
+      "retainedBytes": 7281,
+      "retainedSha256": "019f697fe766e489cb7fa09a120a1309e27b2d6b5cf2b7a5a7559ae4beeb3af0",
+      "modified": false
+    },
+    {
+      "path": "README.md",
+      "bytes": 6607,
+      "upstreamSha256": "0f42b3774080a3c99a2d0622dba3b23686b2323bea8a8a2ed9b7832d740e7206",
+      "retainedBytes": 6607,
+      "retainedSha256": "0f42b3774080a3c99a2d0622dba3b23686b2323bea8a8a2ed9b7832d740e7206",
+      "modified": false
+    },
+    {
+      "path": "adapters/sunbird/phoenix-themes.js",
+      "bytes": 12423,
+      "upstreamSha256": "6b67a2be0f623e26e496034bff49bdca1650648d1a0fa1f578ead6967e196f17",
+      "retainedBytes": 12423,
+      "retainedSha256": "6b67a2be0f623e26e496034bff49bdca1650648d1a0fa1f578ead6967e196f17",
+      "modified": false
+    },
+    {
+      "path": "build.ps1",
+      "bytes": 5356,
+      "upstreamSha256": "443ed6e8b3af69b59fb74a498c4cb6f14ef3784b826681da358d2ff45de5445c",
+      "retainedBytes": 126,
+      "retainedSha256": "add14b561c09860a0e48dbec399cc57175042785038f22707f485967a76de476",
+      "modified": true
+    },
+    {
+      "path": "src/config.hpp",
+      "bytes": 24052,
+      "upstreamSha256": "d74ceb4e3d5d5447827d3a299894f0f2d9ba3863116488565a84b3ac51fe4505",
+      "retainedBytes": 23973,
+      "retainedSha256": "35ce12d6f63002425c241e9266fefd0dbe290aea4eb2bf56f99e429ec808138b",
+      "modified": true
+    },
+    {
+      "path": "src/d3d_theme_hook.hpp",
+      "bytes": 61239,
+      "upstreamSha256": "595bd6dcc72d3a9f2bdbed4150fe451b35c7bd0ae66a694ab38991a107bb0470",
+      "retainedBytes": 61239,
+      "retainedSha256": "595bd6dcc72d3a9f2bdbed4150fe451b35c7bd0ae66a694ab38991a107bb0470",
+      "modified": false
+    },
+    {
+      "path": "src/launcher.cpp",
+      "bytes": 21906,
+      "upstreamSha256": "3f510c6805612120cb5d2aa615c8a4d6ea0843afabbe43268ab26f8df9f4e1b3",
+      "retainedBytes": 7319,
+      "retainedSha256": "e311d91008a126a939e3587c856b65204518ed7ee1421e8a45469e0254b5260c",
+      "modified": true
+    },
+    {
+      "path": "src/phoenix_themes.cpp",
+      "bytes": 45893,
+      "upstreamSha256": "bc3fb84dd8ebd9d8a4ec663beef86dc5c901c20228c53738db118f3b302110ac",
+      "retainedBytes": 45458,
+      "retainedSha256": "df3b9ec98870c988fbaf0b4365a671c94bb6f3a9e2c68c1e7626897f41f39b7b",
+      "modified": true
+    },
+    {
+      "path": "src/theme_css.hpp",
+      "bytes": 21749,
+      "upstreamSha256": "b909192634c7e2fb62951720de0034315a3c7f231f1f38cffb935ce4226a363b",
+      "retainedBytes": 21749,
+      "retainedSha256": "b909192634c7e2fb62951720de0034315a3c7f231f1f38cffb935ce4226a363b",
+      "modified": false
+    },
+    {
+      "path": "src/wallpaper_d3d.hpp",
+      "bytes": 21861,
+      "upstreamSha256": "50a3d489f168de70af186631efbc8591c7feeef9cfe9320cc1298cf724b0d4c9",
+      "retainedBytes": 21861,
+      "retainedSha256": "50a3d489f168de70af186631efbc8591c7feeef9cfe9320cc1298cf724b0d4c9",
+      "modified": false
+    },
+    {
+      "path": "tests/test_themes.cpp",
+      "bytes": 18205,
+      "upstreamSha256": "c79d2c0ce4525816f50a256910f906486c71ef313fe5ba3717ae346d598bf403",
+      "retainedBytes": 18205,
+      "retainedSha256": "c79d2c0ce4525816f50a256910f906486c71ef313fe5ba3717ae346d598bf403",
+      "modified": false
+    },
+    {
+      "path": "themes/catppuccin-mocha.theme.css",
+      "bytes": 426,
+      "upstreamSha256": "cabc846387835f349a530370f0c966735fc4f17f59742081604bed81aec3dba5",
+      "retainedBytes": 426,
+      "retainedSha256": "cabc846387835f349a530370f0c966735fc4f17f59742081604bed81aec3dba5",
+      "modified": false
+    },
+    {
+      "path": "themes/dracula.theme.css",
+      "bytes": 410,
+      "upstreamSha256": "7fa2b1d2eef90a87f929430bed9f4ca8af25e879174e9549e20abeddb5f7ffdb",
+      "retainedBytes": 410,
+      "retainedSha256": "7fa2b1d2eef90a87f929430bed9f4ca8af25e879174e9549e20abeddb5f7ffdb",
+      "modified": false
+    },
+    {
+      "path": "themes/emerald-oled.theme.css",
+      "bytes": 425,
+      "upstreamSha256": "464ee08889ca75b6d1b5803f24ce3499990f3afabeac8a2f24754f06b4c0e791",
+      "retainedBytes": 425,
+      "retainedSha256": "464ee08889ca75b6d1b5803f24ce3499990f3afabeac8a2f24754f06b4c0e791",
+      "modified": false
+    },
+    {
+      "path": "themes/gruvbox-dark.theme.css",
+      "bytes": 416,
+      "upstreamSha256": "4e0d9fee025228339627d4c4b64f7f0b57d0444ebbb23d74ed9db0af7fefafeb",
+      "retainedBytes": 416,
+      "retainedSha256": "4e0d9fee025228339627d4c4b64f7f0b57d0444ebbb23d74ed9db0af7fefafeb",
+      "modified": false
+    },
+    {
+      "path": "themes/nord.theme.css",
+      "bytes": 392,
+      "upstreamSha256": "72f9fc1408740bdb25190abe3db9ecacd1c7be53711ae8ea88eca17698e96e04",
+      "retainedBytes": 392,
+      "retainedSha256": "72f9fc1408740bdb25190abe3db9ecacd1c7be53711ae8ea88eca17698e96e04",
+      "modified": false
+    },
+    {
+      "path": "themes/rose-pine.theme.css",
+      "bytes": 409,
+      "upstreamSha256": "69c6988a55d3a96e8ca931090b91cdb118a215566405e5ffca9d62ab0de8b8b8",
+      "retainedBytes": 409,
+      "retainedSha256": "69c6988a55d3a96e8ca931090b91cdb118a215566405e5ffca9d62ab0de8b8b8",
+      "modified": false
+    },
+    {
+      "path": "themes/sakura-dark.theme.css",
+      "bytes": 409,
+      "upstreamSha256": "4d86f86a7563669e75f333b0f7eb906858d26a655561035d105e3cd57a214db9",
+      "retainedBytes": 409,
+      "retainedSha256": "4d86f86a7563669e75f333b0f7eb906858d26a655561035d105e3cd57a214db9",
+      "modified": false
+    },
+    {
+      "path": "themes/tokyo-night.theme.css",
+      "bytes": 409,
+      "upstreamSha256": "e88cbb36e5f4ff6afd0b79996a954d718bf86ee02cd5f264e9377070d1989b54",
+      "retainedBytes": 409,
+      "retainedSha256": "e88cbb36e5f4ff6afd0b79996a954d718bf86ee02cd5f264e9377070d1989b54",
+      "modified": false
+    },
+    {
+      "path": "third_party/minhook/LICENSE.txt",
+      "bytes": 4365,
+      "upstreamSha256": "d5c2224982b0b95a16b098a561335fa93f3eaf4d0aa964b7843edb986df78dc8",
+      "retainedBytes": 4365,
+      "retainedSha256": "d5c2224982b0b95a16b098a561335fa93f3eaf4d0aa964b7843edb986df78dc8",
+      "modified": false
+    },
+    {
+      "path": "third_party/minhook/include/MinHook.h",
+      "bytes": 7529,
+      "upstreamSha256": "e34bbf7b855c842694f6e3dd78e2d280e99ed9732501e3dc1532a8626a8db8e5",
+      "retainedBytes": 7529,
+      "retainedSha256": "e34bbf7b855c842694f6e3dd78e2d280e99ed9732501e3dc1532a8626a8db8e5",
+      "modified": false
+    },
+    {
+      "path": "third_party/minhook/src/buffer.c",
+      "bytes": 9827,
+      "upstreamSha256": "75a789eb718bd5ed2de039ccd330736a31d0a2d14e43d8e15e6cd2332432482d",
+      "retainedBytes": 9827,
+      "retainedSha256": "75a789eb718bd5ed2de039ccd330736a31d0a2d14e43d8e15e6cd2332432482d",
+      "modified": false
+    },
+    {
+      "path": "third_party/minhook/src/buffer.h",
+      "bytes": 1820,
+      "upstreamSha256": "9769702bd625249e59a19ede05c84365fcc7707e1fa0e5df08df42227cee13e3",
+      "retainedBytes": 1820,
+      "retainedSha256": "9769702bd625249e59a19ede05c84365fcc7707e1fa0e5df08df42227cee13e3",
+      "modified": false
+    },
+    {
+      "path": "third_party/minhook/src/hde/hde64.c",
+      "bytes": 18759,
+      "upstreamSha256": "35a6596188905a85d21d7d928bbb636e146dadd10c372762486a1c8541d0641d",
+      "retainedBytes": 18759,
+      "retainedSha256": "35a6596188905a85d21d7d928bbb636e146dadd10c372762486a1c8541d0641d",
+      "modified": false
+    },
+    {
+      "path": "third_party/minhook/src/hde/hde64.h",
+      "bytes": 2637,
+      "upstreamSha256": "84063581e7e2f15262b789283669ecc0984f6497dd40c44ab7abdd7b90776249",
+      "retainedBytes": 2637,
+      "retainedSha256": "84063581e7e2f15262b789283669ecc0984f6497dd40c44ab7abdd7b90776249",
+      "modified": false
+    },
+    {
+      "path": "third_party/minhook/src/hde/pstdint.h",
+      "bytes": 1662,
+      "upstreamSha256": "604d1cdf45c5a95bc9cf1bbf39ca05ef83013541101d34971c5cd7577e3d5247",
+      "retainedBytes": 1662,
+      "retainedSha256": "604d1cdf45c5a95bc9cf1bbf39ca05ef83013541101d34971c5cd7577e3d5247",
+      "modified": false
+    },
+    {
+      "path": "third_party/minhook/src/hde/table64.h",
+      "bytes": 3577,
+      "upstreamSha256": "7b4d49f3733cbf9fb93e678cb6a408c6897bc9fcb33b94740eaded928617a4c1",
+      "retainedBytes": 3577,
+      "retainedSha256": "7b4d49f3733cbf9fb93e678cb6a408c6897bc9fcb33b94740eaded928617a4c1",
+      "modified": false
+    },
+    {
+      "path": "third_party/minhook/src/hook.c",
+      "bytes": 26645,
+      "upstreamSha256": "3060d3c42f03a2f11324cbee95d853071757ed0fe4b1bc9eb5f0d8fc9e346a37",
+      "retainedBytes": 26645,
+      "retainedSha256": "3060d3c42f03a2f11324cbee95d853071757ed0fe4b1bc9eb5f0d8fc9e346a37",
+      "modified": false
+    },
+    {
+      "path": "third_party/minhook/src/trampoline.c",
+      "bytes": 10902,
+      "upstreamSha256": "aee88d109365cbbd91184f9bfb06be529ff7954bd6536b5a4a017cd178427831",
+      "retainedBytes": 10902,
+      "retainedSha256": "aee88d109365cbbd91184f9bfb06be529ff7954bd6536b5a4a017cd178427831",
+      "modified": false
+    },
+    {
+      "path": "third_party/minhook/src/trampoline.h",
+      "bytes": 3795,
+      "upstreamSha256": "27426751dde36cdd8346469e61cdcca47950b1056a69f21cc63f4b41743faf6a",
+      "retainedBytes": 3795,
+      "retainedSha256": "27426751dde36cdd8346469e61cdcca47950b1056a69f21cc63f4b41743faf6a",
+      "modified": false
+    }
+  ],
+  "modifiedFiles": [
+    "build.ps1",
+    "src/config.hpp",
+    "src/launcher.cpp",
+    "src/phoenix_themes.cpp"
+  ],
+  "unchangedFiles": [
+    ".github/workflows/release.yml",
+    ".gitignore",
+    "LICENSE",
+    "README.ja.md",
+    "README.md",
+    "adapters/sunbird/phoenix-themes.js",
+    "src/d3d_theme_hook.hpp",
+    "src/theme_css.hpp",
+    "src/wallpaper_d3d.hpp",
+    "tests/test_themes.cpp",
+    "themes/catppuccin-mocha.theme.css",
+    "themes/dracula.theme.css",
+    "themes/emerald-oled.theme.css",
+    "themes/gruvbox-dark.theme.css",
+    "themes/nord.theme.css",
+    "themes/rose-pine.theme.css",
+    "themes/sakura-dark.theme.css",
+    "themes/tokyo-night.theme.css",
+    "third_party/minhook/LICENSE.txt",
+    "third_party/minhook/include/MinHook.h",
+    "third_party/minhook/src/buffer.c",
+    "third_party/minhook/src/buffer.h",
+    "third_party/minhook/src/hde/hde64.c",
+    "third_party/minhook/src/hde/hde64.h",
+    "third_party/minhook/src/hde/pstdint.h",
+    "third_party/minhook/src/hde/table64.h",
+    "third_party/minhook/src/hook.c",
+    "third_party/minhook/src/trampoline.c",
+    "third_party/minhook/src/trampoline.h"
+  ],
+  "hashDefinitions": {
+    "upstreamSha256": "SHA-256 of the file fetched from the exact upstream commit before modification",
+    "retainedSha256": "SHA-256 of the vendored file after BetterPheonix adaptation",
+    "modified": "Whether retainedSha256 differs from upstreamSha256"
+  }
+}

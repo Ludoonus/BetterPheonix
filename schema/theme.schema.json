@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BetterPheonix theme v1",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "name",
+    "colors",
+    "radiusScale",
+    "wallpaper",
+    "preview"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80,
+      "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+    },
+    "colors": {
+      "type": "object",
+      "required": [
+        "rail",
+        "sidebar",
+        "chat",
+        "elevated",
+        "accent",
+        "border",
+        "text",
+        "muted"
+      ],
+      "properties": {
+        "rail": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "sidebar": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "chat": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "elevated": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "accent": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "border": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "text": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "muted": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        }
+      }
+    },
+    "radiusScale": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 2
+    },
+    "wallpaper": {
+      "type": "object",
+      "required": [
+        "path",
+        "opacity",
+        "panelOpacity"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Local path. Studio accepts only imported project assets or empty."
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "panelOpacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "preview": {
+      "type": "object",
+      "required": [
+        "blur",
+        "density",
+        "fontSize"
+      ],
+      "properties": {
+        "blur": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 32
+        },
+        "density": {
+          "enum": [
+            "comfortable",
+            "compact"
+          ]
+        },
+        "fontSize": {
+          "type": "number",
+          "minimum": 12,
+          "maximum": 22
+        }
+      }
+    }
+  }
+}

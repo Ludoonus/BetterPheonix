@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "name": "Moss",
+  "colors": {
+    "rail": "#111915",
+    "sidebar": "#18221c",
+    "chat": "#202c24",
+    "elevated": "#2d3b30",
+    "accent": "#b0d6a2",
+    "border": "#405747",
+    "text": "#edf3e9",
+    "muted": "#a5b7a4"
+  },
+  "radiusScale": 1,
+  "wallpaper": {
+    "path": "",
+    "opacity": 0.45,
+    "panelOpacity": 0.82
+  },
+  "preview": {
+    "blur": 0,
+    "density": "comfortable",
+    "fontSize": 15
+  }
+}

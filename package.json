@@ -1,0 +1,21 @@
+{
+  "name": "betterpheonix",
+  "version": "0.1.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "repository": { "type": "git", "url": "git+https://github.com/Ludoonus/BetterPheonix.git" },
+  "homepage": "https://github.com/Ludoonus/BetterPheonix#readme",
+  "bugs": { "url": "https://github.com/Ludoonus/BetterPheonix/issues" },
+  "keywords": ["discord", "phoenix", "themes", "windows", "gpui", "client-mod"],
+  "type": "module",
+  "description": "Theme studio and native appearance groundwork for Discord Phoenix",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node scripts/cli.mjs studio",
+    "inspect": "node scripts/cli.mjs inspect",
+    "export": "node scripts/cli.mjs export",
+    "test": "node --test tests/*.test.mjs",
+    "check": "node scripts/check.mjs",
+    "smoke": "node scripts/smoke-studio.mjs"
+  }
+}
