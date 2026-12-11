@@ -67,7 +67,7 @@ Theme parseTheme(const std::string& document);
 
 class Model {
 public:
-    explicit Model(fs::path projectRoot);
+    explicit Model(fs::path projectRoot, fs::path installRoot = {});
     const fs::path& root() const noexcept;
     Theme load() const;
     std::string save(const Theme& theme);
@@ -79,6 +79,7 @@ public:
     void launchClient(const fs::path& executable, bool dryRun) const;
 private:
     fs::path root_;
+    fs::path installRoot_;
 };
 
 // Windows native decoding: enforce byte/pixel bounds, apply EXIF orientation,

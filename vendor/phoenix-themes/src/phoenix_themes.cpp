@@ -17,6 +17,7 @@
 #include "theme_css.hpp"
 #include "wallpaper_d3d.hpp"
 #include "d3d_theme_hook.hpp"
+#include "dcomp_theme_hook.hpp"
 
 namespace {
 
@@ -181,7 +182,7 @@ DWORD WINAPI NativeStatusWorkerProc(LPVOID) {
                 ",\"panelOpacity\":" + std::to_string(status.panelOpacity) + ",\"radiusScale\":" + std::to_string(status.radiusScale) +
                 ",\"radiusScope\":\"existing corners above 0.5 and below 24 pixels\",\"panelOpacityScope\":\"matching panels; structural backdrop clear\",\"imageRequested\":" + (status.imageRequested ? "true" : "false") +
                 ",\"imageLoaded\":" + (status.imageLoaded ? "true" : "false") + ",\"retainedPreviousImage\":" + (status.retainedPreviousImage ? "true" : "false") +
-                ",\"imageWidth\":" + std::to_string(status.width) + ",\"imageHeight\":" + std::to_string(status.height) + ",\"resourceGeneration\":" + std::to_string(status.resourceGeneration) + "},\"frameDiagnostics\":" + phoenix_d3d::PresentationDiagnosticsJson() + "}\n";
+                ",\"imageWidth\":" + std::to_string(status.width) + ",\"imageHeight\":" + std::to_string(status.height) + ",\"resourceGeneration\":" + std::to_string(status.resourceGeneration) + "},\"frameDiagnostics\":" + phoenix_d3d::PresentationDiagnosticsJson() + ",\"compositionDiagnostics\":" + phoenix_dcomp::DiagnosticsJson() + "}\n";
             WriteStatusAtomically(statusPath, json);
         }
         Sleep(350);
@@ -1171,6 +1172,20 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
         WriteLog(factoryLog);
         snprintf(factoryLog,sizeof(factoryLog),"DXGI factory2 IAT: patched=%d original=%d targetInstalled=%d error=%lu",factory2Patched ? 1 : 0,factory2Original ? 1 : 0,factory2Target ? 1 : 0,static_cast<unsigned long>(factory2Error));
         WriteLog(factoryLog);
+
+        bool compositionTarget1=false,compositionTarget3=false;
+        SetLastError(ERROR_SUCCESS);
+        const bool compositionPatched1=PatchIatFunction(mainMod,"dcomp.dll","DCompositionCreateDevice",phoenix_dcomp::GetCreateDeviceHookPtr(),phoenix_dcomp::GetCreateDeviceOrigSlot(),&compositionTarget1);
+        const DWORD compositionError1=compositionPatched1?ERROR_SUCCESS:GetLastError();
+        SetLastError(ERROR_SUCCESS);
+        const bool compositionPatched3=PatchIatFunction(mainMod,"dcomp.dll","DCompositionCreateDevice3",phoenix_dcomp::GetCreateDevice3HookPtr(),phoenix_dcomp::GetCreateDevice3OrigSlot(),&compositionTarget3);
+        const DWORD compositionError3=compositionPatched3?ERROR_SUCCESS:GetLastError();
+        phoenix_dcomp::RecordIatPatch(1,compositionPatched1,compositionError1,*phoenix_dcomp::GetCreateDeviceOrigSlot()!=nullptr,compositionTarget1);
+        phoenix_dcomp::RecordIatPatch(3,compositionPatched3,compositionError3,*phoenix_dcomp::GetCreateDevice3OrigSlot()!=nullptr,compositionTarget3);
+
+        // DirectComposition path: acknowledge the frame after EndDraw so the
+        // status worker reaches "presented" without a swapchain Present call.
+        phoenix_dcomp::SetFrameEndCallback(&phoenix_d3d::AcknowledgeCompositionFrame);
 
         if (phoenix_themes::GetEnvVar(L"PHOENIX_THEMES_NO_WATCHER").empty()) {
             g_statusThread = CreateThread(nullptr, 0, NativeStatusWorkerProc, nullptr, 0, nullptr);

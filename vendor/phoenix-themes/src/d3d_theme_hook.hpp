@@ -19,6 +19,7 @@
 #include "../third_party/minhook/include/MinHook.h"
 #include "theme_css.hpp"
 #include "wallpaper_d3d.hpp"
+#include "lease.hpp"
 
 namespace phoenix_d3d {
 
@@ -29,7 +30,7 @@ namespace phoenix_d3d {
 // ID3D11DeviceContext1: [132] ClearView
 // ID3D10Multithread:    [5] SetMultithreadProtected
 // IDXGIFactory:         [10] CreateSwapChain
-// IDXGIFactory2..7:     [15] CreateSwapChainForHwnd, [24] CreateSwapChainForComposition
+// IDXGIFactory2..7:     [15] ForHwnd, [16] ForCoreWindow, [24] ForComposition
 // IDXGISwapChain:       [8] Present
 constexpr size_t kIdxDevCreateBuffer = 3;
 constexpr size_t kIdxDevCreateVertexShader = 12;
@@ -45,6 +46,7 @@ constexpr size_t kIdxCtx1ClearView = 132;
 constexpr size_t kIdxMtSetMultithreadProtected = 5;
 constexpr size_t kIdxFactoryCreateSwapChain = 10;
 constexpr size_t kIdxFactoryCreateSwapChainForHwnd = 15;
+constexpr size_t kIdxFactoryCreateSwapChainForCoreWindow = 16;
 constexpr size_t kIdxFactoryCreateSwapChainForComposition = 24;
 constexpr size_t kIdxSwapChainPresent = 8;
 constexpr size_t kIdxSwapChainPresent1 = 22;
@@ -135,6 +137,8 @@ using PFN_CreateSwapChain = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory*, IUnknown*
 using PFN_CreateSwapChainForHwnd = HRESULT(STDMETHODCALLTYPE*)(
     IDXGIFactory2*, IUnknown*, HWND, const DXGI_SWAP_CHAIN_DESC1*,
     const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*, IDXGISwapChain1**);
+using PFN_CreateSwapChainForCoreWindow = HRESULT(STDMETHODCALLTYPE*)(
+    IDXGIFactory2*, IUnknown*, IUnknown*, const DXGI_SWAP_CHAIN_DESC1*, IDXGIOutput*, IDXGISwapChain1**);
 using PFN_CreateSwapChainForComposition = HRESULT(STDMETHODCALLTYPE*)(
     IDXGIFactory2*, IUnknown*, const DXGI_SWAP_CHAIN_DESC1*, IDXGIOutput*, IDXGISwapChain1**);
 using PFN_CreateSwapChainForCompositionSurfaceHandle = HRESULT(STDMETHODCALLTYPE*)(
@@ -158,6 +162,7 @@ struct DevOrigVtbl {
 struct FactoryOrigVtbl {
     PFN_CreateSwapChain createLegacy = nullptr;
     PFN_CreateSwapChainForHwnd createForHwnd = nullptr;
+    PFN_CreateSwapChainForCoreWindow createForCoreWindow = nullptr;
     PFN_CreateSwapChainForComposition createForComp = nullptr;
     bool legacyAttempted = false;
     bool modernAttempted = false;
@@ -257,11 +262,12 @@ struct RenderTargetDiagnostic {
     ID3D11Resource* identity = nullptr; // Diagnostic key only; never dereferenced after sampling.
     UINT width = 0, height = 0, format = 0;
     DXGI_USAGE usage = 0;
-    HRESULT usageHr = E_NOINTERFACE;
+    HRESULT usageHr = E_NOINTERFACE, parentHr = E_NOINTERFACE;
+    bool parentSwapchain = false;
 };
 inline std::array<RenderTargetDiagnostic, 8> g_renderTargetDiagnostics{};
 inline size_t g_renderTargetDiagnosticCount = 0; // Protected by g_d3dLock.
-inline std::atomic<uint64_t> g_quadDrawChecks{0}, g_quadDrawCurrent{0};
+inline std::atomic<uint64_t> g_quadDrawChecks{0}, g_quadDrawCurrent{0}, g_coreWindowCalls{0}, g_coreWindowChains{0};
 inline std::atomic<const char*> g_frameWaitReason{"no-native-present"};
 struct FrameEvidence { uint64_t quad = 0, wallpaper = 0, image = 0, imageRevision = 0; int imageError = 0; HRESULT imageHr = S_OK; };
 inline std::unordered_map<ID3D11Resource*, FrameEvidence> g_frameEvidence;
@@ -285,6 +291,7 @@ inline void Log(const std::string& msg) {
 }
 
 inline void HookContextMethods(ID3D11DeviceContext* ctx);
+inline void HookSwapChainVtable(IDXGISwapChain* sc);
 
 inline void EnsureMinHookLocked() {
     if (!g_mhInitialized) {
@@ -914,7 +921,17 @@ inline void SampleQuadRenderTarget(ID3D11Resource* resource) {
     }
     IDXGIResource* dxgi = nullptr;
     sample.usageHr = resource->QueryInterface(__uuidof(IDXGIResource),reinterpret_cast<void**>(&dxgi));
-    if (SUCCEEDED(sample.usageHr) && dxgi) { sample.usageHr = dxgi->GetUsage(&sample.usage); dxgi->Release(); }
+    if (SUCCEEDED(sample.usageHr) && dxgi) {
+        sample.usageHr = dxgi->GetUsage(&sample.usage);
+        IDXGISwapChain* parent = nullptr;
+        sample.parentHr = dxgi->GetParent(__uuidof(IDXGISwapChain),reinterpret_cast<void**>(&parent));
+        sample.parentSwapchain = SUCCEEDED(sample.parentHr) && parent;
+        // Only an actual COM parent grants swapchain identity. Usage flags and
+        // texture dimensions alone never authorize wallpaper/presentation.
+        if (sample.parentSwapchain) HookSwapChainVtable(parent);
+        if (parent) parent->Release();
+        dxgi->Release();
+    }
     AcquireSRWLockExclusive(&g_d3dLock);
     bool duplicate = false;
     for (size_t i = 0; i < g_renderTargetDiagnosticCount; ++i) if (g_renderTargetDiagnostics[i].identity == resource) duplicate = true;
@@ -974,8 +991,9 @@ inline void HandleClearRtvCommon(
     HookDepthGuard guard;
     origFn(self, pRtv, colorRGBA);
     if (pRtv && phoenix_wallpaper::HasLoadedWallpaper()) {
-        // ONLY draw the wallpaper onto a real IDXGISwapChain backbuffer — NEVER onto
-        // offscreen scroll/layer/blur/path render targets!
+        // Draw the wallpaper onto a real IDXGISwapChain backbuffer OR onto the
+        // active DirectComposition BeginDraw lease texture — never onto offscreen
+        // scroll/layer/blur/path render targets.
         ID3D11Resource* res = nullptr;
         pRtv->GetResource(&res);
         bool isSwapChainBackBuf = false;
@@ -991,6 +1009,17 @@ inline void HandleClearRtvCommon(
             uint64_t drawnImage = 0; phoenix_wallpaper::RenderResult outcome;
             const bool drawn = phoenix_wallpaper::RenderWallpaperToRtv(self, pRtv, theme, wpOpacity, nullptr, 0, &drawnImage, &outcome);
             RecordWallpaperDraw(pRtv, theme, drawn, drawnImage, outcome);
+        } else if (res) {
+            const auto lease = phoenix_lease::Get();
+            if (lease.active && lease.resource == res) {
+                phoenix_wallpaper::SurfaceUpdate update{ lease.logicalWidth, lease.logicalHeight, lease.rect, lease.offset };
+                float wpOpacity = 0.35f;
+                phoenix_theme::Theme theme = GetActiveThemeSnapshot(&wpOpacity);
+                uint64_t drawnImage = 0; phoenix_wallpaper::RenderResult outcome;
+                const bool drawn = phoenix_wallpaper::RenderWallpaperToRtv(self, pRtv, theme, wpOpacity, nullptr, 0, &drawnImage, &outcome, &update);
+                RecordWallpaperDraw(pRtv, theme, drawn, drawnImage, outcome);
+                if (drawn) phoenix_lease::MarkWallpaperDrawn();
+            }
         }
     }
 }
@@ -1030,6 +1059,17 @@ inline void HandleClearViewCommon(
                 uint64_t drawnImage = 0; phoenix_wallpaper::RenderResult outcome;
                 const bool drawn = phoenix_wallpaper::RenderWallpaperToRtv(self, rtv, theme, wpOpacity, pRects, numRects, &drawnImage, &outcome);
                 RecordWallpaperDraw(rtv, theme, drawn, drawnImage, outcome);
+            } else if (res) {
+                const auto lease = phoenix_lease::Get();
+                if (lease.active && lease.resource == res) {
+                    phoenix_wallpaper::SurfaceUpdate update{ lease.logicalWidth, lease.logicalHeight, lease.rect, lease.offset };
+                    float wpOpacity = 0.35f;
+                    phoenix_theme::Theme theme = GetActiveThemeSnapshot(&wpOpacity);
+                    uint64_t drawnImage = 0; phoenix_wallpaper::RenderResult outcome;
+                    const bool drawn = phoenix_wallpaper::RenderWallpaperToRtv(self, rtv, theme, wpOpacity, pRects, numRects, &drawnImage, &outcome, &update);
+                    RecordWallpaperDraw(rtv, theme, drawn, drawnImage, outcome);
+                    if (drawn) phoenix_lease::MarkWallpaperDrawn();
+                }
             }
             rtv->Release();
         }
@@ -1431,6 +1471,23 @@ inline void AcknowledgeFrame(IDXGISwapChain* swapchain, ID3D11Resource* buffer, 
         g_presentErrorGeneration.store(0); g_primaryImageErrorGeneration.store(0); g_frameWaitReason.store("presented"); g_presentedGeneration.store(generation);
     }
 }
+// Composition-path frame receipt: called from the DirectComposition EndDraw
+// hook (render thread) after a successful EndDraw. The wallpaper was drawn
+// into the lease texture during this frame when wallpaperDrawn is true.
+inline void AcknowledgeCompositionFrame(bool wallpaperDrawn) {
+    const uint64_t generation = g_generation.load();
+    if (!generation) return;
+    const HWND selected = g_statusWindow.load();
+    if (!selected) { g_frameWaitReason.store("no-selected-window"); return; }
+    DWORD owner = 0; GetWindowThreadProcessId(selected, &owner); RECT bounds{};
+    if (owner != GetCurrentProcessId() || !IsWindowVisible(selected) || IsIconic(selected) ||
+        !GetClientRect(selected, &bounds) || bounds.right <= 0 || bounds.bottom <= 0) return;
+    if (g_requiresWallpaper.load() && !wallpaperDrawn) { g_frameWaitReason.store("no-current-wallpaper-draw"); return; }
+    g_presentErrorGeneration.store(0);
+    g_primaryImageErrorGeneration.store(0);
+    g_frameWaitReason.store("presented-composition");
+    g_presentedGeneration.store(generation);
+}
 inline ID3D11Resource* CaptureBackbuffer(IDXGISwapChain* swapchain) {
     ID3D11Texture2D* texture = nullptr;
     swapchain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&texture));
@@ -1546,6 +1603,23 @@ inline HRESULT STDMETHODCALLTYPE Hooked_CreateSwapChainForHwnd(
     return hr;
 }
 
+inline HRESULT STDMETHODCALLTYPE Hooked_CreateSwapChainForCoreWindow(
+    IDXGIFactory2* self, IUnknown* device, IUnknown* window, const DXGI_SWAP_CHAIN_DESC1* description,
+    IDXGIOutput* output, IDXGISwapChain1** swapchain) {
+    g_coreWindowCalls.fetch_add(1);
+    const auto table = *reinterpret_cast<void***>(self); PFN_CreateSwapChainForCoreWindow original = nullptr;
+    AcquireSRWLockShared(&g_d3dLock);
+    const auto found = g_factoryOrigs.find(table);
+    if (found != g_factoryOrigs.end()) original = found->second.createForCoreWindow;
+    ReleaseSRWLockShared(&g_d3dLock);
+    if (!original) return E_FAIL;
+    const HRESULT result = original(self,device,window,description,output,swapchain);
+    if (SUCCEEDED(result) && swapchain && *swapchain) { g_coreWindowChains.fetch_add(1); HookSwapChainVtable(*swapchain); }
+    // CoreWindow is an IUnknown, never an HWND. Existing presentation checks
+    // still require a verified selected-window association.
+    return result;
+}
+
 inline HRESULT STDMETHODCALLTYPE Hooked_CreateSwapChainForComposition(
     IDXGIFactory2* self, IUnknown* pDevice, const DXGI_SWAP_CHAIN_DESC1* pDesc,
     IDXGIOutput* pRestrictToOutput, IDXGISwapChain1** ppSwapChain) {
@@ -1576,15 +1650,19 @@ inline void HookDxgiFactoryTable(IUnknown* factory, bool modern = true) {
         else { void* previous = nullptr; const bool patched = PatchSlot(vtbl,kIdxFactoryCreateSwapChain,reinterpret_cast<void*>(&Hooked_CreateSwapChain),previous);
             if (patched) orig.createLegacy = reinterpret_cast<PFN_CreateSwapChain>(previous); else succeeded = false; }
     }
-    // Base Factory/Factory1 tables are shorter. Read slots15/24 only after a
+    // Base Factory/Factory1 tables are shorter. Read slots15/16/24 only after a
     // successful QueryInterface for a Factory2-or-newer interface.
     if (modern && !orig.modernAttempted) {
         attempted = true; orig.modernAttempted = true;
         orig.createForHwnd = reinterpret_cast<PFN_CreateSwapChainForHwnd>(vtbl[kIdxFactoryCreateSwapChainForHwnd]);
+        orig.createForCoreWindow = reinterpret_cast<PFN_CreateSwapChainForCoreWindow>(vtbl[kIdxFactoryCreateSwapChainForCoreWindow]);
         orig.createForComp = reinterpret_cast<PFN_CreateSwapChainForComposition>(vtbl[kIdxFactoryCreateSwapChainForComposition]);
         if (!orig.createForHwnd || orig.createForHwnd == &Hooked_CreateSwapChainForHwnd) { orig.createForHwnd = nullptr; succeeded = false; }
         else { void* previous = nullptr; const bool patched = PatchSlot(vtbl,kIdxFactoryCreateSwapChainForHwnd,reinterpret_cast<void*>(&Hooked_CreateSwapChainForHwnd),previous);
             if (patched) orig.createForHwnd = reinterpret_cast<PFN_CreateSwapChainForHwnd>(previous); else succeeded = false; }
+        if (!orig.createForCoreWindow || orig.createForCoreWindow == &Hooked_CreateSwapChainForCoreWindow) { orig.createForCoreWindow = nullptr; succeeded = false; }
+        else { void* previous = nullptr; const bool patched = PatchSlot(vtbl,kIdxFactoryCreateSwapChainForCoreWindow,reinterpret_cast<void*>(&Hooked_CreateSwapChainForCoreWindow),previous);
+            if (patched) orig.createForCoreWindow = reinterpret_cast<PFN_CreateSwapChainForCoreWindow>(previous); else succeeded = false; }
         if (!orig.createForComp || orig.createForComp == &Hooked_CreateSwapChainForComposition) { orig.createForComp = nullptr; succeeded = false; }
         else { void* previous = nullptr; const bool patched = PatchSlot(vtbl,kIdxFactoryCreateSwapChainForComposition,reinterpret_cast<void*>(&Hooked_CreateSwapChainForComposition),previous);
             if (patched) orig.createForComp = reinterpret_cast<PFN_CreateSwapChainForComposition>(previous); else succeeded = false; }
@@ -1648,8 +1726,9 @@ inline void RecordOriginalFactoryInterface(REFIID requested, IUnknown* returned)
     AcquireSRWLockShared(&g_d3dLock);
     const auto found = g_factoryOrigs.find(table); const bool recorded = found != g_factoryOrigs.end();
     bool complete = recorded && found->second.createLegacy && table[kIdxFactoryCreateSwapChain] == reinterpret_cast<void*>(&Hooked_CreateSwapChain);
-    if (complete && level >= 2) complete = found->second.createForHwnd && found->second.createForComp &&
+    if (complete && level >= 2) complete = found->second.createForHwnd && found->second.createForCoreWindow && found->second.createForComp &&
         table[kIdxFactoryCreateSwapChainForHwnd] == reinterpret_cast<void*>(&Hooked_CreateSwapChainForHwnd) &&
+        table[kIdxFactoryCreateSwapChainForCoreWindow] == reinterpret_cast<void*>(&Hooked_CreateSwapChainForCoreWindow) &&
         table[kIdxFactoryCreateSwapChainForComposition] == reinterpret_cast<void*>(&Hooked_CreateSwapChainForComposition);
     g_originalFactoryRecorded.store(recorded); g_originalFactoryFullyHooked.store(complete);
     ReleaseSRWLockShared(&g_d3dLock);
@@ -1785,6 +1864,7 @@ inline std::string PresentationDiagnosticsJson() {
         const auto& sample = samples[i];
         targets += "{\"id\":" + std::to_string(i + 1) + ",\"width\":" + std::to_string(sample.width) + ",\"height\":" + std::to_string(sample.height) + ",\"format\":" + std::to_string(sample.format) +
             ",\"usage\":" + std::to_string(sample.usage) + ",\"usageHRESULT\":" + std::to_string(static_cast<unsigned long>(sample.usageHr)) +
+            ",\"parentHRESULT\":" + std::to_string(static_cast<unsigned long>(sample.parentHr)) + ",\"parentSwapchain\":" + (sample.parentSwapchain ? "true" : "false") +
             ",\"backBuffer\":" + (SUCCEEDED(sample.usageHr) && (sample.usage & DXGI_USAGE_BACK_BUFFER) ? "true" : "false") + "}";
     }
     targets += ']';
@@ -1804,6 +1884,7 @@ inline std::string PresentationDiagnosticsJson() {
         ",\"factory1IatTargetInstalled\":" + (detail::g_factory1Iat.targetInstalled.load() ? "true" : "false") + ",\"factory2IatTargetInstalled\":" + (detail::g_factory2Iat.targetInstalled.load() ? "true" : "false") +
         ",\"hwndSwapchains\":" + std::to_string(detail::g_hwndChains.load()) + ",\"compositionSwapchains\":" + std::to_string(detail::g_compositionChains.load()) +
         ",\"legacySwapchains\":" + std::to_string(detail::g_legacyChains.load()) +
+        ",\"coreWindowCreateCalls\":" + std::to_string(detail::g_coreWindowCalls.load()) + ",\"coreWindowSwapchains\":" + std::to_string(detail::g_coreWindowChains.load()) +
         ",\"selectedWindow\":" + (detail::g_statusWindow.load() ? "true" : "false") + ",\"waitReason\":\"" + detail::g_frameWaitReason.load() + "\"}";
 }
 inline bool HasPresented(uint64_t generation) { return generation && detail::g_presentedGeneration.load() == generation; }
@@ -1820,5 +1901,8 @@ inline void* GetCreateDxgiFactory1HookPtr() { return reinterpret_cast<void*>(&de
 inline void** GetCreateDxgiFactory1OrigSlot() { return reinterpret_cast<void**>(&detail::g_origCreateDXGIFactory1); }
 inline void* GetCreateDxgiFactory2HookPtr() { return reinterpret_cast<void*>(&detail::Hooked_CreateDXGIFactory2); }
 inline void** GetCreateDxgiFactory2OrigSlot() { return reinterpret_cast<void**>(&detail::g_origCreateDXGIFactory2); }
+// DirectComposition frame receipt (called from the EndDraw hook via the
+// frame-end callback registered in the renderer bootstrap).
+inline void AcknowledgeCompositionFrame(bool wallpaperDrawn) { detail::AcknowledgeCompositionFrame(wallpaperDrawn); }
 
 } // namespace phoenix_d3d

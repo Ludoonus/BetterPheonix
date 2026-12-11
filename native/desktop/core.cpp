@@ -266,6 +266,32 @@ fs::path executableDirectory() {
     if (!length || length >= buffer.size()) return {};
     return fs::path(std::wstring(buffer.data(), length)).parent_path();
 }
+struct RendererFiles {
+    fs::path launcher;
+    fs::path dll;
+};
+RendererFiles rendererFiles(const fs::path& workspace, const fs::path& installRoot) {
+    const auto inspect = [](const fs::path& directory) -> RendererFiles {
+        const auto launcher = directory / L"betterphoenix-native.exe";
+        const auto dll = directory / L"phoenix-themes.dll";
+        if (!fileExists(launcher) && !fileExists(dll)) return {};
+        if (!fileExists(launcher) || !fileExists(dll))
+            throw std::runtime_error("The bundled native renderer is incomplete. Extract the complete BetterPhoenix ZIP; betterphoenix-native.exe and phoenix-themes.dll must stay together in " + utf8(directory.wstring()) + ".");
+        return { fs::canonical(launcher), fs::canonical(dll) };
+    };
+    auto bundled = inspect(installRoot);
+    if (!bundled.launcher.empty()) return bundled;
+    // Only a source checkout can supply build outputs. A portable data directory
+    // contains settings and themes, never executable discovery candidates.
+    if (fileExists(workspace / L"package.json") && fileExists(workspace / L"schema" / L"theme.schema.json")) {
+        for (const auto& directory : { workspace / L"build" / L"desktop" / L"dist", workspace / L"build" / L"native" / L"m0" / L"dist", workspace / L"build" / L"native" / L"dist" }) {
+            auto sourceBuild = inspect(directory);
+            if (!sourceBuild.launcher.empty()) return sourceBuild;
+        }
+        throw std::runtime_error("The source checkout has no native renderer build. Build the desktop distribution, or use the complete precompiled BetterPhoenix ZIP.");
+    }
+    throw std::runtime_error("The bundled native renderer is missing. Extract the complete BetterPhoenix ZIP and run betterphoenix.exe beside betterphoenix-native.exe and phoenix-themes.dll.");
+}
 struct NativeHandle {
     HANDLE value = nullptr;
     NativeHandle() = default;
@@ -387,7 +413,7 @@ Theme parseTheme(const std::string& document) {
     });
 }
 
-Model::Model(fs::path projectRoot) : root_(fs::canonical(std::move(projectRoot))) {
+Model::Model(fs::path projectRoot, fs::path installRoot) : root_(fs::canonical(std::move(projectRoot))), installRoot_(fs::canonical(installRoot.empty() ? executableDirectory() : std::move(installRoot))) {
     if (!fs::is_directory(root_)) throw std::runtime_error("Choose an existing project workspace directory.");
     checkedPath(root_, root_ / L".local"); checkedPath(root_, root_ / L"exports");
 }
@@ -511,15 +537,10 @@ void Model::launchClient(const fs::path& executable, bool dryRun) const {
     if (!executable.is_absolute() || !candidateName(executable)) throw std::runtime_error("Select the absolute native Discord executable path from the inventory.");
     const auto client = classify(executable);
     if (!client.x64 || client.kind != L"native-candidate") throw std::runtime_error("Select an x64 native Phoenix payload, not Electron or the installation bootstrap.");
-    const auto self = executableDirectory();
-    fs::path launcher;
-    for (const auto& candidate : { self / L"betterphoenix-native.exe", root_ / L"build" / L"desktop" / L"dist" / L"betterphoenix-native.exe", root_ / L"build" / L"native" / L"m0" / L"dist" / L"betterphoenix-native.exe", root_ / L"build" / L"native" / L"dist" / L"betterphoenix-native.exe" }) {
-        if (fileExists(candidate)) { launcher = fs::canonical(candidate); break; }
-    }
-    if (launcher.empty()) throw std::runtime_error("Build the native renderer before launching Phoenix.");
+    const auto renderer = rendererFiles(root_, installRoot_);
     const auto data = root_ / L".local" / L"native";
     if (!fileExists(data / L"config.json")) Model(root_).save(load());
-    std::wstring command = quote(launcher.wstring()) + L" --discord-path " + quote(client.executable.wstring()) + L" --data-dir " + quote(data.wstring());
+    std::wstring command = quote(renderer.launcher.wstring()) + L" --discord-path " + quote(client.executable.wstring()) + L" --data-dir " + quote(data.wstring()) + L" --dll-path " + quote(renderer.dll.wstring());
     if (dryRun) command += L" --dry-run";
     SECURITY_ATTRIBUTES security{ sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE };
     NativeHandle read, write;
@@ -533,7 +554,7 @@ void Model::launchClient(const fs::path& executable, bool dryRun) const {
     startup.StartupInfo.hStdInput = input.value; startup.StartupInfo.hStdOutput = write.value; startup.StartupInfo.hStdError = write.value;
     startup.lpAttributeList = inherited.attributes;
     PROCESS_INFORMATION process{};
-    const BOOL created = CreateProcessW(launcher.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, root_.c_str(), &startup.StartupInfo, &process);
+    const BOOL created = CreateProcessW(renderer.launcher.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, renderer.launcher.parent_path().c_str(), &startup.StartupInfo, &process);
     write.reset(); input.reset();
     if (!created) throw std::runtime_error("The native launcher could not be started.");
     NativeHandle child(process.hProcess);

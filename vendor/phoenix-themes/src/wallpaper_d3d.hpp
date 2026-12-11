@@ -3,6 +3,9 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d11_1.h>
+#include <algorithm>
+#include <climits>
 #include <d3dcompiler.h>
 #include <wincodec.h>
 #include <cmath>
@@ -17,6 +20,36 @@
 #include "theme_css.hpp"
 
 namespace phoenix_wallpaper {
+
+// The logical surface rectangle and returned atlas offset belong to one
+// successful DirectComposition BeginDraw/EndDraw lease, not to the texture.
+struct SurfaceUpdate {
+    UINT width = 0, height = 0;
+    RECT rect{};
+    POINT offset{};
+};
+struct SurfaceMapping {
+    D3D11_RECT clip{};
+    float scaleX = 1, scaleY = 1, offsetX = 0, offsetY = 0;
+};
+inline bool MapSurfaceUpdate(const SurfaceUpdate& update, UINT textureWidth, UINT textureHeight, SurfaceMapping& mapping) {
+    mapping = {};
+    if (!update.width || !update.height || !textureWidth || !textureHeight ||
+        update.width > INT_MAX || update.height > INT_MAX || textureWidth > INT_MAX || textureHeight > INT_MAX ||
+        update.rect.left < 0 || update.rect.top < 0 || update.rect.right > static_cast<LONG>(update.width) ||
+        update.rect.bottom > static_cast<LONG>(update.height) || update.rect.right <= update.rect.left || update.rect.bottom <= update.rect.top) return false;
+    const int64_t left = update.offset.x, top = update.offset.y;
+    const int64_t right = left + static_cast<int64_t>(update.rect.right) - update.rect.left;
+    const int64_t bottom = top + static_cast<int64_t>(update.rect.bottom) - update.rect.top;
+    if (left < 0 || top < 0 || right > textureWidth || bottom > textureHeight) return false;
+    mapping.clip = {static_cast<LONG>(left), static_cast<LONG>(top), static_cast<LONG>(right), static_cast<LONG>(bottom)};
+    if (mapping.clip.right <= mapping.clip.left || mapping.clip.bottom <= mapping.clip.top) return false;
+    mapping.scaleX = static_cast<float>(textureWidth) / static_cast<float>(update.width);
+    mapping.scaleY = static_cast<float>(textureHeight) / static_cast<float>(update.height);
+    mapping.offsetX = static_cast<float>(static_cast<int64_t>(update.rect.left) - left) / static_cast<float>(update.width);
+    mapping.offsetY = static_cast<float>(static_cast<int64_t>(update.rect.top) - top) / static_cast<float>(update.height);
+    return true;
+}
 
 struct DecodedImage {
     uint64_t version = 0;
@@ -34,6 +67,7 @@ struct DeviceWallpaperState {
     ID3D11DepthStencilState* depthDisabled = nullptr;
     ID3D11RasterizerState* rastNoCull = nullptr;
     ID3D11RasterizerState* rastScissor = nullptr;
+    ID3DDeviceContextState* isolatedState = nullptr;
 
     ID3D11Texture2D* tex = nullptr;
     ID3D11ShaderResourceView* srvUnorm = nullptr;
@@ -54,6 +88,7 @@ struct DeviceWallpaperState {
     }
 
     void ReleasePipeline() {
+        if (isolatedState) { isolatedState->Release(); isolatedState = nullptr; }
         if (vs) { vs->Release(); vs = nullptr; }
         if (ps) { ps->Release(); ps = nullptr; }
         if (cb) { cb->Release(); cb = nullptr; }
@@ -75,7 +110,9 @@ struct WallpaperCB {
     float bgG;
     float bgB;
     float opacity;
+    float uvScaleX, uvScaleY, uvOffsetX, uvOffsetY;
 };
+static_assert(sizeof(WallpaperCB) % 16 == 0, "HLSL constant buffer alignment");
 
 using PFN_D3DCompile = HRESULT(WINAPI*)(
     LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*,
@@ -95,6 +132,34 @@ inline float SrgbToLinear(float c) {
     c = phoenix_theme::Clamp01(c);
     return (c <= 0.04045f) ? (c / 12.92f) : powf((c + 0.055f) / 1.055f, 2.4f);
 }
+
+// Swap all ordinary D3D pipeline bindings, including class instances, UAVs,
+// predication and constant-buffer ranges. Active asynchronous queries remain
+// active by the API contract. Never retain an atlas RTV past EndDraw.
+class ContextStateScope {
+    ID3D11DeviceContext1* context_ = nullptr;
+    ID3DDeviceContextState* previous_ = nullptr;
+public:
+    bool Begin(ID3D11DeviceContext* context, ID3DDeviceContextState* isolated) {
+        if (!context || !isolated || context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return false;
+        if (FAILED(context->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&context_))) || !context_) return false;
+        context_->SwapDeviceContextState(isolated, &previous_);
+        if (!previous_) return false;
+        context_->ClearState();
+        return true;
+    }
+    ~ContextStateScope() {
+        if (context_) {
+            context_->ClearState();
+            context_->SwapDeviceContextState(previous_, nullptr);
+            if (previous_) previous_->Release();
+            context_->Release();
+        }
+    }
+    ContextStateScope() = default;
+    ContextStateScope(const ContextStateScope&) = delete;
+    ContextStateScope& operator=(const ContextStateScope&) = delete;
+};
 
 inline PFN_D3DCompile ResolveD3DCompile() {
     static const PFN_D3DCompile fn = []() -> PFN_D3DCompile {
@@ -123,6 +188,7 @@ inline const CompiledWallpaperShaders& GetCompiledShaders() {
 cbuffer WallpaperCB : register(b0) {
     float4 texAndVp;   // xy = tex size, zw = viewport size
     float4 bgAndAlpha; // rgb = base bg color, a = wallpaper opacity
+    float4 logicalUv;  // xy = atlas-to-surface scale, zw = logical origin
 };
 Texture2D g_tex : register(t0);
 SamplerState g_samp : register(s0);
@@ -140,10 +206,23 @@ VSOut VSMain(uint id : SV_VertexID) {
     return o;
 }
 
+// Premultiply each texel before interpolation. Sampling straight RGBA first
+// darkens transparent edges; typed SRGB views still decode in the chosen space.
+float4 PremultipliedTexel(int2 position) {
+    int2 last = int2(texAndVp.xy) - 1;
+    float4 value = g_tex.Load(int3(clamp(position, int2(0, 0), last), 0));
+    return float4(value.rgb * saturate(value.a), saturate(value.a));
+}
+float4 SamplePremultiplied(float2 uv) {
+    float2 position = uv * texAndVp.xy - 0.5;
+    int2 corner = int2(floor(position)); float2 weight = frac(position);
+    return lerp(lerp(PremultipliedTexel(corner), PremultipliedTexel(corner + int2(1, 0)), weight.x),
+                lerp(PremultipliedTexel(corner + int2(0, 1)), PremultipliedTexel(corner + int2(1, 1)), weight.x), weight.y);
+}
 float4 PSMain(VSOut inp) : SV_Target {
     float texAspect = texAndVp.x / max(texAndVp.y, 1.0);
     float vpAspect  = texAndVp.z / max(texAndVp.w, 1.0);
-    float2 uv = inp.uv;
+    float2 uv = inp.uv * logicalUv.xy + logicalUv.zw;
     if (vpAspect > texAspect) {
         float scale = texAspect / vpAspect;
         uv.y = (uv.y - 0.5) * scale + 0.5;
@@ -151,8 +230,9 @@ float4 PSMain(VSOut inp) : SV_Target {
         float scale = vpAspect / texAspect;
         uv.x = (uv.x - 0.5) * scale + 0.5;
     }
-    float4 sampleCol = g_tex.Sample(g_samp, uv);
-    float3 blended = lerp(bgAndAlpha.rgb, sampleCol.rgb, saturate(bgAndAlpha.a) * saturate(sampleCol.a));
+    float4 sampleCol = SamplePremultiplied(uv);
+    float opacity = saturate(bgAndAlpha.a);
+    float3 blended = opacity * sampleCol.rgb + (1.0 - opacity * sampleCol.a) * bgAndAlpha.rgb;
     return float4(blended, 1.0);
 }
 )";
@@ -233,6 +313,17 @@ inline bool EnsurePipeline(ID3D11Device* dev, DeviceWallpaperState& st, const Co
         }
     }
 
+    if (SUCCEEDED(hr)) {
+        ID3D11Device1* device1 = nullptr;
+        hr = dev->QueryInterface(__uuidof(ID3D11Device1), reinterpret_cast<void**>(&device1));
+        if (SUCCEEDED(hr) && device1) {
+            const auto level = dev->GetFeatureLevel(); D3D_FEATURE_LEVEL chosen{};
+            const UINT flags = dev->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED : 0;
+            hr = device1->CreateDeviceContextState(flags, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device), &chosen, &st.isolatedState);
+            if (SUCCEEDED(hr) && (chosen != level || !st.isolatedState)) hr = E_FAIL;
+            device1->Release();
+        } else if (SUCCEEDED(hr)) hr = E_NOINTERFACE;
+    }
     if (SUCCEEDED(hr)) {
         st.pipelineReady = true;
         return true;
@@ -356,7 +447,8 @@ inline bool RenderWallpaperToRtv(ID3D11DeviceContext* ctx,
                                  const phoenix_theme::Theme& theme,
                                  float opacityOverride,
                                  const D3D11_RECT* scissorRects = nullptr,
-                                 UINT numScissorRects = 0, uint64_t* renderedGeneration = nullptr, RenderResult* outcome = nullptr) {
+                                 UINT numScissorRects = 0, uint64_t* renderedGeneration = nullptr, RenderResult* outcome = nullptr,
+                                 const SurfaceUpdate* surfaceUpdate = nullptr) {
     if (renderedGeneration) *renderedGeneration = 0;
     const uint64_t desiredImage = GetResourceState().generation;
     if (outcome) { *outcome = {}; outcome->resourceGeneration = desiredImage; }
@@ -366,7 +458,7 @@ inline bool RenderWallpaperToRtv(ID3D11DeviceContext* ctx,
     };
     if (!ctx || !rtv) return false;
 
-    // Inspect target texture dimensions & format (only draw onto full-window RGBA/BGRA backbuffers)
+    // Caller establishes target ownership; texture size is not surface identity.
     ID3D11Resource* res = nullptr;
     rtv->GetResource(&res);
     if (!res) return false;
@@ -386,7 +478,13 @@ inline bool RenderWallpaperToRtv(ID3D11DeviceContext* ctx,
     rtTex->Release();
     res->Release();
 
-    if (td.Width < 400 || td.Height < 300) return false;
+    SurfaceMapping mapping;
+    if (surfaceUpdate) {
+        if (!MapSurfaceUpdate(*surfaceUpdate, td.Width, td.Height, mapping)) { renderFailure(desiredImage, 5, E_INVALIDARG); return false; }
+    } else {
+        if (td.Width < 400 || td.Height < 300) return false;
+        mapping.clip = {0, 0, static_cast<LONG>(td.Width), static_cast<LONG>(td.Height)};
+    }
 
     D3D11_RENDER_TARGET_VIEW_DESC rtvDesc{};
     rtv->GetDesc(&rtvDesc);
@@ -396,7 +494,7 @@ inline bool RenderWallpaperToRtv(ID3D11DeviceContext* ctx,
     const bool isColorRt = isSrgbRt ||
                            (effFmt == DXGI_FORMAT_B8G8R8A8_UNORM ||
                             effFmt == DXGI_FORMAT_R8G8B8A8_UNORM);
-    if (!isColorRt) { renderFailure(desiredImage, 1, E_NOTIMPL); return false; }
+    if (!isColorRt || rtvDesc.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D || rtvDesc.Texture2D.MipSlice != 0 || td.SampleDesc.Count != 1) { renderFailure(desiredImage, 1, E_NOTIMPL); return false; }
 
     // Compile HLSL outside g_wpLock so D3DCompile never stalls HasLoadedWallpaper/LoadWallpaperFromFile
     const auto& shaders = detail::GetCompiledShaders();
@@ -474,6 +572,7 @@ inline bool RenderWallpaperToRtv(ID3D11DeviceContext* ctx,
     ID3D11DepthStencilState* wpDepth = st.depthDisabled;
     ID3D11RasterizerState* wpRast = st.rastNoCull;
     ID3D11RasterizerState* wpRastScissor = st.rastScissor;
+    ID3DDeviceContextState* isolatedState = st.isolatedState;
     ID3D11ShaderResourceView* wpSrv = isSrgbRt ? st.srvSrgb : st.srvUnorm;
     UINT imgW = st.texWidth;
     UINT imgH = st.texHeight;
@@ -486,46 +585,11 @@ inline bool RenderWallpaperToRtv(ID3D11DeviceContext* ctx,
         return false;
     }
 
-    // Save full D3D11 pipeline state (all 8 MRT RTVs, GS/HS/DS, viewports, scissor rects, etc.)
-    ID3D11VertexShader* prevVs = nullptr;
-    ID3D11PixelShader* prevPs = nullptr;
-    ID3D11GeometryShader* prevGs = nullptr;
-    ID3D11HullShader* prevHs = nullptr;
-    ID3D11DomainShader* prevDs = nullptr;
-    ID3D11InputLayout* prevIl = nullptr;
-    D3D11_PRIMITIVE_TOPOLOGY prevTopo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
-    ID3D11RasterizerState* prevRs = nullptr;
-    D3D11_VIEWPORT prevVps[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {};
-    UINT prevVpCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
-    D3D11_RECT prevScissors[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {};
-    UINT prevScissorCount = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
-    ID3D11BlendState* prevBlend = nullptr;
-    FLOAT prevBlendFactor[4] = {};
-    UINT prevSampleMask = 0xFFFFFFFF;
-    ID3D11DepthStencilState* prevDepth = nullptr;
-    UINT prevStencilRef = 0;
-    ID3D11RenderTargetView* prevRtvs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
-    ID3D11DepthStencilView* prevDsv = nullptr;
-    ID3D11ShaderResourceView* prevPsSrv[1] = {};
-    ID3D11SamplerState* prevPsSamp[1] = {};
-    ID3D11Buffer* prevPsCb[1] = {};
-
-    ctx->VSGetShader(&prevVs, nullptr, nullptr);
-    ctx->PSGetShader(&prevPs, nullptr, nullptr);
-    ctx->GSGetShader(&prevGs, nullptr, nullptr);
-    ctx->HSGetShader(&prevHs, nullptr, nullptr);
-    ctx->DSGetShader(&prevDs, nullptr, nullptr);
-    ctx->IAGetInputLayout(&prevIl);
-    ctx->IAGetPrimitiveTopology(&prevTopo);
-    ctx->RSGetState(&prevRs);
-    ctx->RSGetViewports(&prevVpCount, prevVps);
-    ctx->RSGetScissorRects(&prevScissorCount, prevScissors);
-    ctx->OMGetBlendState(&prevBlend, prevBlendFactor, &prevSampleMask);
-    ctx->OMGetDepthStencilState(&prevDepth, &prevStencilRef);
-    ctx->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, prevRtvs, &prevDsv);
-    ctx->PSGetShaderResources(0, 1, prevPsSrv);
-    ctx->PSGetSamplers(0, 1, prevPsSamp);
-    ctx->PSGetConstantBuffers(0, 1, prevPsCb);
+    detail::ContextStateScope stateScope;
+    if (!stateScope.Begin(ctx, isolatedState)) {
+        renderFailure(drawnImage, 6, E_NOINTERFACE);
+        wpSrv->Release(); dev->Release(); return false;
+    }
 
     // Compute tint base color from active theme's bg_tertiary (or near-black)
     float bgR = 0.08f, bgG = 0.09f, bgB = 0.12f;
@@ -543,8 +607,10 @@ inline bool RenderWallpaperToRtv(ID3D11DeviceContext* ctx,
     WallpaperCB cbData{};
     cbData.texWidth = static_cast<float>(imgW);
     cbData.texHeight = static_cast<float>(imgH);
-    cbData.vpWidth = static_cast<float>(td.Width);
-    cbData.vpHeight = static_cast<float>(td.Height);
+    cbData.vpWidth = static_cast<float>(surfaceUpdate ? surfaceUpdate->width : td.Width);
+    cbData.vpHeight = static_cast<float>(surfaceUpdate ? surfaceUpdate->height : td.Height);
+    cbData.uvScaleX = mapping.scaleX; cbData.uvScaleY = mapping.scaleY;
+    cbData.uvOffsetX = mapping.offsetX; cbData.uvOffsetY = mapping.offsetY;
     cbData.bgR = bgR;
     cbData.bgG = bgG;
     cbData.bgB = bgB;
@@ -574,59 +640,27 @@ inline bool RenderWallpaperToRtv(ID3D11DeviceContext* ctx,
     ctx->PSSetShaderResources(0, 1, &wpSrv);
     ctx->PSSetSamplers(0, 1, &wpSamp);
     ctx->PSSetConstantBuffers(0, 1, &wpCb);
-    if (scissorRects && numScissorRects > 0 && wpRastScissor) {
+    bool drew = false;
+    if ((surfaceUpdate || (scissorRects && numScissorRects > 0)) && wpRastScissor) {
         ctx->RSSetState(wpRastScissor);
-        for (UINT i = 0; i < numScissorRects; ++i) {
-            if (scissorRects[i].right <= scissorRects[i].left ||
-                scissorRects[i].bottom <= scissorRects[i].top) {
-                continue;
+        const UINT count = scissorRects && numScissorRects ? numScissorRects : 1;
+        for (UINT i = 0; i < count; ++i) {
+            D3D11_RECT clip = mapping.clip;
+            if (scissorRects && numScissorRects) {
+                clip.left = (std::max)(clip.left, scissorRects[i].left); clip.top = (std::max)(clip.top, scissorRects[i].top);
+                clip.right = (std::min)(clip.right, scissorRects[i].right); clip.bottom = (std::min)(clip.bottom, scissorRects[i].bottom);
             }
-            ctx->RSSetScissorRects(1, &scissorRects[i]);
-            ctx->Draw(3, 0);
+            if (clip.right <= clip.left || clip.bottom <= clip.top) continue;
+            ctx->RSSetScissorRects(1, &clip); ctx->Draw(3, 0); drew = true;
         }
-    } else {
-        ctx->RSSetState(wpRast);
-        ctx->Draw(3, 0);
+    } else if (!surfaceUpdate && !(scissorRects && numScissorRects)) {
+        ctx->RSSetState(wpRast); ctx->Draw(3, 0); drew = true;
     }
-
-    // Restore saved D3D11 pipeline state cleanly (unconditional for viewports/scissors/MRT)
-    ctx->PSSetShaderResources(0, 1, prevPsSrv);
-    ctx->PSSetSamplers(0, 1, prevPsSamp);
-    ctx->PSSetConstantBuffers(0, 1, prevPsCb);
-    ctx->VSSetShader(prevVs, nullptr, 0);
-    ctx->PSSetShader(prevPs, nullptr, 0);
-    ctx->GSSetShader(prevGs, nullptr, 0);
-    ctx->HSSetShader(prevHs, nullptr, 0);
-    ctx->DSSetShader(prevDs, nullptr, 0);
-    ctx->IASetInputLayout(prevIl);
-    ctx->IASetPrimitiveTopology(prevTopo);
-    ctx->RSSetState(prevRs);
-    ctx->RSSetViewports(prevVpCount, prevVpCount > 0 ? prevVps : nullptr);
-    ctx->RSSetScissorRects(prevScissorCount, prevScissorCount > 0 ? prevScissors : nullptr);
-    ctx->OMSetBlendState(prevBlend, prevBlendFactor, prevSampleMask);
-    ctx->OMSetDepthStencilState(prevDepth, prevStencilRef);
-    ctx->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, prevRtvs, prevDsv);
-
-    if (prevVs) prevVs->Release();
-    if (prevPs) prevPs->Release();
-    if (prevGs) prevGs->Release();
-    if (prevHs) prevHs->Release();
-    if (prevDs) prevDs->Release();
-    if (prevIl) prevIl->Release();
-    if (prevRs) prevRs->Release();
-    if (prevBlend) prevBlend->Release();
-    if (prevDepth) prevDepth->Release();
-    for (auto* r : prevRtvs) {
-        if (r) r->Release();
-    }
-    if (prevDsv) prevDsv->Release();
-    if (prevPsSrv[0]) prevPsSrv[0]->Release();
-    if (prevPsSamp[0]) prevPsSamp[0]->Release();
-    if (prevPsCb[0]) prevPsCb[0]->Release();
+    // stateScope clears our bindings before restoring the complete app state.
     wpSrv->Release();
     dev->Release();
-    if (renderedGeneration) *renderedGeneration = drawnImage;
-    return true;
+    if (renderedGeneration && drew) *renderedGeneration = drawnImage;
+    return drew;
 }
 
 } // namespace phoenix_wallpaper

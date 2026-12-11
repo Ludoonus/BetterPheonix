@@ -73,6 +73,7 @@ constexpr std::array<const wchar_t*, 5> kPageNames = { L"Appearance", L"Backgrou
 struct Options {
     bp::fs::path workspace;
     bp::fs::path importImage;
+    bp::fs::path clientPath;
     unsigned page = 0;
     unsigned quitAfterMs = 0;
     bool noUpdateCheck = false;
@@ -149,6 +150,10 @@ Options parseOptions() {
             else if (option == L"--import-image" && i + 1 < count) {
                 result.importImage = values[++i];
                 if (!result.importImage.is_absolute()) throw std::runtime_error("--import-image requires an absolute image path.");
+            }
+            else if (option == L"--client-path" && i + 1 < count) {
+                result.clientPath = values[++i];
+                if (!result.clientPath.is_absolute()) throw std::runtime_error("--client-path requires an absolute native client path.");
             }
             else if (option == L"--page" && i + 1 < count) {
                 const std::wstring page = values[++i];
@@ -259,8 +264,9 @@ struct UpdateResult {
 
 class App {
 public:
-    App(bp::fs::path workspace, Options options) : model_(std::move(workspace)), updates_(model_.root(), executablePath().parent_path(), BETTERPHOENIX_VERSION), options_(std::move(options)), page_(options_.importImage.empty() ? options_.page : 1) {
+    App(bp::fs::path workspace, Options options) : model_(std::move(workspace), physicalDirectory(executablePath().parent_path())), updates_(model_.root(), executablePath().parent_path(), BETTERPHOENIX_VERSION), options_(std::move(options)), page_(options_.importImage.empty() ? (options_.clientPath.empty() ? options_.page : 3) : 1) {
         theme_ = model_.load();
+        selectedClient_ = options_.clientPath;
     }
     ~App() {
         closing_.store(true);
@@ -302,7 +308,7 @@ public:
         updateNativeStatus();
         if (!options_.importImage.empty()) importImage(options_.importImage);
         else if (!theme_.wallpaperAsset.empty()) loadCurrentImage();
-        if (page_ == 3) scanClients();
+        if (page_ == 3 && selectedClient_.empty()) scanClients();
         maybeCheckUpdates();
         MSG message{};
         while (GetMessageW(&message, nullptr, 0, 0) > 0) {
@@ -412,6 +418,7 @@ private:
         button(L"Scan installations", kScan); button(L"Browse...", kBrowseClient);
         add(L"LISTBOX", L"Installed Discord clients", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_HSCROLL, kClientList, WS_EX_CLIENTEDGE);
         add(L"EDIT", L"", ES_AUTOHSCROLL | ES_READONLY, kClientPath, WS_EX_CLIENTEDGE);
+        SetWindowTextW(control(kClientPath), selectedClient_.c_str());
         button(L"Validate files", kDryRun); button(L"Launch Phoenix", kLaunch);
         add(L"BUTTON", L"Check for updates automatically", BS_AUTOCHECKBOX, kAutomaticUpdates);
         button(L"Check now", kCheckUpdates); button(L"Restart to update", kApplyUpdate);
@@ -771,7 +778,7 @@ private:
     void command(int id, int notification) {
         if (id >= kNavFirst && id < kNavFirst + static_cast<int>(kPageNames.size())) {
             page_ = static_cast<unsigned>(id - kNavFirst); layout();
-            if (page_ == 3 && !scanned_ && !busy_) scanClients();
+            if (page_ == 3 && selectedClient_.empty() && !scanned_ && !busy_) scanClients();
             return;
         }
         if (updateRestarting_ && id != kOpenFiles) return;
@@ -1049,7 +1056,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
     try {
         Options options = parseOptions();
         if (options.help) {
-            std::fwprintf(stdout, L"BetterPhoenix native desktop manager\nUsage: betterphoenix.exe [--workspace <folder>] [--page appearance|background|plugins|client|updates] [--import-image <absolute-path>] [--no-update-check] [--quit-after-ms <100..3600000>]\nWithout --workspace, packaged apps use their adjacent data folder. --no-update-check skips automatic checks for this session; Check now remains available.\n");
+            std::fwprintf(stdout, L"BetterPhoenix native desktop manager\nUsage: betterphoenix.exe [--workspace <folder>] [--page appearance|background|plugins|client|updates] [--import-image <absolute-path>] [--client-path <absolute-exe>] [--no-update-check] [--quit-after-ms <100..3600000>]\nWithout --workspace, packaged apps use their adjacent data folder. --client-path selects a client without starting it. --no-update-check skips automatic checks for this session; Check now remains available.\n");
             result = 0;
         } else {
             if (options.workspace.empty()) options.workspace = findWorkspace();

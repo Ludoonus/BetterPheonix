@@ -73,8 +73,8 @@
       "path": "src/d3d_theme_hook.hpp",
       "bytes": 61239,
       "upstreamSha256": "595bd6dcc72d3a9f2bdbed4150fe451b35c7bd0ae66a694ab38991a107bb0470",
-      "retainedBytes": 93821,
-      "retainedSha256": "eb62deeccbe59ecf0ae93be32519da43c108d5febc66a0c5a5195e8e2dca7f89",
+      "retainedBytes": 96901,
+      "retainedSha256": "902efa54d6108bd84c82821bfdf7d46ea277c62436460f143bcfa0e74abde735",
       "modified": true
     },
     {
@@ -89,8 +89,8 @@
       "path": "src/phoenix_themes.cpp",
       "bytes": 45893,
       "upstreamSha256": "bc3fb84dd8ebd9d8a4ec663beef86dc5c901c20228c53738db118f3b302110ac",
-      "retainedBytes": 56533,
-      "retainedSha256": "32463f0c78d6a92dbe7c70bde3495afe0c0030b8f0ba3195e26c1497ce99e601",
+      "retainedBytes": 57664,
+      "retainedSha256": "12f0741d53b70a91599fbbd538fc65e115fb35d7a9a3edd3d17ddd0b86e3a809",
       "modified": true
     },
     {
@@ -105,8 +105,8 @@
       "path": "src/wallpaper_d3d.hpp",
       "bytes": 21861,
       "upstreamSha256": "50a3d489f168de70af186631efbc8591c7feeef9cfe9320cc1298cf724b0d4c9",
-      "retainedBytes": 25228,
-      "retainedSha256": "9e0378765dead7704750180f5f77f7572a1e03e0d3a237bda2cc23f5636bf8d6",
+      "retainedBytes": 28379,
+      "retainedSha256": "83cc628787792e777415e955612f8dbcfda9a4eed18dde025e15cb7446aa278d",
       "modified": true
     },
     {
@@ -277,6 +277,15 @@
       "retainedBytes": 6373,
       "retainedSha256": "9e9ffa70882085644c4c821e9917d563da72869822bf6dabba197ed2b86795a5",
       "modified": true
+    },
+    {
+      "path": "src/dcomp_theme_hook.hpp",
+      "bytes": 0,
+      "upstreamSha256": null,
+      "origin": "BetterPhoenix added DirectComposition diagnostics",
+      "retainedBytes": 32608,
+      "retainedSha256": "f8a3d2ed706fb744528cc0448b2f144ba87cb7a056d983cf620bc977ae4bd5b2",
+      "modified": true
     }
   ],
   "modifiedFiles": [
@@ -288,7 +297,8 @@
     "src/theme_css.hpp",
     "src/wallpaper_d3d.hpp",
     "tests/test_themes.cpp",
-    "tests/test_theme_controls.cpp"
+    "tests/test_theme_controls.cpp",
+    "src/dcomp_theme_hook.hpp"
   ],
   "unchangedFiles": [
     ".github/workflows/release.yml",
