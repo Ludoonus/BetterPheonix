@@ -37,7 +37,7 @@ A stale status file or historical screenshot cannot establish a live connection.
 
 The native custom-plugin host is **planned**. Oneko, SpotifyControls and SpotifyCrack are source-assessed priorities, not installed or working addons. Existing BetterDiscord DOM/React plugins and Vencord webpack patches cannot run unchanged in GPUI.
 
-The inventory covers 168 top-level Vencord plugins, six core plugins and 14 internal API modules. See the [priority specifications](research/PRIORITY_PLUGINS.md), [SDK design](PLUGIN_PLATFORM.md) and [delivery plan](PLAN.md).
+The inventory covers 168 top-level Vencord plugins, six core plugins and 14 internal API modules. See the [priority specifications](research/PRIORITY_PLUGINS.md) and [SDK design](PLUGIN_PLATFORM.md).
 
 ## Interpreting checks
 

@@ -15,7 +15,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-c2adf4?style=flat-square&amp;labelColor=211a27" alt="Licence: Apache 2.0"></a>
   </p>
 
-  <p><a href="docs/GETTING_STARTED.md"><strong>Get started</strong></a> · <a href="docs/COMPATIBILITY.md">Current support</a> · <a href="docs/PLAN.md">Roadmap</a> · <a href="CONTRIBUTING.md">Contributing</a></p>
+  <p><a href="docs/GETTING_STARTED.md"><strong>Get started</strong></a> · <a href="docs/COMPATIBILITY.md">Current support</a> · <a href="CONTRIBUTING.md">Contributing</a></p>
 </div>
 
 BetterPhoenix is a native Windows desktop companion for customizing Discord Phoenix. Its compact appearance manager uses Windows controls, file dialogs and image decoding. The executable runs independently of Node.js, browsers and a local server.
@@ -69,7 +69,7 @@ Desktop updates are checked automatically, staged with SHA-256 verification, and
 4. **SpotifyControls and SpotifyCrack:** real player controls and separately verified Discord policy hooks.
 5. **Broader parity:** semantic theming, commands, menus, message utilities, voice, profiles, developer tools and recovery.
 
-The [product goal](docs/GOAL.md), [delivery plan](docs/PLAN.md), [SDK design](docs/PLUGIN_PLATFORM.md) and [reference backlog](docs/feature-backlog.json) distinguish planned, source-assessed and natively verified work.
+The [SDK design](docs/PLUGIN_PLATFORM.md) and [current support](docs/COMPATIBILITY.md) distinguish planned, source-assessed and natively verified work.
 
 ## Documentation
 
@@ -80,7 +80,7 @@ The [product goal](docs/GOAL.md), [delivery plan](docs/PLAN.md), [SDK design](do
 | [Current support](docs/COMPATIBILITY.md) | Tested scope, preview-only controls and known limitations |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Build errors, client paths, ports and image problems |
 | [Contributing](CONTRIBUTING.md) | Development checks, native verification and source conventions |
-| [Roadmap](docs/PLAN.md) | Milestones, dependencies and acceptance gates |
+| [Plugin platform](docs/PLUGIN_PLATFORM.md) | SDK design, interfaces and first plugin priorities |
 | [Brand](docs/BRAND.md) | Name, original artwork and visual conventions |
 
 ## Development

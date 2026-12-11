@@ -42,6 +42,6 @@ copied; only its behavior notes informed the wrapper-level contract in
   scaling the cat moves faster in CSS-pixel terms than on the web (ONE-03 open).
 - **Lifecycle.** Repeated enable/disable (ONE-05) and reduced-motion behavior
   are not yet exercised in the packaged app.
-- **Adapter architecture.** Per AGENTS.md (2026-12-11) this native
+- **Adapter architecture.** This native
   transcription is a parity/reference fixture only; the product target is the
   shared JS/CSS compatibility adapter running the original sources unchanged.

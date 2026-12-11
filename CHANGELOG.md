@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 — 2026-12-11
+
+- Oneko now runs the original upstream oneko.js unchanged through the shared JavaScript compatibility adapter: full sprite-state and motion coverage, client-window z-order semantics (the cat hides with Discord and behind covering windows) and BetterPhoenix GUI plugin management.
+- Release packaging now publishes the QuickJS-NG licence with the update manifest contract, fixing portable packaging and release verification.
+- Repository documentation reduced to source, user and developer documentation.
 
 ## 0.1.0 — 2026-12-10
 

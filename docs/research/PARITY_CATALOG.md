@@ -13,7 +13,7 @@ The source snapshots are:
 | Vencord | [`d2ca11f59747f1c4fb7c10a3fee62c2ef40186f2`](https://github.com/Vendicated/Vencord/tree/d2ca11f59747f1c4fb7c10a3fee62c2ef40186f2) | Plugin entry metadata, plugin types, plugin manager, theme/settings APIs and API directories |
 | BetterDiscord | [`8ee45aefd439a83264c0c1884bf4c55a88ee0375`](https://github.com/BetterDiscord/BetterDiscord/tree/8ee45aefd439a83264c0c1884bf4c55a88ee0375) | Public API directory, addon manager API, README and licence; official user/developer documentation |
 
-The [machine-readable backlog](../feature-backlog.json) contains **168 top-level Vencord plugins**, **6 core plugins** and **14 internal API dependency modules**, kept separate. The 168 plus 6 feature definitions reconcile with the [public catalogue's advertised 174 plugins](https://vencord.dev/plugins/). Availability still varies by target: some entries explicitly target web, Discord desktop, Vesktop or development builds.
+The reference inventory contains **168 top-level Vencord plugins**, **6 core plugins** and **14 internal API dependency modules**, kept separate. The 168 plus 6 feature definitions reconcile with the [public catalogue's advertised 174 plugins](https://vencord.dev/plugins/). Availability still varies by target: some entries explicitly target web, Discord desktop, Vesktop or development builds.
 
 The [BetterDiscord plugin catalogue](https://betterdiscord.app/plugins) and [theme catalogue](https://betterdiscord.app/themes) are community collections, not fixed built-in inventories. Custom addons can implement new behavior outside either site's current lists. Consequently, “everything they support” needs both an extensible API and a continuously assessed catalogue; it cannot be reduced to a finite promise that every third-party addon will run.
 
@@ -58,7 +58,7 @@ These are proposed BetterPhoenix work packages inferred from the upstream surfac
 
 ## Plugin inventory usage
 
-`docs/feature-backlog.json` is the authoritative frozen inventory for this snapshot. Every top-level plugin has its exact display name, source path and a bounded upstream description excerpt, so the catalogue records what the plugin claims to do as well as its name. These descriptions are attributed metadata, not evidence that the behavior works in Phoenix.
+`docs/research/PARITY_CATALOG.md` is the authoritative frozen inventory for this snapshot. Every top-level plugin has its exact display name, source path and a bounded upstream description excerpt, so the catalogue records what the plugin claims to do as well as its name. These descriptions are attributed metadata, not evidence that the behavior works in Phoenix.
 
 Three requested plugins are now `source-assessed`: their behavior and proposed requirements have been reviewed in the priority specifications. Their `implementationStatus` is still `not-implemented` and their `nativeFeasibility` remains `unverified`. The other **165 top-level plugins** remain `unassessed`. An empty `requiredCapabilities` array means **not assessed yet**, not “no dependencies.” Required capability identifiers on the assessed entries are proposed SDK names from [PLUGIN_PLATFORM.md](../PLUGIN_PLATFORM.md), not existing native APIs.
 
@@ -70,7 +70,7 @@ The three requested plugins have `requested: true`, priority `P1` and a proposed
 2. **SpotifyControls** — native player surface and real media adapter, with unsupported operations visibly disabled.
 3. **SpotifyCrack** — source-defined activity/voice/listen-along behavior after the relevant Phoenix state/control hooks are identified.
 
-They share the same priority tier; execution order follows the prerequisites. The separate [priority plugin specification](PRIORITY_PLUGINS.md) contains their actual upstream behavior and acceptance cases. The overall milestone order belongs to [PLAN.md](../PLAN.md).
+They share the same priority tier; execution order follows the prerequisites. The separate [priority plugin specification](PRIORITY_PLUGINS.md) contains their actual upstream behavior and acceptance cases.
 
 Core plugin entries are recorded separately because their packaging differs. Internal API modules are infrastructure work, not extra end-user plugin promises. Re-run the inventory against a new pinned revision when upstream changes, then assess additions and removals explicitly.
 

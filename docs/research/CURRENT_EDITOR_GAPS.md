@@ -50,4 +50,4 @@ Those checks remain useful for their narrow purpose. Completion now requires dec
 9. Large real photos, transparency, malformed headers, missing assets, repeated replacement and apply failure are tested in addition to small fixtures.
 10. Applying a theme does not recolor avatars, attachments, emoji, video or other user content unintentionally.
 
-The native-side range, rounding and wallpaper constraints are documented separately in [CURRENT_NATIVE_GAPS.md](CURRENT_NATIVE_GAPS.md). The implementation sequence and task IDs are in [PLAN.md](../PLAN.md).
+The native-side range, rounding and wallpaper constraints are documented separately in [CURRENT_NATIVE_GAPS.md](CURRENT_NATIVE_GAPS.md).

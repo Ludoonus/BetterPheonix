@@ -479,7 +479,7 @@ private:
         slider(L"Corner scale", kRadius, 200); slider(L"Background opacity", kOpacity, 100); slider(L"Panel opacity", kPanelOpacity, 100);
         button(L"Choose image...", kChooseImage); button(L"Remove", kRemoveImage);
         button(L"Save and apply", kSave); button(L"Export theme", kExport);
-        button(L"Open files", kOpenFiles); button(L"View roadmap", kOpenPlan);
+        button(L"Open files", kOpenFiles); button(L"View plugin platform", kOpenPlan);
         button(L"Scan installations", kScan); button(L"Browse...", kBrowseClient);
         add(L"LISTBOX", L"Installed Discord clients", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_HSCROLL, kClientList, WS_EX_CLIENTEDGE);
         add(L"EDIT", L"", ES_AUTOHSCROLL | ES_READONLY, kClientPath, WS_EX_CLIENTEDGE);
@@ -902,10 +902,10 @@ private:
         case kExport: exportTheme(); break;
         case kOpenFiles: open(model_.root()); break;
         case kOpenPlan: {
-            const auto document = model_.root() / L"docs" / L"PLAN.md";
+            const auto document = model_.root() / L"docs" / L"PLUGIN_PLATFORM.md";
             if (bp::fs::is_regular_file(document)) open(document);
-            else if (reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd_, L"open", L"https://github.com/Ludoonus/BetterPhoenix/blob/main/docs/PLAN.md", nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
-                setMessage(L"Windows could not open the project roadmap in your browser.", true);
+            else if (reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd_, L"open", L"https://github.com/Ludoonus/BetterPhoenix/blob/main/docs/PLUGIN_PLATFORM.md", nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
+                setMessage(L"Windows could not open the plugin platform documentation in your browser.", true);
             break;
         }
         case kScan: scanClients(); break;

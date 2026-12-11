@@ -1,6 +1,6 @@
 # Proposed BetterPhoenix plugin platform
 
-Design as of **2026-12-10, America/New_York**. The interfaces below are proposed, not existing APIs. Delivery gates are M1–M7 in [PLAN.md](PLAN.md).
+Design as of **2026-12-10, America/New_York**. The interfaces below are proposed, not existing APIs.
 
 ## Purpose
 

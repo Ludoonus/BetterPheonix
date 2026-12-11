@@ -120,4 +120,4 @@ npm run studio
 
 Open its printed loopback URL (default http://127.0.0.1:4317), and stop the foreground process with Ctrl+C. This browser prototype is development tooling. Its legacy upload endpoint lacks the native desktop decoder's full checks, and its sample conversation does not establish native-client behavior.
 
-For problems use [Troubleshooting](TROUBLESHOOTING.md). For the plugin platform see [the roadmap](PLAN.md).
+For problems use [Troubleshooting](TROUBLESHOOTING.md). For the plugin platform see [the SDK design](PLUGIN_PLATFORM.md).

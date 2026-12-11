@@ -30,13 +30,7 @@ for (const file of files) {
     else if (!(await stat(resolved).catch(() => null))) failures.push(`${file}: missing ${target}`);
   }
 }
-const backlog = JSON.parse(await readFile(path.join(root, 'docs/feature-backlog.json'), 'utf8'));
-const entries = [...backlog.pluginInventory, ...backlog.corePluginInventory, ...backlog.internalApiInventory];
-if (new Set(entries.map(entry => entry.id)).size !== entries.length) failures.push('Duplicate feature inventory IDs.');
-for (const [key, expected] of [['pluginInventory', backlog.counts.vencordTopLevelPlugins], ['corePluginInventory', backlog.counts.vencordCorePlugins], ['internalApiInventory', backlog.counts.vencordInternalApiDependencies]]) {
-  if (backlog[key].length !== expected) failures.push(`Inventory count mismatch: ${key}`);
-}
 if (failures.length) {
   console.error(failures.join('\n'));
   process.exitCode = 1;
-} else console.log(`Checked ${checked} local documentation links and ${entries.length} reference inventory entries.`);
+} else console.log(`Checked ${checked} local documentation links.`);
