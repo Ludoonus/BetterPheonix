@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "host.hpp"
+#include "compat/js_compat.hpp"
 #include <fstream>
 #include <sstream>
 #include <cctype>
@@ -145,6 +146,7 @@ std::vector<PluginInfo> PluginHost::scan() {
                     info.exit = old.exit;
                     info.hostCtx = old.hostCtx;
                     info.host = old.host;
+                    info.jsRuntime = old.jsRuntime;
                     break;
                 }
             }
@@ -162,8 +164,12 @@ std::vector<PluginInfo> PluginHost::scan() {
         info.name = narrowToWide(jsonGetString(json, "name"));
         info.version = narrowToWide(jsonGetString(json, "version"));
         std::string entryName = jsonGetString(json, "entry");
+        info.runtime = narrowToWide(jsonGetString(json, "runtime"));
+        std::string spriteName = jsonGetString(json, "sprite");
+        if (!spriteName.empty()) info.spriteFile = entry.path() / spriteName;
         info.entryFile = entry.path() / (entryName.empty()
-            ? wideToNarrow(info.id) + ".dll"
+            ? (info.runtime == L"js" ? std::string(info.id.empty() ? "plugin" : wideToNarrow(info.id)) + ".js"
+                                     : wideToNarrow(info.id) + ".dll")
             : entryName);
         // Capability bits are decimal integers in the manifest.
         uint32_t caps = 0;
@@ -189,6 +195,16 @@ bool PluginHost::start(const std::wstring& id) {
     auto* p = impl_->byId(id);
     if (!p) return false;
     if (p->running) return true;
+    if (p->runtime == L"js") {
+        if (!fs::exists(p->entryFile) || !fs::exists(p->spriteFile)) { p->status = L"Plugin source or sprite is missing"; return false; }
+        auto* runtime = new bp::compat::JsCompatRuntime(clientWindow(), p->spriteFile, p->entryFile);
+        runtime->setClientWindowResolver([this] { return clientWindow(); });
+        if (!runtime->start()) { p->status = runtime->error(); delete runtime; return false; }
+        p->jsRuntime = runtime;
+        p->running = true;
+        p->status = L"Running";
+        return true;
+    }
     if (!p->status.empty() && p->status.find(L"missing") != std::wstring::npos) return false;
     if (!fs::exists(p->entryFile)) { p->status = L"Entry DLL is missing"; return false; }
     p->module = LoadLibraryExW(p->entryFile.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
@@ -255,6 +271,7 @@ bool PluginHost::start(const std::wstring& id) {
 void PluginHost::stop(const std::wstring& id) {
     auto* p = impl_->byId(id);
     if (!p || !p->running) return;
+    if (p->jsRuntime) { delete static_cast<bp::compat::JsCompatRuntime*>(p->jsRuntime); p->jsRuntime = nullptr; }
     callExit(p->exit);
     if (p->module) { FreeLibrary(p->module); p->module = nullptr; }
     p->entry = nullptr;

@@ -207,9 +207,9 @@ int wmain(int argc, wchar_t** argv) {
         save(app, model, [](const Theme& theme) { return theme.wallpaperAsset.empty(); });
 
         click(app, 102);
-        require(IsWindowVisible(control(app, 503)) && !IsWindowVisible(control(app, 500)), "Plugins navigation should show its native page");
+        require(IsWindowVisible(control(app, 810)) && !IsWindowVisible(control(app, 500)), "Plugins navigation should show its native page");
         click(app, 103);
-        require(IsWindowVisible(control(app, 603)) && !IsWindowVisible(control(app, 503)), "Client navigation should show native client controls");
+        require(IsWindowVisible(control(app, 603)) && !IsWindowVisible(control(app, 810)), "Client navigation should show native client controls");
         wait(app, [&] { return IsWindowEnabled(control(app, 600)) != FALSE; }, "Bounded client inventory did not finish");
         click(app, 100);
         require(IsWindowVisible(control(app, 120)) && !IsWindowVisible(control(app, 603)), "Appearance navigation should restore the theme editor");

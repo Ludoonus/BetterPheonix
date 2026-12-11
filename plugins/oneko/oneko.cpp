@@ -1,109 +1,191 @@
 // SPDX-License-Identifier: Apache-2.0
-// Oneko: a cat that chases the pointer inside the native Phoenix client
-// window. Passive only - the overlay never forwards input.
+//
+// Oneko plugin - native Win32 adapter around the pinned original engine.
+//
+// The state machine, sprite sets, timings and state transitions live in
+// oneko_engine.hpp, transcribed 1:1 from
+//   https://github.com/adryd325/oneko.js/blob/c4ee66353b11a44e4a5b7e914a81f8d33111555e/oneko.js
+// (MIT, adryd325). This file only adapts that engine to a layered overlay
+// window inside the connected Phoenix client window:
+//   - the pointer is sampled from the client window each tick; while the
+//     pointer is outside the client the stored coordinates freeze, mirroring
+//     the original's missing mousemove events outside the viewport;
+//   - the sprite sheet is the pinned assets/oneko.gif (256x128, 32px cells),
+//     decoded with GDI+ and blitted 1:1 (pixelated, no scaling);
+//   - the animation tick is the original ~100ms gate (WM_TIMER at 100ms);
+//   - reduced motion is honored: when Windows animations are disabled the
+//     plugin does not start its timer (the documented improvement over the
+//     Vencord wrapper's forced animation);
+//   - the overlay hides while the client is minimized or gone.
+// Passive only: the overlay never forwards input.
 #include "../../native/plugins/plugin_api.hpp"
-#include <algorithm>
-#include <cmath>
+#include "oneko_engine.hpp"
+#include <wincodec.h>
+#include <windowsx.h>
+#include <vector>
+
+#pragma comment(lib, "windowscodecs.lib")
+#pragma comment(lib, "ole32.lib")
 
 namespace {
 
 const wchar_t* kClassName = L"BetterPhoenix.Oneko.Cat";
-const int kSprite = 48;          // window size in px
-const UINT kTick = 50;           // ms between movement steps
+const int kSprite = 32;           // original sprite cell size in px
+const UINT kTick = 100;           // original ~100ms animation gate
 HWND g_window = nullptr;
 const BPHHost* g_host = nullptr;
-int g_speed = 10;                // px per tick, from settings
-POINT g_lastCursor = {-10000, -10000};
-bool g_visible = false;
-int g_dir = 0;                   // 0 right, 1 down, 2 left, 3 up
-int g_frame = 0;
+oneko::Engine g_engine;
+HDC g_sheetDc = nullptr;          // decoded assets/oneko.gif as a DIB-backed DC
+HBITMAP g_sheetBmp = nullptr;
 
-void drawCat(HDC hdc) {
-    // A small pixel cat: body, head, ears, tail, eyes. Direction is implied
-    // by eye placement and tail side.
-    const int s = kSprite;
-    RECT body = {4, 14, s - 4, s - 10};
-    HBRUSH fill = CreateSolidBrush(RGB(255, 140, 60));
-    HPEN pen = CreatePen(PS_SOLID, 2, RGB(40, 20, 10));
-    HBRUSH old = (HBRUSH)SelectObject(hdc, fill);
-    HPEN oldPen = (HPEN)SelectObject(hdc, pen);
-    RoundRect(hdc, body.left, body.top, body.right, body.bottom, 14, 14);
-    // Head.
-    int headX = g_dir == 2 ? 6 : s - 22;
-    Ellipse(hdc, headX, 4, headX + 18, 22);
-    // Ears.
-    POINT ear1[] = {{headX + 2, 8}, {headX + 5, 0}, {headX + 9, 7}};
-    POINT ear2[] = {{headX + 10, 7}, {headX + 14, 0}, {headX + 16, 8}};
-    Polygon(hdc, ear1, 3);
-    Polygon(hdc, ear2, 3);
-    // Tail opposite the head.
-    int tailX = g_dir == 2 ? s - 8 : 6;
-    MoveToEx(hdc, tailX, 22, nullptr);
-    LineTo(hdc, tailX + (g_dir == 2 ? 8 : -8), 8);
-    // Eyes (offset with movement frame).
-    HBRUSH black = (HBRUSH)GetStockObject(BLACK_BRUSH);
-    SelectObject(hdc, black);
-    int eyeX = headX + (g_dir == 2 ? 4 : 8) + (g_frame % 2 ? 2 : 0);
-    Ellipse(hdc, eyeX, 10, eyeX + 3, 13);
-    Ellipse(hdc, eyeX + 7, 10, eyeX + 10, 13);
-    SelectObject(hdc, old);
-    SelectObject(hdc, oldPen);
-    DeleteObject(fill);
-    DeleteObject(pen);
+// Math.floor(Math.random() * n)
+int randomDraw(int maxExclusive) {
+    static unsigned long state = 0;
+    if (!state) state = GetTickCount() | 1;
+    state = state * 1103515245UL + 12345UL;
+    const int modulus = maxExclusive > 0 ? maxExclusive : 1;
+    return static_cast<int>((state >> 16) % static_cast<unsigned long>(modulus));
+}
+
+bool loadSheet() {
+    wchar_t modulePath[32768]{};
+    GetModuleFileNameW(nullptr, modulePath, static_cast<DWORD>(std::size(modulePath)));
+    wchar_t* slash = wcsrchr(modulePath, L'\\');
+    if (!slash) return false;
+    *slash = 0;
+    const std::wstring gif = std::wstring(modulePath) + L"\\assets\\oneko.gif";
+    IWICImagingFactory* factory = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&factory))) || !factory) return false;
+    IWICBitmapDecoder* decoder = nullptr;
+    const HRESULT created = factory->CreateDecoderFromFilename(gif.c_str(), nullptr, GENERIC_READ,
+                                                               WICDecodeMetadataCacheOnDemand, &decoder);
+    factory->Release();
+    if (FAILED(created) || !decoder) return false;
+    IWICBitmapFrameDecode* bitmap = nullptr;
+    const HRESULT framed = decoder->GetFrame(0, &bitmap);
+    decoder->Release();
+    if (FAILED(framed) || !bitmap) return false;
+    // Copy the 256x128 sheet into a DIB-backed DC for 1:1 blits.
+    std::vector<BYTE> pixels(256 * 128 * 4);
+    if (FAILED(bitmap->CopyPixels(nullptr, 256 * 4, static_cast<UINT>(pixels.size()), pixels.data()))) {
+        bitmap->Release();
+        return false;
+    }
+    bitmap->Release();
+    HDC screen = GetDC(nullptr);
+    g_sheetBmp = CreateBitmap(256, 128, 1, 32, nullptr);
+    BITMAPV4HEADER header{};
+    header.bV4Size = sizeof(header);
+    header.bV4Width = 256;
+    header.bV4Height = 128;
+    header.bV4Planes = 1;
+    header.bV4BitCount = 32;
+    header.bV4V4Compression = BI_BITFIELDS;
+    header.bV4RedMask = 0x00FF0000;
+    header.bV4GreenMask = 0x0000FF00;
+    header.bV4BlueMask = 0x000000FF;
+    header.bV4AlphaMask = 0xFF000000;
+    g_sheetDc = CreateCompatibleDC(screen);
+    HBITMAP old = static_cast<HBITMAP>(SelectObject(g_sheetDc, g_sheetBmp));
+    SetDIBitsToDevice(g_sheetDc, 0, 0, 256, 128, 0, 0, 0, 128, pixels.data(),
+                      reinterpret_cast<const BITMAPINFO*>(&header), DIB_RGB_COLORS);
+    DeleteObject(old);
+    ReleaseDC(nullptr, screen);
+    return true;
+}
+
+// Mirrors setSprite(name, frame): pick the cell, then blit its 32x32 region
+// from the sheet into the overlay. CSS background-position (x*32, y*32)
+// means the visible cell sits at (-x*32, -y*32) in the sheet.
+void setSprite(oneko::FrameKind kind, oneko::Direction direction, oneko::IdleAnim scratch, int index) {
+    if (!g_sheetDc || !g_window) return;
+    oneko::SpriteCell cell{-3, -3};  // idle
+    if (kind == oneko::FrameKind::Walk) {
+        const oneko::SpriteCell* set = oneko::spriteSet(direction);
+        cell = set[index % oneko::spriteSetLength(direction)];
+    } else if (kind == oneko::FrameKind::Alert) {
+        cell = {-7, -3};
+    } else if (kind == oneko::FrameKind::Tired) {
+        cell = {-3, -2};
+    } else if (kind == oneko::FrameKind::Sleeping) {
+        static const oneko::SpriteCell sleeping[] = {{-2, 0}, {-2, -1}};
+        cell = sleeping[index % 2];
+    } else if (kind == oneko::FrameKind::Scratch) {
+        switch (scratch) {
+        case oneko::IdleAnim::ScratchSelf: {
+            static const oneko::SpriteCell s[] = {{-5, 0}, {-6, 0}, {-7, 0}};
+            cell = s[index % 3];
+            break;
+        }
+        case oneko::IdleAnim::ScratchWallN: {
+            static const oneko::SpriteCell s[] = {{0, 0}, {0, -1}};
+            cell = s[index % 2];
+            break;
+        }
+        case oneko::IdleAnim::ScratchWallS: {
+            static const oneko::SpriteCell s[] = {{-7, -1}, {-6, -2}};
+            cell = s[index % 2];
+            break;
+        }
+        case oneko::IdleAnim::ScratchWallE: {
+            static const oneko::SpriteCell s[] = {{-2, -2}, {-2, -3}};
+            cell = s[index % 2];
+            break;
+        }
+        case oneko::IdleAnim::ScratchWallW: {
+            static const oneko::SpriteCell s[] = {{-4, 0}, {-4, -1}};
+            cell = s[index % 2];
+            break;
+        }
+        default:
+            return;
+        }
+    }
+    HDC sheetHdc = g_sheetDc;
+    if (!sheetHdc) return;
+    HDC overlayDc = GetDC(g_window);
+    BitBlt(overlayDc, 0, 0, kSprite, kSprite, sheetHdc, -cell.x * kSprite, -cell.y * kSprite, SRCCOPY);
+    ReleaseDC(g_window, overlayDc);
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_PAINT: {
         PAINTSTRUCT ps;
-        HDC hdc = BeginPaint(hwnd, &ps);
-        drawCat(hdc);
+        BeginPaint(hwnd, &ps);
         EndPaint(hwnd, &ps);
         return 0;
     }
     case WM_TIMER: {
         if (!g_host || !g_host->GetClientWindow) break;
         HWND client = g_host->GetClientWindow(g_host->context);
-        POINT cursor;
-        GetCursorPos(&cursor);
-        bool inside = false;
-        RECT clientRect{};
-        if (client && GetClientRect(client, &clientRect)) {
-            POINT origin = {0, 0};
-            ClientToScreen(client, &origin);
-            inside = cursor.x >= origin.x && cursor.x < origin.x + clientRect.right &&
-                     cursor.y >= origin.y && cursor.y < origin.y + clientRect.bottom;
-        }
-        if (!inside) {
-            if (g_visible) { ShowWindow(hwnd, SW_HIDE); g_visible = false; }
+        if (!client || !IsWindow(client) || IsIconic(client)) {
+            if (IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_HIDE);
             break;
         }
-        // Move toward the cursor.
-        RECT wr;
-        GetWindowRect(hwnd, &wr);
-        int cx = (wr.left + wr.right) / 2;
-        int cy = (wr.top + wr.bottom) / 2;
-        int dx = cursor.x - cx;
-        int dy = cursor.y - cy;
-        double dist = std::hypot(dx, dy);
-        if (dist > 2) {
-            double step = std::min<double>(static_cast<double>(g_speed), dist);
-            int nx = cx + static_cast<int>(dx / dist * step);
-            int ny = cy + static_cast<int>(dy / dist * step);
-            // Keep the sprite inside the client bounds.
-            POINT origin = {0, 0};
-            ClientToScreen(client, &origin);
-            int left = origin.x, top = origin.y;
-            int right = origin.x + clientRect.right, bottom = origin.y + clientRect.bottom;
-            nx = std::clamp(nx, left + kSprite / 2, right - kSprite / 2);
-            ny = std::clamp(ny, top + kSprite / 2, bottom - kSprite / 2);
-            if (std::abs(dx) > std::abs(dy)) g_dir = dx > 0 ? 0 : 2;
-            else g_dir = dy > 0 ? 1 : 3;
-            g_frame++;
-            SetWindowPos(hwnd, HWND_TOPMOST, nx - kSprite / 2, ny - kSprite / 2, 0, 0,
-                         SWP_NOSIZE | SWP_NOACTIVATE);
-            if (!g_visible) { ShowWindow(hwnd, SW_SHOWNOACTIVATE); g_visible = true; }
+        RECT clientRect{};
+        if (!GetClientRect(client, &clientRect)) break;
+        POINT origin{0, 0};
+        ClientToScreen(client, &origin);
+        POINT cursor;
+        GetCursorPos(&cursor);
+        const bool inside = cursor.x >= origin.x && cursor.x < origin.x + clientRect.right &&
+                            cursor.y >= origin.y && cursor.y < origin.y + clientRect.bottom;
+        if (inside) {
+            // Pointer subscription inside the client window: coordinates
+            // update only while the pointer is inside, like the original's
+            // document-scoped mousemove listener.
+            g_engine.mousePosX = cursor.x - origin.x;
+            g_engine.mousePosY = cursor.y - origin.y;
         }
+        const oneko::Frame frame = g_engine.frame(clientRect.right, clientRect.bottom, &randomDraw);
+        setSprite(frame.kind, frame.direction, frame.scratch, frame.index);
+        const int left = static_cast<int>(frame.posX) - kSprite / 2;
+        const int top = static_cast<int>(frame.posY) - kSprite / 2;
+        SetWindowPos(hwnd, HWND_TOPMOST, origin.x + left, origin.y + top, 0, 0,
+                     SWP_NOSIZE | SWP_NOACTIVATE);
+        if (!IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         return 0;
     }
     }
@@ -114,13 +196,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 extern "C" __declspec(dllexport) bool BPHPluginEntry(const BPHHost* host, const BPHManifest*) {
     if (!host || host->abi != BPH_PLUGIN_ABI) return false;
+    if (!loadSheet()) return false;
+    // Honor reduced motion: no timer when system animations are disabled.
+    ANIMATIONINFO animation{};
+    animation.cbSize = sizeof(animation);
+    const bool animationsOn = SystemParametersInfoW(SPI_GETANIMATION, sizeof(animation), &animation, 0) &&
+                              animation.iMinAnimate != 0;
     g_host = host;
-    g_speed = 10;
-    wchar_t speed[16];
-    if (host->GetSettingW && host->GetSettingW(host->context, L"speed", speed, 16)) {
-        int value = _wtoi(speed);
-        if (value > 0 && value <= 60) g_speed = value;
-    }
+    if (!animationsOn) return true;  // loaded, but deliberately does not animate
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = WndProc;
@@ -132,13 +215,15 @@ extern "C" __declspec(dllexport) bool BPHPluginEntry(const BPHHost* host, const 
         kClassName, L"Oneko", WS_POPUP, 0, 0, kSprite, kSprite,
         nullptr, nullptr, wc.hInstance, nullptr);
     if (!g_window) return false;
-    SetLayeredWindowAttributes(g_window, 0, 230, LWA_ALPHA);
+    SetLayeredWindowAttributes(g_window, 0, 255, LWA_ALPHA);
     SetTimer(g_window, 1, kTick, nullptr);
     return true;
 }
 
 extern "C" __declspec(dllexport) void BPHPluginExit() {
     if (g_window) { KillTimer(g_window, 1); DestroyWindow(g_window); g_window = nullptr; }
+    if (g_sheetDc) { DeleteDC(g_sheetDc); g_sheetDc = nullptr; }
+    if (g_sheetBmp) { DeleteObject(g_sheetBmp); g_sheetBmp = nullptr; }
     g_host = nullptr;
     UnregisterClassW(kClassName, GetModuleHandleW(nullptr));
 }

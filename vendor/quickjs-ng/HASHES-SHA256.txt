@@ -1,0 +1,5 @@
+QuickJS-NG v0.18.0 (https://github.com/quickjs-ng/quickjs, MPL-2.0 OR MIT per upstream LICENSE)
+quickjs-amalgam.c  c58c7ee45ac100e89add606aa5a35ddd7648d8252835c5389b9439c9c9fcfc24
+quickjs.h  6d3879c856551653a1c64fabe52d6d07dc84e97bac3df45848df626702fc30de
+quickjs-libc.h  55c6b4504124941903fc09c35aecedddb88fa45c27d5e62c65962bb670ae17d1
+quickjs-amalgam-v0.18.0.zip  6c05066a6b62b483e2ba0f83d7a16688c6958182b214bfd693529434cef84a9e

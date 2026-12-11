@@ -8,6 +8,14 @@ Build a clean, lightweight **native Windows desktop application** and custom-plu
 
 The reference is the user's actual Discord experience: controls must change the native client, plugins must execute through a native integration, and failures must be visible and recoverable. A browser preview, a written config file, or a loaded DLL alone does not satisfy that goal.
 
+## Original plugin conversion requirement
+
+The user requires ports of the actual original plugins, preserving their source-backed behavior and original assets. Native adapters or traceable source-to-native translation are allowed where Phoenix requires them. Independently invented lookalikes, altered defaults, replacement artwork and reduced-feature substitutes do not count as conversions. Record pinned sources, licences and per-feature parity evidence; ask before substituting a different design. This requirement supersedes any earlier wording that permitted independent behavior-only implementations.
+
+## Shared compatibility adapter requirement
+
+The clarified product target is essentially plug-and-play import of existing BetterDiscord/Vencord CSS themes and JS/TS plugins through one shared compatibility layer. Preserve original packages wherever possible; install-time dependency resolution/transpilation and native API/style bindings belong in the adapter. A growing set of per-plugin C++ rewrites is not the target. Keep Phoenix’s native Rust client and renderer efficient: no Electron/WebView replacement or whole web-client emulation. Demonstrate original Oneko JS plus its original art running through the adapter, then expand measured API/theme coverage. Unsupported contracts must remain explicit gaps, and incremental CPU, RAM, startup and frame/input overhead must be measured. This supersedes the preceding permission for hand-translated native plugin delivery as the main strategy.
+
 ## What completion means
 
 1. **The manager is a native desktop app.** It launches into a compact appearance/plugin/client interface without a browser or local web server. File picking, image preview, keyboard navigation, status and settings are native. Measure startup, idle memory and package size before choosing the toolkit; avoid an Electron or embedded-webview wrapper as a substitute.

@@ -20,7 +20,9 @@ struct PluginInfo {
     std::wstring version;
     uint32_t capabilities = 0;
     fs::path directory;      // <workspace>/plugins/<id>
-    fs::path entryFile;      // DLL to load
+    fs::path entryFile;      // DLL or original JS source
+    std::wstring runtime;    // empty = native DLL; L"js" = shared compat runtime
+    fs::path spriteFile;     // original sprite sheet for js plugins
     bool enabled = false;    // persisted state
     bool running = false;    // this session
     std::wstring status;     // human-readable last outcome
@@ -28,6 +30,7 @@ struct PluginInfo {
     BPHPluginEntryFn entry = nullptr;
     BPHPluginExitFn exit = nullptr;
     void* hostCtx = nullptr; // per-plugin host context, freed on stop
+    void* jsRuntime = nullptr; // bp::compat::JsCompatRuntime for js plugins
     BPHHost host{};          // stable host bridge; valid from start until stop
 };
 

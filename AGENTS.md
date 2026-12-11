@@ -29,3 +29,23 @@ See `docs/PLAN.md` for milestones, evidence and unresolved work.
 - `native/desktop/` is the product UI/model and native update pipeline. `npm start` opens the built executable; `npm run studio` explicitly starts development tooling.
 - Keep update network/hash work separate from appearance input. Check/stage official release assets only, validate fixed-file paths and all hashes, retain staged updates on failure, and preserve user data.
 - The update helper is separate from the Discord launcher. Never broaden its fixed replacement list to the workspace or Discord install. The tag-driven release workflow publishes manifests and matching assets; ordinary main pushes do not release binaries.
+
+## Required plugin-porting rule — user instruction, 2026-12-11
+
+- Convert the actual original plugins. A newly written lookalike with the same name or broad feature description is not an acceptable substitute.
+- Start from pinned upstream source and original assets. Preserve its algorithms/state transitions, timings, settings/defaults, interactions, appearance, lifecycle and cleanup. Retain provenance, hashes and all upstream licences/attribution.
+- Add the minimum native host adapters/compatibility APIs or traceable source-to-native translation needed for Phoenix. Map each adaptation to the original source; do not redesign plugin behavior, redraw substitute assets, invent settings or silently omit features.
+- If a host/API mismatch prevents a faithful port, implement the shared adapter or report the exact unfinished gap. Ask before replacing the original behavior with an alternative. A partial port remains explicitly partial.
+- Each plugin needs upstream metadata, bundled required assets, an adaptation/parity record, and meaningful regression checks against the pinned original behavior. Compilation or a DLL loading alone cannot establish parity.
+- Oneko must use the retained original Oneko engine behavior and sprite from `.local/research/priority-plugins/`, including eight directions and idle/alert/scratch/tired/sleep states. The current hand-drawn orange-cat implementation is a prototype replacement to be superseded, not a completed Oneko port. The Vencord wrapper has no size/speed settings; do not present invented controls as original settings.
+
+## Compatibility adapter architecture — user clarification, 2026-12-11
+
+- The goal is essentially plug-and-play reuse of existing BetterDiscord/Vencord CSS themes and JS/TS plugins through a shared compatibility adapter for the new native Discord/Phoenix engine. Preserve the native Rust client, renderer and efficiency.
+- Keep original theme/plugin source and assets unchanged wherever possible. Resolve/package dependencies and perform only required install-time transformation (for example TypeScript compilation), with original provenance intact. A catalog of manually rewritten C++ plugins is not the target architecture.
+- Build shared compatibility APIs and native bindings for the old plugin/theme contracts. Run required JS in a lightweight controlled runtime or similarly efficient adapter. Do not replace Phoenix with Electron, Chromium, a WebView, an emulated whole Discord web client, or a second heavyweight permanent frontend.
+- Map CSS rules/selectors/variables to supported native styling and expose real compatibility coverage. Palette extraction alone is not theme compatibility. Implement missing shared adapters rather than redesigning each plugin from its description.
+- Demonstrate a vertical slice using the original Oneko JS and original sprite through that adapter. Any current hand-transcribed native engine may be a parity/reference fixture, but must not be advertised as proof of loading original JS plugins.
+- Track BdApi/Vencord API and dependency coverage; unsupported native/client/server APIs remain explicit gaps, never fake successful plug-and-play support. Preserve plugin defaults, behavior, cleanup and licences.
+- Measure incremental startup cost, idle CPU/RAM, frame/input/render overhead and multi-plugin behavior against the unmodified native client. Keep the main native render path responsive; no busy polling or heavyweight processing on its UI thread.
+- This clarification supersedes prior wording that allowed per-plugin source-to-native translations as the main delivery strategy. Preserve useful completed work and tests without treating it as completed compatibility support.

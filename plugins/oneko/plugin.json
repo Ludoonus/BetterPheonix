@@ -1,8 +1,15 @@
 {
   "id": "oneko",
   "name": "Oneko",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": 1,
   "entry": "oneko.dll",
-  "capabilities": 7
+  "capabilities": 6,
+  "provenance": {
+    "source": "https://github.com/adryd325/oneko.js",
+    "revision": "c4ee66353b11a44e4a5b7e914a81f8d33111555e",
+    "license": "MIT",
+    "spriteSha256": "f4c5688eb8ee6f22b08ab8df361222307dc6fe2d5bdcfa12582cea694707e66d",
+    "details": "PROVENANCE.md"
+  }
 }

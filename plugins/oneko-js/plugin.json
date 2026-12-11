@@ -1,0 +1,10 @@
+{
+  "id": "oneko-js",
+  "name": "Oneko (original JS)",
+  "version": "0.1.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "assets/oneko-original.js",
+  "sprite": "assets/oneko.gif",
+  "capabilities": 4
+}

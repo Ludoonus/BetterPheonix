@@ -251,6 +251,22 @@ async function build(config) {
       const hostObject = path.join(obj, 'plugin-host.obj');
       await run('compile-plugin-host', cl, [...desktopCommon, '/c', '/Fo' + hostObject, path.join(project, 'native', 'plugins', 'host.cpp')]);
       desktopObjects.push(hostObject);
+      // Shared JS compatibility runtime: QuickJS-NG v0.18.0 amalgamated
+      // embedding distribution (VS2022 + Clang supported build/runtime;
+      // pinned tag, see vendor/quickjs-ng/HASHES-SHA256.txt). MSVC 14.44
+      // defines __STDC_NO_ATOMICS__ under /std:c11, so the documented
+      // Clang route is used for this one unit (same MSVC ABI, links fine).
+      let clangCl = null;
+      for (const candidate of ['C:\\Program Files\\LLVM\\bin\\clang-cl.exe']) {
+        if (await exists(candidate)) { clangCl = candidate; break; }
+      }
+      if (!clangCl) throw new Error('QuickJS-NG needs clang-cl (C11 atomics on Windows); install LLVM or set the path.');
+      const quickJsObject = path.join(obj, 'quickjs-ng.obj');
+      await run('compile-quickjs-ng', clangCl, ['/nologo', '/c', '/O2', '/MT', '/std:c11', '/Fo' + quickJsObject, path.join(project, 'vendor', 'quickjs-ng', 'quickjs-amalgam.c')]);
+      desktopObjects.push(quickJsObject);
+      const jsCompatObject = path.join(obj, 'js-compat.obj');
+      await run('compile-js-compat', cl, [...desktopCommon, '/I' + path.join(project, 'vendor', 'quickjs-ng'), '/c', '/Fo' + jsCompatObject, path.join(project, 'native', 'plugins', 'compat', 'js_compat.cpp')]);
+      desktopObjects.push(jsCompatObject);
       // Published Windows assembly identity; this is platform linkage metadata.
       // https://learn.microsoft.com/en-us/windows/win32/controls/cookbook-overview
       const commonControlsAssemblyIdentity = '6595b64144ccf1df';
@@ -259,12 +275,60 @@ async function build(config) {
       await run('link-desktop', path.join(msvc.bin, 'link.exe'), ['/nologo', '/MACHINE:X64', '/SUBSYSTEM:WINDOWS', '/DYNAMICBASE', '/NXCOMPAT', '/MANIFEST:EMBED', commonControlsDependency, '/OUT:' + path.join(stageDist, 'betterphoenix.exe'), ...desktopObjects, ...desktopLibs]);
       // Plugins are native DLLs loaded by the desktop host at runtime.
       const pluginDir = await safeDirectory(stage, path.join(stageDist, 'plugins', 'oneko'));
-      await run('compile-plugin-oneko', cl, [...desktopCommon, '/LD', '/Fo' + path.join(obj, 'plugin-oneko.obj'), path.join(project, 'plugins', 'oneko', 'oneko.cpp'), '/Fe' + path.join(pluginDir, 'oneko.dll'), 'user32.lib', 'gdi32.lib']);
+      await run('compile-plugin-oneko', cl, [...desktopCommon, '/LD', '/Fo' + path.join(obj, 'plugin-oneko.obj'), path.join(project, 'plugins', 'oneko', 'oneko.cpp'), '/Fe' + path.join(pluginDir, 'oneko.dll'), 'user32.lib', 'gdi32.lib', 'gdiplus.lib']);
       await fs.copyFile(path.join(project, 'plugins', 'oneko', 'plugin.json'), path.join(pluginDir, 'plugin.json'));
+      // Packaging check: the pinned original sprite must ship byte-identical.
+      const crypto = await import('node:crypto');
+      const pinnedSprite = path.join(project, 'plugins', 'oneko', 'assets', 'oneko.gif');
+      const spriteBytes = await fs.readFile(pinnedSprite);
+      const spriteHash = crypto.createHash('sha256').update(spriteBytes).digest('hex');
+      if (spriteHash !== 'f4c5688eb8ee6f22b08ab8df361222307dc6fe2d5bdcfa12582cea694707e66d') {
+        throw new Error(`oneko.gif does not match the pinned SHA-256 (${spriteHash}); refusing to publish substitute art.`);
+      }
+      const assetsDir = await safeDirectory(stage, path.join(pluginDir, 'assets'));
+      await fs.copyFile(pinnedSprite, path.join(assetsDir, 'oneko.gif'));
+      await fs.copyFile(path.join(project, 'plugins', 'oneko', 'assets', 'oneko-LICENSE.txt'), path.join(assetsDir, 'oneko-LICENSE.txt'));
+      await fs.copyFile(path.join(project, 'plugins', 'oneko', 'PROVENANCE.md'), path.join(pluginDir, 'PROVENANCE.md'));
+      // Original-JS plugin package: unmodified source + original sprite.
+      const onekoJsDir = await safeDirectory(stage, path.join(stageDist, 'plugins', 'oneko-js'));
+      await fs.copyFile(path.join(project, 'plugins', 'oneko-js', 'plugin.json'), path.join(onekoJsDir, 'plugin.json'));
+      const onekoJsAssets = await safeDirectory(stage, path.join(onekoJsDir, 'assets'));
+      for (const name of ['oneko-original.js', 'oneko.gif', 'oneko-LICENSE.txt']) await fs.copyFile(path.join(project, 'plugins', 'oneko-js', 'assets', name), path.join(onekoJsAssets, name));
+      if (config.test) {
+        // Behavioral parity gate against the pinned original engine.
+        const parityTests = path.join(stage, 'oneko-parity-tests.exe');
+        await run('compile-oneko-parity-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'oneko-parity-tests.obj'), path.join(project, 'plugins', 'oneko', 'oneko_parity_tests.cpp'), '/Fe' + parityTests]);
+        const parity = await run('test-oneko-engine-parity', parityTests, [], [0], 30000);
+        if (!parity.stdout.includes('PASS')) throw new Error('Oneko parity tests did not report PASS; inspect the retained log.');
+        receipt.checks.push({ name: 'oneko-engine-parity', passed: true });
+        // Independent differential gate: retained original JS in a stub vs native.
+        const sequenceExe = path.join(stage, 'oneko-sequence.exe');
+        await run('compile-oneko-sequence', cl, [...desktopCommon, '/Fo' + path.join(obj, 'oneko-sequence.obj'), path.join(project, 'plugins', 'oneko', 'oneko_sequence.cpp'), '/Fe' + sequenceExe]);
+        const differential = await run('test-oneko-differential', process.execPath, [path.join(project, 'scripts', 'oneko-differential.mjs'), sequenceExe], [0], 30000);
+        if (!differential.stdout.includes('PASS')) throw new Error('Oneko differential parity did not report PASS; inspect the retained log.');
+        receipt.checks.push({ name: 'oneko-differential-parity', passed: true });
+        // Live adapter gate: ORIGINAL oneko.js through the shared JS runtime
+        // via the real PluginHost, with start/stop/cleanup and overhead metrics.
+        const liveTests = path.join(stage, 'oneko-js-live-tests.exe');
+        await run('compile-oneko-js-live-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'oneko-js-live-tests.obj'), path.join(project, 'native', 'plugins', 'compat', 'oneko_js_live_tests.cpp'), '/Fe' + liveTests, ...desktopObjects.slice(4, 7), ...desktopLibs]);
+        const liveWorkspace = await safeDirectory(stage, path.join(stage, 'oneko-js-live-workspace', 'plugins', 'oneko-js'));
+        for (const rel of ['plugin.json', 'assets/oneko-original.js', 'assets/oneko.gif']) {
+          const target = path.join(liveWorkspace, rel); await safeFile(stage, target);
+          await fs.mkdir(path.dirname(target), { recursive: true });
+          await fs.copyFile(path.join(project, 'plugins', 'oneko-js', rel), target);
+        }
+        const live = await run('test-oneko-js-live-adapter', liveTests, [path.join(stage, 'oneko-js-live-workspace')], [0], 60000);
+        if (!live.stdout.includes('PASS')) throw new Error('Oneko JS live adapter did not report PASS; inspect the retained log.');
+        receipt.checks.push({ name: 'oneko-js-live-adapter', passed: true, metrics: live.stdout.trim() });
+        // Retain the exact binary for post-run crash diagnosis (monitoring
+        // requires the tested hash, not a rebuilt approximation).
+        await fs.copyFile(liveTests, path.join(output, 'oneko-js-live-tests.exe'));
+      }
       await run('compile-update-helper', cl, [...desktopCommon, '/Fo' + path.join(obj, 'desktop-update-apply.obj'), path.join(desktopSource, 'update_apply.cpp'), ...desktopObjects.slice(0, 3), '/Fe' + path.join(stageDist, 'betterphoenix-update.exe'), ...desktopLibs, '/link', '/SUBSYSTEM:WINDOWS', '/DYNAMICBASE', '/NXCOMPAT', '/MANIFEST:EMBED']);
-      publishNames.push('betterphoenix.exe', 'betterphoenix-update.exe', 'LICENSE-BetterPhoenix.txt', 'NOTICE-BetterPhoenix.txt');
+      publishNames.push('betterphoenix.exe', 'betterphoenix-update.exe', 'LICENSE-BetterPhoenix.txt', 'NOTICE-BetterPhoenix.txt', 'LICENSE-QuickJS-NG.txt');
       await fs.copyFile(path.join(project, 'LICENSE'), path.join(stageDist, 'LICENSE-BetterPhoenix.txt'));
       await fs.copyFile(path.join(project, 'NOTICE'), path.join(stageDist, 'NOTICE-BetterPhoenix.txt'));
+      await fs.copyFile(path.join(project, 'vendor', 'quickjs-ng', 'LICENSE'), path.join(stageDist, 'LICENSE-QuickJS-NG.txt'));
       if (config.test) {
         const tests = path.join(stage, 'desktop-core-tests.exe');
         await run('compile-desktop-core-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'desktop-core-tests.obj'), path.join(desktopSource, 'core_tests.cpp'), ...desktopObjects.slice(0, 2), '/Fe' + tests, ...desktopLibs]);
@@ -355,6 +419,14 @@ async function build(config) {
         const target = path.join(pluginTarget, name); await safeFile(output, target);
         await fs.copyFile(path.join(pluginSource, name), target);
         receipt.artifacts.push({ name: path.join('plugins', 'oneko', name), bytes: (await fs.stat(target)).size, sha256: await hash(target) });
+      }
+      const onekoJsSource = path.join(stageDist, 'plugins', 'oneko-js');
+      const onekoJsTarget = await safeDirectory(output, path.join(dist, 'plugins', 'oneko-js'));
+      const onekoJsAssetsTarget = await safeDirectory(output, path.join(onekoJsTarget, 'assets'));
+      for (const rel of ['plugin.json', 'assets/oneko-original.js', 'assets/oneko.gif', 'assets/oneko-LICENSE.txt']) {
+        const target = path.join(onekoJsTarget, rel); await safeFile(output, target);
+        await fs.copyFile(path.join(onekoJsSource, rel), target);
+        receipt.artifacts.push({ name: path.join('plugins', 'oneko-js', rel), bytes: (await fs.stat(target)).size, sha256: await hash(target) });
       }
     }
     receipt.sourceManifestSha256 = await hash(path.join(vendor, 'SOURCE.json'));
