@@ -18,3 +18,19 @@ Results on this machine:
    territory and needs a deliberate user authorization flow (playback writes additionally require Premium).
 
 Per the increment table this is a research result only: no visible plugin, no claimed Spotify Connect parity.
+
+## Re-measurement (2026-12-11, later session)
+
+Spotify client is now version **1.3.1.234** (`%AppData%\Spotify\Spotify.exe`, 7 processes). Added
+`native/probe/audio_session_probe.cpp` (Core Audio `IAudioSessionManager2` enumeration). Measured:
+
+- Spotify's render session is present and **active** (state=1, display name "Spotify", pid 55508) while
+  playing — the client really renders audio.
+- GSMTC still returns **0 sessions**: MTA and STA apartments, foregrounded window, media-key toggles,
+  and 16 s of polling after play all report zero.
+- The user confirmed the Windows volume/media flyout shows **no** Spotify card while playing.
+
+Conclusion stands for the new client: Spotify 1.3.1.x does not register a SystemMediaTransportControls
+session on this PC, so SC-B cannot bind a Spotify session locally. Available local sources without SC-D
+authorization: window-title metadata ("Artist - Track") and media-key transport (play/pause/next/prev
+via `keybd_event`), which is what an SC-B increment can honestly ship as.
