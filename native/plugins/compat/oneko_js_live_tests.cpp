@@ -62,14 +62,19 @@ int main(int argc, char** argv) {
     const bp::fs::path workspace = bp::fs::path(argv[1]);
     const auto sprite = workspace / L"plugins/oneko-js/assets/oneko.gif";
 
-    // Dummy "client" window so overlay coordinates resolve to a real screen rect.
+    // Dummy "client" window so overlay coordinates resolve to a real screen
+    // rect. The overlay clips to the client bounds (BD viewport semantics), so
+    // the client must cover the current cursor while visibility is checked;
+    // it is moved off-screen afterwards so nothing flashes on the desktop.
     WNDCLASSEXW wc{ sizeof(WNDCLASSEXW) };
     wc.lpfnWndProc = dummyProc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = L"OnekoJsLiveClient";
     RegisterClassExW(&wc);
+    POINT cursor{};
+    GetCursorPos(&cursor);
     HWND client = CreateWindowExW(WS_EX_TOOLWINDOW, L"OnekoJsLiveClient", L"", WS_POPUP,
-        -32000, -32000, 800, 600, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        cursor.x - 400, cursor.y - 300, 800, 600, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!client) { std::printf("FAIL: client window\n"); return 1; }
     // The overlay now tracks the client's visibility (BD/Vencord semantics:
     // the cat lives inside the client window), so the gate's client must be
@@ -101,6 +106,7 @@ int main(int argc, char** argv) {
         marker.stop();
         if (marker.tickCount() == 0) { std::printf("FAIL: marker lost counters\n"); return 1; }
     }
+    SetWindowPos(client, nullptr, -32000, -32000, 800, 600, SWP_NOACTIVATE | SWP_NOZORDER);
 
     // ---- Main lifecycle through the real PluginHost. ----
     bp::PluginHost host(workspace, client);

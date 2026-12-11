@@ -624,7 +624,12 @@ void JsCompatRuntime::tick() {
     if (i->overlay) {
         LONG_PTR ex = GetWindowLongPtrW(i->overlay, GWL_EXSTYLE);
         if (client && IsWindow(client)) {
-            const bool onScreen = IsWindowVisible(client) != FALSE && IsIconic(client) == FALSE;
+            RECT cr{};
+            GetWindowRect(client, &cr);
+            RECT catRect{ i->left, i->top, i->left + kCell, i->top + kCell };
+            RECT inter{};
+            const BOOL clipped = IntersectRect(&inter, &catRect, &cr);
+            const bool onScreen = IsWindowVisible(client) != FALSE && IsIconic(client) == FALSE && clipped;
             ShowWindow(i->overlay, onScreen ? SW_SHOWNA : SW_HIDE);
             if (onScreen) {
                 if (ex & WS_EX_TOPMOST) SetWindowLongPtrW(i->overlay, GWL_EXSTYLE, ex & ~WS_EX_TOPMOST);
@@ -636,6 +641,11 @@ void JsCompatRuntime::tick() {
                 }
                 if (!pinned) SetWindowPos(i->overlay, client, 0, 0, 0, 0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                // BD clips the DOM cat to the viewport: clip the overlay to the
+                // client window so it never paints outside the Discord bounds.
+                HRGN rgn = CreateRectRgn(inter.left - catRect.left, inter.top - catRect.top,
+                    inter.right - catRect.left, inter.bottom - catRect.top);
+                SetWindowRgn(i->overlay, rgn, TRUE);
             }
         } else if (!(ex & WS_EX_TOPMOST)) {
             SetWindowLongPtrW(i->overlay, GWL_EXSTYLE, ex | WS_EX_TOPMOST);
