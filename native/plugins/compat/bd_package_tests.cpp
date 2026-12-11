@@ -67,12 +67,21 @@ int main(int argc, char** argv) {
             if (line.find("log: contract-probe-start") != std::string::npos) hasStart = true;
             if (line.find("log: stored:ok") != std::string::npos) hasStore = true;
             if (line.find("log: timer-fired") != std::string::npos) hasTimer = true;
-            if (line.find("log: bdapi:rejected") != std::string::npos) hasReject = true;
+            if (line.find("log: bdapi:accepted") != std::string::npos) hasReject = true;
         }
         if (!hasStart) { std::printf("FAIL: console.log not observed\n"); return 1; }
         if (!hasStore) { std::printf("FAIL: localStorage round trip not observed\n"); return 1; }
         if (!hasTimer) { std::printf("FAIL: setTimeout did not fire on the tick\n"); return 1; }
-        if (!hasReject) { std::printf("FAIL: BdApi access did not fail actionably\n"); return 1; }
+        if (!hasReject) { std::printf("FAIL: BdApi object not exposed\n"); return 1; }
+        bool hasDataStore = false, hasDelete = false, hasUiReject = false;
+        for (const auto& line : log) {
+            if (line.find("log: datastore:7") != std::string::npos) hasDataStore = true;
+            if (line.find("log: after-delete:undefined") != std::string::npos) hasDelete = true;
+            if (line.find("log: ui:rejected") != std::string::npos) hasUiReject = true;
+        }
+        if (!hasDataStore) { std::printf("FAIL: BdApi.DataStore.set/get not observed\n"); return 1; }
+        if (!hasDelete) { std::printf("FAIL: BdApi.DataStore.delete not observed\n"); return 1; }
+        if (!hasUiReject) { std::printf("FAIL: BdApi.UI did not fail actionably\n"); return 1; }
     }
 
     // ---- Original TypeScript source fails honestly (no silent no-op).

@@ -1,0 +1,16 @@
+/* Fixture theme with the BD/Vencord custom-property palette the extractor
+ * maps: region backgrounds, accent, border, text, muted. */
+:root {
+  --sidebar-bg: #1e1f22;
+  --chat-bg: #2b2d31;
+  --guildlist-bg: #1e1f22;
+  --popover-bg: #2b2d31;
+  --brand-500: #5865f2;
+  --divider: #26272b;
+  --text-normal: #dbdee1;
+  --text-muted: #949ba4;
+}
+.app {
+  background-color: var(--chat-bg);
+  color: var(--text-normal);
+}

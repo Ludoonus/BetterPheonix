@@ -70,8 +70,13 @@ Operator validation of the daily engine is complete; no approvals pending.
   `BdApi/Vencord/require/exports/module`. Retained original Vencord
   TypeScript source fails honestly. New gate: `bd-package-discovery`.
 - Theme CSS: `scripts/validate-theme-css.mjs` classifies at-rules against the
-  native route with actionable messages; fixture gate `theme-css-validator`;
-  the user's retained themes are reported into the receipt (not modified).
+  native route with actionable messages; `scripts/extract-theme-palette.mjs`
+  maps declared region colors onto the native theme contract with a coverage
+  report; fixture gate `theme-palette-extractor` (8/8 slots). The user's real
+  themes are reported into the receipt (quickCss empty; system24 honestly
+  rejected: remote @import). Both are reported, not modified.
+- BdApi.DataStore (get/set/delete) implemented per runtime; every other BdApi
+  member throws an actionable TypeError. Gate extended in `bd-package-tests`.
 - Full build `node scripts/build-native.mjs --desktop --test` EXIT=0 with all
   gates green. Adapter remains isolated from the real Discord client.
 

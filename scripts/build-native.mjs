@@ -341,6 +341,12 @@ async function build(config) {
         // supported; the user's retained themes are reported for the record.
         const themeValid = await run('validate-theme-css-fixture', process.execPath, [path.join(project, 'scripts', 'validate-theme-css.mjs'), path.join(project, 'tests', 'fixtures', 'theme-valid.theme.css')], [0], 30000);
         receipt.checks.push({ name: 'theme-css-validator', passed: true, metrics: themeValid.stdout.trim() });
+        // Palette extractor gate: the fixture theme must produce a native
+        // contract through the existing native styling route (not CSS injection).
+        const paletteFixture = path.join(stage, 'theme-palette.native-theme.json');
+        const palette = await run('extract-theme-palette-fixture', process.execPath, [path.join(project, 'scripts', 'extract-theme-palette.mjs'), path.join(project, 'tests', 'fixtures', 'theme-palette.theme.css'), '--out', paletteFixture], [0], 30000);
+        if (!palette.stdout.includes('PASS')) throw new Error('Theme palette extractor did not report PASS; inspect the retained log.');
+        receipt.checks.push({ name: 'theme-palette-extractor', passed: true, metrics: palette.stdout.trim() });
         for (const theme of [
           'C:/Users/Ludoonus/AppData/Roaming/Vencord/settings/quickCss.css',
           'C:/Users/Ludoonus/AppData/Roaming/Vencord/themes/system24.theme.css',

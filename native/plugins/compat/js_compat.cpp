@@ -262,6 +262,51 @@ static JSValue unsupportedGetter(JSContext* ctx, JSValueConst, int, JSValueConst
         kUnsupportedNames[Idx]);
 }
 
+// BdApi.DataStore: namespaced key/value storage (BD plugins persist settings
+// here). Other BdApi members stay explicit throwing getters.
+static const char* kBdApiUnsupported[] = { "UI", "Components", "Plugins", "Patcher", "Alerts", "Modal", "ContextMenu", "webpack", "Logger", "Notifier" };
+template <int Idx>
+static JSValue bdApiUnsupportedGetter(JSContext* ctx, JSValueConst, int, JSValueConst*, int) {
+    return JS_ThrowTypeError(ctx,
+        "unsupported contract: BdApi.%s is not implemented yet; see docs/COMPAT_COVERAGE.md",
+        kBdApiUnsupported[Idx]);
+}
+
+static JSValue bdDataStoreGet(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
+    auto* self = JsCompatRuntime::fromContext(ctx);
+    const char* module = JS_ToCString(ctx, argv[0]);
+    const char* key = JS_ToCString(ctx, argv[1]);
+    JSValue value = JS_UNDEFINED;
+    if (self && module && key) {
+        const std::string scoped = std::string(module) + "/" + key;
+        auto it = self->impl()->storage.find(scoped);
+        if (it != self->impl()->storage.end()) value = JS_NewString(ctx, it->second.c_str());
+    }
+    if (module) JS_FreeCString(ctx, module);
+    if (key) JS_FreeCString(ctx, key);
+    return value;
+}
+static JSValue bdDataStoreSet(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
+    auto* self = JsCompatRuntime::fromContext(ctx);
+    const char* module = JS_ToCString(ctx, argv[0]);
+    const char* key = JS_ToCString(ctx, argv[1]);
+    const char* value = JS_ToCString(ctx, argv[2]);
+    if (self && module && key && value) self->impl()->storage[std::string(module) + "/" + key] = value;
+    if (module) JS_FreeCString(ctx, module);
+    if (key) JS_FreeCString(ctx, key);
+    if (value) JS_FreeCString(ctx, value);
+    return JS_UNDEFINED;
+}
+static JSValue bdDataStoreDelete(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
+    auto* self = JsCompatRuntime::fromContext(ctx);
+    const char* module = JS_ToCString(ctx, argv[0]);
+    const char* key = JS_ToCString(ctx, argv[1]);
+    if (self && module && key) self->impl()->storage.erase(std::string(module) + "/" + key);
+    if (module) JS_FreeCString(ctx, module);
+    if (key) JS_FreeCString(ctx, key);
+    return JS_UNDEFINED;
+}
+
 LRESULT CALLBACK tickWindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_TIMER && wparam == kTickTimer) {
         auto* self = reinterpret_cast<JsCompatRuntime*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -346,16 +391,43 @@ bool JsCompatRuntime::start() {
     JS_SetPropertyStr(i->context, storage, "removeItem",
         JS_NewCFunction(i->context, bpStorageRemove, "removeItem", 0));
     JS_SetPropertyStr(i->context, i->global, "localStorage", storage);
+    // BdApi: implemented DataStore; every other member throws actionably.
+    JSValue bdApi = JS_NewObject(i->context);
+    JSValue dataStore = JS_NewObject(i->context);
+    JS_SetPropertyStr(i->context, dataStore, "get",
+        JS_NewCFunction(i->context, bdDataStoreGet, "get", 0));
+    JS_SetPropertyStr(i->context, dataStore, "set",
+        JS_NewCFunction(i->context, bdDataStoreSet, "set", 0));
+    JS_SetPropertyStr(i->context, dataStore, "delete",
+        JS_NewCFunction(i->context, bdDataStoreDelete, "delete", 0));
+    JS_SetPropertyStr(i->context, bdApi, "DataStore", dataStore);
+    JSValue bdUnsupported[] = {
+        JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<0>, "UI", 0, JS_CFUNC_generic_magic, 0),
+        JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<1>, "Components", 0, JS_CFUNC_generic_magic, 1),
+        JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<2>, "Plugins", 0, JS_CFUNC_generic_magic, 2),
+        JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<3>, "Patcher", 0, JS_CFUNC_generic_magic, 3),
+        JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<4>, "Alerts", 0, JS_CFUNC_generic_magic, 4),
+        JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<5>, "Modal", 0, JS_CFUNC_generic_magic, 5),
+        JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<6>, "ContextMenu", 0, JS_CFUNC_generic_magic, 6),
+        JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<7>, "webpack", 0, JS_CFUNC_generic_magic, 7),
+        JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<8>, "Logger", 0, JS_CFUNC_generic_magic, 8),
+        JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<9>, "Notifier", 0, JS_CFUNC_generic_magic, 9),
+    };
+    for (size_t n = 0; n < std::size(kBdApiUnsupported); ++n)
+        JS_DefinePropertyGetSet(i->context, bdApi,
+            JS_NewAtom(i->context, kBdApiUnsupported[n]), bdUnsupported[n], JS_UNDEFINED, JS_PROP_CONFIGURABLE);
+    JS_SetPropertyStr(i->context, i->global, "BdApi", bdApi);
     JSValue unsupportedGetters[] = {
-        JS_NewCFunction(i->context, unsupportedGetter<0>, "BdApi", 0),
         JS_NewCFunction(i->context, unsupportedGetter<1>, "Vencord", 0),
         JS_NewCFunction(i->context, unsupportedGetter<2>, "require", 0),
         JS_NewCFunction(i->context, unsupportedGetter<3>, "exports", 0),
         JS_NewCFunction(i->context, unsupportedGetter<4>, "module", 0),
     };
-    for (size_t n = 0; n < std::size(kUnsupportedNames); ++n)
+    for (size_t n = 0; n < std::size(unsupportedGetters); ++n) {
+        const char* names[] = { "Vencord", "require", "exports", "module" };
         JS_DefinePropertyGetSet(i->context, i->global,
-            JS_NewAtom(i->context, kUnsupportedNames[n]), unsupportedGetters[n], JS_UNDEFINED, JS_PROP_CONFIGURABLE);
+            JS_NewAtom(i->context, names[n]), unsupportedGetters[n], JS_UNDEFINED, JS_PROP_CONFIGURABLE);
+    }
 
     // Evaluate the ORIGINAL plugin source, unmodified.
     std::ifstream source(i->sourceFile);

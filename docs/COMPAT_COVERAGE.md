@@ -22,18 +22,25 @@ claim of full BdApi/Vencord support.
 | `localStorage` | per-runtime in-memory store | persisted to disk: future work |
 | Plugin lifecycle | host start/stop, state.json enabled flag | truthful Running/Stopped status |
 | BD/Vencord package discovery | `manifest.json` + `index.js` scanned generically | no Oneko-specific loader |
-| `BdApi`, `Vencord`, `require`, `exports`, `module` | getter throws actionable TypeError | explicit rejection, never silent no-op |
+| `BdApi.DataStore` (get/set/delete) | per-runtime namespaced storage | observed in the package gate |
+| other `BdApi` members (UI, Components, Plugins, Patcher, Alerts, Modal, ContextMenu, webpack, Logger, Notifier) | getter throws actionable TypeError | explicit rejection, never silent no-op |
+| `Vencord`, `require`, `exports`, `module` | getter throws actionable TypeError | explicit rejection, never silent no-op |
 | TypeScript sources | evaluation fails with the original error | retained Vencord oneko wrapper fixture |
 
-## Theme CSS (implemented: validation, not application)
+## Theme CSS (implemented: validation + palette extraction, not CSS injection)
 
 `scripts/validate-theme-css.mjs` classifies every at-rule against the native
 route and reports unsupported constructs with actionable messages (exit 1 on
-gaps). Fixture theme gate: `tests/fixtures/theme-valid.theme.css` must classify
-as fully supported. The user's retained themes (quickCss.css,
-system24.theme.css) are reported into the build receipt. Applying validated
-selector/variable mappings to native styling is still future work; palette
-extraction alone is NOT theme compatibility.
+gaps). `scripts/extract-theme-palette.mjs` maps the colors a BD/Vencord theme
+actually declares (region custom properties) onto the existing native theme
+contract (8 named colors + radius/wallpaper/preview) and reports exactly what
+was mapped and what kept defaults. The native client is not a web renderer, so
+CSS is applied through this contract, never by injecting stylesheet text.
+Fixture gate: `theme-palette-extractor` (8/8 slots mapped). The user's
+retained themes are reported into the build receipt: quickCss.css is empty;
+system24.theme.css is honestly rejected (remote `@import` not fetched).
+Applying non-palette CSS constructs to native styling is still future work;
+palette extraction alone is NOT full theme compatibility.
 
 ## Not supported (explicit gaps, not silently omitted)
 
