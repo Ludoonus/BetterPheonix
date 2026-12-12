@@ -2,18 +2,21 @@
 #pragma once
 #include "panel_paint.hpp"
 #include <commctrl.h>
+#include <functional>
 
 namespace bp::compat::panel {
 
 // One transient top-level window per active menu. Events wait for the worker
 // tick so a plugin callback cannot run recursively inside a window procedure.
 class Popup {
-    struct Input { POINT point; const char* type; };
+    struct Input { POINT point; const char* type; uint32_t range; };
+    std::function<void(bool)> requestFrame_;
     HWND window_ = nullptr;
     JSValue layout_ = JS_UNDEFINED;
     POINT anchor_{};
     std::vector<Input> input_;
-    std::vector<RECT> areas_;
+    std::vector<HitArea> areas_;
+    uint32_t activeRange_ = 0;
     std::vector<uint8_t> frame_;
     int width_ = 0, height_ = 0;
     int pressed_ = -1;
@@ -25,8 +28,10 @@ class Popup {
             if (PtInRect(&areas_[i], pt)) return i;
         return -1;
     }
-    void queue(POINT pt, const char* type) {
-        if (input_.size() < 32) input_.push_back({pt,type});
+    void queue(POINT pt, const char* type, uint32_t range = 0) {
+        if (input_.size() >= 32) return;
+        input_.push_back({pt,type,range});
+        requestFrame_(!strcmp(type,"drag"));
     }
     static LRESULT CALLBACK proc(HWND window, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
         auto& self = *reinterpret_cast<Popup*>(data);
@@ -45,10 +50,9 @@ class Popup {
             return 0;
         }
         case WM_MOUSEMOVE: {
-            if ((wp & MK_LBUTTON) && self.pressed_ >= 0 && static_cast<size_t>(self.pressed_) < self.areas_.size()) {
-                const RECT& area = self.areas_[self.pressed_];
+            if ((wp & MK_LBUTTON) && self.activeRange_) {
                 if (!self.input_.empty() && !strcmp(self.input_.back().type, "drag")) self.input_.pop_back();
-                self.queue({std::clamp(pt.x,area.left,area.right-1), (area.top+area.bottom)/2}, "drag");
+                self.queue(pt,"drag",self.activeRange_);
                 return 0;
             }
             if (!self.input_.empty() && !strcmp(self.input_.back().type, "hover")) self.input_.pop_back();
@@ -60,19 +64,27 @@ class Popup {
         case WM_MOUSELEAVE: self.queue({-1,-1}, "hover"); return 0;
         case WM_LBUTTONDOWN:
             self.pressed_ = self.hit(pt);
+            self.activeRange_ = self.pressed_ >= 0 ? self.areas_[self.pressed_].rangeId : 0;
             if (self.pressed_ >= 0) SetCapture(window);
             return 0;
         case WM_LBUTTONUP:
-            if (self.pressed_ >= 0 && self.pressed_ == self.hit(pt)) self.queue(pt, "click");
+            if (self.pressed_ >= 0 && (self.activeRange_ || self.pressed_ == self.hit(pt)))
+                self.queue(pt,"click",self.activeRange_);
+            self.activeRange_ = 0;
             if (GetCapture()==window) ReleaseCapture();
             self.pressed_ = -1;
             return 0;
-        case WM_CAPTURECHANGED: self.pressed_ = -1; return 0;
+        case WM_CAPTURECHANGED:
+            if (self.activeRange_ && !self.input_.empty() && self.input_.back().range == self.activeRange_ &&
+                !strcmp(self.input_.back().type,"drag")) self.input_.pop_back();
+            self.activeRange_ = 0;
+            self.pressed_ = -1;
+            return 0;
         case WM_CLOSE: case WM_KILLFOCUS: case WM_CANCELMODE: case WM_RBUTTONUP:
-            self.dismiss_ = true; return 0;
+            self.dismiss_ = true; self.requestFrame_(false); return 0;
         case WM_KEYDOWN:
             switch (wp) {
-            case VK_ESCAPE: self.dismiss_ = true; break;
+            case VK_ESCAPE: self.dismiss_ = true; self.requestFrame_(false); break;
             case VK_UP: self.queue({}, "up"); break;
             case VK_DOWN: self.queue({}, "down"); break;
             case VK_LEFT: self.queue({}, "left"); break;
@@ -145,6 +157,7 @@ class Popup {
         return ok;
     }
 public:
+    explicit Popup(std::function<void(bool)> request) : requestFrame_(std::move(request)) {}
     bool active() const { return window_ || requested_; }
     void request(HWND parent, POINT pt) {
         if (!parent || !ClientToScreen(parent,&pt)) return;
@@ -164,6 +177,7 @@ public:
         width_ = height_ = 0;
         dismiss_ = requested_ = false;
         pressed_ = -1;
+        activeRange_ = 0;
         JS_FreeValue(ctx,layout_);
         layout_ = JS_UNDEFINED;
         Value doc(ctx, JS_GetPropertyStr(ctx,global,"document"));
@@ -199,9 +213,9 @@ public:
         bool changed = requested_;
         for (auto event : events) {
             Value name(ctx, JS_NewString(ctx,event.type));
-            JSValue args[]{JS_NewInt32(ctx,event.point.x),JS_NewInt32(ctx,event.point.y),name.v};
+            JSValue args[]{JS_NewInt32(ctx,event.point.x),JS_NewInt32(ctx,event.point.y),name.v,JS_NewUint32(ctx,event.range)};
             userAction = !strcmp(event.type,"click") || !strcmp(event.type,"enter");
-            Value result(ctx, JS_Call(ctx,fn.v,layout_,3,args));
+            Value result(ctx, JS_Call(ctx,fn.v,layout_,4,args));
             userAction = false;
             if (JS_IsException(result.v)) { close(ctx,global); return true; }
             if (JS_ToBool(ctx,result.v)) changed = true;

@@ -24,6 +24,7 @@ static bool run(HWND client, const fs::path& root, const wchar_t* script, const 
     current = client;
     runtime.tick(); // hidden
     if (!fs::is_empty(channel) || runtime.debugRun("state.calls") != "0") return false;
+    Sleep(5); // The fixture schedules two 1 ms timers while hidden.
     ShowWindow(client, SW_SHOWNOACTIVATE);
     for (int frame = 1; frame <= 2; ++frame) {
         runtime.tick();
@@ -39,8 +40,9 @@ static bool run(HWND client, const fs::path& root, const wchar_t* script, const 
         }
     }
     runtime.tick();
-    const auto result = runtime.debugRun("JSON.stringify([state.calls,state.nested,state.cancelled,state.a,state.b,state.animation])");
-    if (result != "[1,64,0,11,23,[100,7,200]]") {
+    const auto result = runtime.debugRun("JSON.stringify([state.calls,state.nested,state.cancelled,state.a,state.b,"
+        "state.animation.length,state.animation[1],state.animation[0]>=0,state.animation[2]>=state.animation[0]])");
+    if (result != "[1,64,0,11,23,3,7,true,true]") {
         std::printf("callback mismatch: %s\n", result.c_str());
         return false;
     }

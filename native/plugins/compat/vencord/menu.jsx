@@ -40,7 +40,12 @@ const MenuSliderControl = React.forwardRef(({ value, minValue = 0, maxValue = 10
     const [draft, setDraft] = React.useState(value);
     React.useEffect(() => setDraft(value), [value]);
     return <input ref={ref} type="range" min={minValue} max={maxValue} value={draft}
-        disabled={disabled} onChange={next => { setDraft(next); onChange?.(next); }} />;
+        disabled={disabled} onChange={event => {
+            const next = event.currentTarget.valueAsNumber;
+            if (next === draft) return;
+            setDraft(next);
+            onChange?.(next);
+        }} />;
 });
 
 const MenuSeparator = () => <div className="bp-menu-separator" />;

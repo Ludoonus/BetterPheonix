@@ -9,6 +9,9 @@
 #include <winrt/Windows.Media.Core.h>
 #include <winrt/Windows.Media.Playback.h>
 #include <winrt/Windows.Storage.Streams.h>
+#include <algorithm>
+#include <array>
+#include <chrono>
 #include <cstdio>
 #include <stdexcept>
 
@@ -58,6 +61,39 @@ streams::InMemoryRandomAccessStream memory(const std::vector<uint8_t>& bytes) {
     writer.DetachStream();
     stream.Seek(0);
     return stream;
+}
+
+// Measure worker dispatch through successful UpdateLayeredWindow return.
+// This deliberately excludes physical input, composition and scanout.
+void hoverSamples(bp::compat::JsCompatRuntime& runtime, HWND window) {
+    using namespace std::chrono;
+    const auto panel = bp::test::panelFor(window);
+    HWND worker = nullptr;
+    while ((worker = FindWindowExW(HWND_MESSAGE,worker,L"BetterPhoenixJsCompat",nullptr))) {
+        if (GetWindowThreadProcessId(worker,nullptr) == GetCurrentThreadId() &&
+            GetWindowLongPtrW(worker,GWLP_USERDATA) == reinterpret_cast<LONG_PTR>(&runtime)) break;
+    }
+    check(panel && worker,"Missing test-owned panel or message loop");
+    SendMessageW(panel,WM_MOUSELEAVE,0,0);
+    runtime.tick();
+    std::array<double,100> times{};
+    for (size_t n=0;n<times.size();++n) {
+        const auto before = runtime.framesRendered();
+        const auto begin = steady_clock::now();
+        SendMessageW(panel,n%2 ? WM_MOUSELEAVE : WM_MOUSEMOVE,0,MAKELPARAM(120,80));
+        // Dispatch only this runtime's hidden window. The injected pointer
+        // state must not depend on where the desktop cursor happens to be.
+        while (runtime.framesRendered()==before) {
+            check(steady_clock::now()-begin < seconds(2),"Hover produced no native frame");
+            MSG msg{};
+            if (PeekMessageW(&msg,worker,0,0,PM_REMOVE)) DispatchMessageW(&msg);
+            else MsgWaitForMultipleObjectsEx(0,nullptr,50,QS_TIMER|QS_POSTMESSAGE,0);
+        }
+        times[n]=duration<double,std::milli>(steady_clock::now()-begin).count();
+    }
+    std::sort(times.begin(),times.end());
+    std::printf("PASS hover-to-layer samples=100 p50_ms=%.3f p95_ms=%.3f p99_ms=%.3f max_ms=%.3f\n",
+        times[49],times[94],times[98],times.back());
 }
 
 void live(const std::filesystem::path& bundle) {
@@ -148,8 +184,24 @@ void live(const std::filesystem::path& bundle) {
     check(!provider.request(playing, Action::pause), "Stale action");
     runtime.tick();
     check(bp::test::clickPanel(runtime, window, 86, 80), "Native seek bar at 25 percent");
-    runtime.tick(); runtime.tick();
-    until([&]{ return actual.Position().count() / 10000 == 30000 && !provider.state().pending; }, "Seek readback");
+    until([&]{
+        runtime.tick();
+        return actual.Position().count() / 10000 == 30000 && !provider.state().pending;
+    }, "Seek readback");
+    runtime.tick();
+    const auto layer = bp::test::panelFor(window);
+    check(layer != nullptr,"Missing timeline");
+    SendMessageW(layer,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(86,80));
+    SendMessageW(layer,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(160,80));
+    runtime.tick();
+    SendMessageW(layer,WM_LBUTTONUP,0,MAKELPARAM(234,106));
+    runtime.tick();
+    until([&]{
+        runtime.tick();
+        return actual.Position().count() / 10000 == 90000 && !provider.state().pending;
+    }, "Captured drag readback");
+    std::puts("PASS captured seek drag readback 30000 to 90000");
+    hoverSamples(runtime,window);
     runtime.tick();
     check(bp::test::clickPanel(runtime, window, 160, 127), "Original play button");
     until([&]{ return actual.PlaybackState() == Playback::Playing && provider.state().playing; }, "Play readback");

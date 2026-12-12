@@ -29,6 +29,14 @@ Accessing `BdApi.React` or `BdApi.ReactDOM` starts the [shared renderer](../nati
 
 The [plugin tree](../native/plugins/compat/addon_dom.inc) supports basic elements, class lists, simple tag, ID and class queries, child moves and scoped styles. It contains only the plugin's nodes. `Webpack.getModule` and `getByKeys` can resolve React and ReactDOM. Discord's private modules and document are unavailable.
 
+### Sliders and input timing
+
+The [shared Slider](../native/plugins/compat/vencord/webpack-common.js) exposes track, fill and handle elements to plugin CSS. The [panel renderer](../native/plugins/compat/panel_layout.inc) compiles selectors when the stylesheet changes. It rechecks node classes, ancestry and hover on each layout. Lengths support simple sums and scalar products or divisions in `calc()`. Nested expressions and general browser layout remain open.
+
+The worker queues a frame on interaction. Continuous drags share a bounded queue and keep the latest position for the captured range. Release works outside its rectangle. Removing the element, replacing it or canceling capture prevents a pending drag from acting on the replacement. BetterDiscord DOM ranges report `input` and `change` events. The Vencord adapter passes numbers to the plugin's slider callbacks. Timers use elapsed time, so extra pointer events cannot fast-forward a plugin's debounce interval.
+
+The native tests change a CSS variable and verify both the hover fill and the visible handle in the rendered image. The menu test exercises volume changes and cancellation. These tests use a local request collector. The independent [BetterDiscord test](../native/plugins/compat/bd_package_tests.cpp) checks step rounding, clamping, queued input, replacement and cancellation.
+
 ### Plugin-owned context menus
 
 The [Vencord components](../native/plugins/compat/vencord/menu.jsx) mount the plugin’s own React menu in a separate root. An independent [BetterDiscord ContextMenu](https://docs.betterdiscord.app/api/contextmenu) subset accepts declarative items and groups. Both use the same [native popup window](../native/plugins/compat/popup.hpp), CSS layout and input queue. The worker runs callbacks on its normal tick. No browser or extra process is created per menu.
@@ -91,7 +99,7 @@ $bundle = (Resolve-Path plugins/spotify-controls-js/bundle/spotify-controls-js-b
 ./build/native/verify-dist2/music-tests.exe --live $bundle
 ```
 
-The live probe publishes its own silent Windows media session and checks metadata, cover pixels, pause, seek, play and cleanup. It sends Windows mouse messages through native hit testing on an isolated test window. The 120-second fixture must pause, seek to 30 seconds and resume. These checks do not exercise a Spotify account. The portable app excludes the two development bundles.
+The live probe publishes its own silent Windows media session and checks metadata, cover pixels, pause, seek, play and cleanup. It sends Windows mouse messages through native hit testing on an isolated test window. The 120-second fixture must pause, seek to 30 seconds, drag to 90 seconds and resume. The test reads positions from the Windows player. It also reports the median, p95, p99 and maximum for 100 alternating timeline hover and leave events. Timing starts at window message dispatch and stops when Windows accepts the new layer. Measuring physical input and display latency requires a separate trace. These checks do not exercise a Spotify account. The portable app excludes the two development bundles.
 
 ### Placement in Phoenix
 
@@ -136,7 +144,7 @@ Other API notes that cost time:
 
 ## Native layers
 
-Sprites and unstyled text remain passive Windows layers. For documents with stylesheets, the shared renderer handles a subset of CSS variables, selectors, flex rows and columns, spacing, positioning, text and colors. It supports local media cover art, range controls and filled SVG paths using M, L, H, V, C, S and Z commands. Only hit-tested controls receive pointer events. CSS transitions, arbitrary image URLs, full browser layout, keyboard navigation and drag gestures remain incomplete. No browser engine ships with the app.
+Sprites and unstyled text remain passive Windows layers. For documents with stylesheets, the shared renderer handles a subset of CSS variables, selectors, flex rows and columns, spacing, positioning, text and colors. It supports local media cover art, range controls and filled SVG paths using M, L, H, V, C, S and Z commands. Only hit-tested controls receive pointer events. CSS transitions, arbitrary image URLs, full browser layout, panel keyboard navigation and drag gestures outside range inputs remain incomplete. No browser engine ships with the app.
 
 Text layout is limited to 2,048 nodes, 48 levels and 2,048 pixels of height. Oversized panels are hidden when they cannot fit the window. Multiple text panels share a fixed origin and can overlap. The [live checks](IMPLEMENTATION_STATUS.md) cover Oneko and the [Local clock](LOCAL_PLUGINS.md) fixture.
 

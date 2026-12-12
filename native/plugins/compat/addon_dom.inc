@@ -95,7 +95,7 @@ R"DOM((function(document, window) {
         querySelector(selector) { return search(this, selector, true); },
         querySelectorAll(selector) { return search(this, selector, false); },
         addEventListener(type, fn) {
-            if ((type !== "click" && type !== "contextmenu") || typeof fn !== "function") return;
+            if (!["click","contextmenu","input","change"].includes(type) || typeof fn !== "function") return;
             const list = ((this.listeners ??= {})[type] ??= []);
             if (!list.includes(fn)) list.push(fn);
             document.interactive = true;

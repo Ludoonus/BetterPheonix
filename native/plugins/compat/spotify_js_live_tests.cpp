@@ -256,6 +256,51 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::puts("PASS original settings change managed CSS, native hover size, pixels and previous action");
+    // Exercise the real Slider subclass and unchanged CSS. The Windows
+    // pointer leaves the track vertically while the drag is captured.
+    const auto slider = [&]() -> const char* {
+        runtime->tick();
+        const HWND layer = bp::test::panelFor(client);
+        if (!layer) return "layer";
+        const auto pixelCount = [&](int left, int right, int top, int bottom, int rgb) {
+            std::vector<uint8_t> image;
+            int w{},h{},count{};
+            if (!runtime->paintCompositorSurface(image,w,h) || w!=320 || h!=155) return -1;
+            for (int y=top;y<bottom;++y) for (int x=left;x<right;++x) {
+                const auto* p = &image[4*(y*w+x)];
+                if ((p[2]*65536+p[1]*256+p[0])==rgb && p[3]==255) ++count;
+            }
+            return count;
+        };
+        if (pixelCount(16,155,76,84,0x1db954)!=0) return "unexpected resting fill";
+        SendMessageW(layer,WM_MOUSEMOVE,0,MAKELPARAM(86,80));
+        SendMessageW(layer,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(86,80));
+        for (int x=90;x<=160;x++)
+            SendMessageW(layer,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(x,80));
+        runtime->tick();
+        if (runtime->debugRun("fixture.nodes().find(n=>n.props?.type==='range').props.value")!="90000")
+            return "intermediate value";
+        if (pixelCount(20,145,76,84,0x1db954)<120) return "hover stylesheet";
+        if (pixelCount(152,168,71,89,0xf2f3f5)<150) return "visible thumb";
+        if (runtime->debugRun("fixture.style.textContent += ' #vc-spotify-player { --spotify: #b510da; }'; true")!="true" ||
+            pixelCount(20,145,76,84,0xb510da)<120) return "theme override";
+        SendMessageW(layer,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(234,105));
+        SendMessageW(layer,WM_LBUTTONUP,0,MAKELPARAM(234,105));
+        runtime->tick();
+        Sleep(140);
+        runtime->tick();
+        if (runtime->debugRun("JSON.stringify(fixture.actions.pop())")!="[\"seek\",135000]") return "final seek";
+        if (runtime->debugRun("fixture.host.dispatch(fixture.state);true")!="true") return "session readback";
+        SendMessageW(layer,WM_MOUSELEAVE,0,0);
+        runtime->tick();
+        if (pixelCount(20,145,76,84,0xb510da)!=0) return "hover cleanup";
+        return nullptr;
+    };
+    if (const auto* failure = slider()) {
+        std::printf("FAIL native slider: %s\n",failure);
+        host.stopAll(); DestroyWindow(client); CoUninitialize(); return 1;
+    }
+    std::puts("PASS original slider CSS hover thumb override captured-drag seek");
     const auto menus = [&]() -> const char* {
         // Route requests to test-owned collectors, preserving the plugin's
         // original callbacks without changing the user's clipboard or apps.
@@ -311,6 +356,13 @@ int main(int argc, char** argv) {
         Sleep(130);
         runtime->tick();
         if (runtime->debugRun("JSON.stringify(fixture.actions.pop())") != "[\"volume\",75]") return "drag";
+        SendMessageW(popup,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(171,116));
+        SendMessageW(popup,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(70,121));
+        ReleaseCapture();
+        runtime->tick();
+        Sleep(130);
+        runtime->tick();
+        if (runtime->debugRun("JSON.stringify(fixture.actions)")!="[[\"pause\",0]]") return "canceled drag";
         SendMessageW(popup,WM_KEYDOWN,VK_ESCAPE,0);
         runtime->tick();
         if (IsWindow(popup) || runtime->debugRun("typeof document.popup") != "undefined") return "cancel";
@@ -331,7 +383,7 @@ int main(int argc, char** argv) {
             !nodes().some(n => n.className?.includes("vc-spotify-shuffle-on"))) return "state update failed";
         click("play");
         if (JSON.stringify(actions) !== '[["pause",0],["seek",0],["next",0],["repeat",1],["shuffle",1],["play",0]]')
-            return "callback request mismatch";
+            return "callback request mismatch "+JSON.stringify(actions);
         if (!host.event(find("vc-spotify-album-image"), "onClick", {}) || !find("vc-spotify-album-expanded-wrapper"))
             return "original cover click failed";
         host.dispatch({ ...state, track: null, device: null });

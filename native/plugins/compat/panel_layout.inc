@@ -8,6 +8,8 @@ R"panel((() => {
         "--border-subtle": "#ffffff14", "--radius-sm": "4px", "--font-code": "monospace"
     };
     let sheet, rules, hoverSelectors, hits = [], hover, popupRoot;
+    const rangeIds = new WeakMap();
+    let nextRangeId = 1;
     const menuCss = [
         ".bp-menu{background:#242429;padding:8px;border-radius:10px;color:#f2f3f5;font-size:14px;}",
         ".bp-menu-item{display:flex;gap:10px;align-items:center;padding:8px 10px;border-radius:5px;}",
@@ -31,7 +33,11 @@ R"panel((() => {
         return result;
     }
     function parse(css) {
-        const result = [];
+        const result = [], partsByText = new Map();
+        const compile = text => {
+            if (!partsByText.has(text)) partsByText.set(text,compilePart(text));
+            return partsByText.get(text);
+        };
         for (const [,selectors,body] of css.replace(/\/\*[\s\S]*?\*\//g,"").matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
             const props = declarations(body.split(";").filter(d => d.includes(":")).map(d => {
                 const i = d.indexOf(":");
@@ -41,41 +47,66 @@ R"panel((() => {
                 if (result.length >= 512) throw Error("Too many panel selectors");
                 const parts = raw.trim().replace(/\s*>\s*/g," > ").split(/\s+/).reverse();
                 const score = (raw.match(/#/g)||[]).length * 100 + (raw.match(/[.:\[]/g)||[]).length * 10;
-                result.push({parts, score, props});
+                if (parts.length <= 96) result.push({parts:parts.map(compile), score, props});
             }
         }
         return result.sort((a,b) => a.score-b.score);
     }
-    function matches(n, part) {
-        if (!n) return false;
-        let end = 0;
+    // Compile each compound selector once per stylesheet. Keep the live node
+    // and ancestor checks dynamic so class changes and moves take effect.
+    const classCache = new WeakMap();
+    function classes(node) {
+        const value = node.className;
+        if (typeof value !== "string" || !value) return null;
+        const cached = classCache.get(node);
+        if (cached?.value === value) return cached.tokens;
+        const tokens = value.split(/\s+/);
+        classCache.set(node, {value,tokens});
+        return tokens;
+    }
+    function compilePart(part) {
+        if (part === ">") return part;
         const tokens = /([#.])?([\w-]+)|:hover|\[([\w-]+)(\*?=)["']?([^"'\]]+)["']?\]|\*/gy;
-        while (end < part.length) {
+        const checks = [];
+        let wantsHover = false;
+        while (tokens.lastIndex < part.length) {
             const m = tokens.exec(part);
-            if (!m) return false;
-            end = tokens.lastIndex;
+            if (!m) return {test: () => false};
+            const [,prefix,name,attr,op,expected] = m;
             if (m[0] === "*") continue;
-            if (m[0] === ":hover") { if (!hover?.includes(n)) return false; }
-            else if (m[3]) {
-                const val = m[3] === "class" ? n.className : n.props?.[m[3]];
-                if (m[4] === "=" ? val !== m[5] : !val?.includes(m[5])) return false;
-            } else if (m[1] === "#") { if (n.id !== m[2]) return false; }
-            else if (m[1] === ".") { if (!n.className?.split(/\s+/).includes(m[2])) return false; }
-            else if (n.tagName !== m[2].toUpperCase()) return false;
+            if (m[0] === ":hover") wantsHover = true;
+            else if (attr) {
+                checks.push(n => {
+                    const val = attr === "class" ? n.className : (n.props||n)[attr];
+                    return op === "=" ? val === expected : typeof val === "string" && val.includes(expected);
+                });
+            } else if (prefix === "#") checks.push(n => n.id === name);
+            else if (prefix === ".") checks.push(n => classes(n)?.includes(name));
+            else {
+                const tag = name.toUpperCase();
+                checks.push(n => n.tagName === tag);
+            }
         }
-        return !!end;
+        return {
+            wantsHover,
+            test(n, ignoreHover = false) {
+                if (!n || !part || (wantsHover && !ignoreHover && !hover?.includes(n))) return false;
+                for (const check of checks) if (!check(n)) return false;
+                return true;
+            }
+        };
     }
     function selector(n, parts) {
-        if (!matches(n,parts[0])) return false;
+        if (parts[0] === ">" || !parts[0].test(n)) return false;
         let steps = 0;
         for (let i=1; i<parts.length; i++) {
             const direct = parts[i] === ">";
             if (direct) i++;
-            if (!parts[i]) return false;
+            if (!parts[i] || parts[i] === ">") return false;
             do {
                 n = n.parentNode;
                 if (!n || ++steps>48) return false;
-                if (matches(n,parts[i])) break;
+                if (parts[i].test(n)) break;
                 if (direct) return false;
             } while (true);
         }
@@ -90,6 +121,22 @@ R"panel((() => {
         return value;
     }
     function pixels(v, em, basis, fallback=0) {
+        // Evaluate a bounded sum of lengths with scalar factors. Unsupported
+        // math falls back to the property's normal default.
+        if (v?.startsWith("calc(") && v.endsWith(")")) {
+            const expr=v.slice(5,-1);
+            const term=/\s*([+-]?)\s*((?:\d+\.?\d*|\.\d+)(?:px|rem|em|%)?)(?:\s*([*/])\s*([+-]?(?:\d+\.?\d*|\.\d+)))?\s*/gy;
+            let total=0;
+            for(let i=0;i<16;i++) {
+                const m=term.exec(expr);
+                if(!m || (i && !m[1])) return fallback;
+                const scale=m[3]==="/" ? 1/Number(m[4]) : Number(m[4]??1);
+                total+=(m[1]==="-"?-1:1)*pixels(m[2],em,basis)*scale;
+                if(!Number.isFinite(total)) return fallback;
+                if(term.lastIndex===expr.length) return Math.max(-4096,Math.min(4096,total));
+            }
+            return fallback;
+        }
         const n = parseFloat(v);
         if (!Number.isFinite(n)) return fallback;
         const value = v.endsWith("%") ? n*basis/100 : v.endsWith("rem") ? n*16 : v.endsWith("em") ? n*em : n;
@@ -102,7 +149,8 @@ R"panel((() => {
         const hex = v.length<=5 ? v.slice(1).replace(/./g,"$&$&") : v.slice(1);
         return parseInt((hex.slice(6)||"ff")+hex.slice(0,6),16);
     }
-    function tree(node, parent, depth, budget) {
+)panel"
+R"panel(    function tree(node, parent, depth, budget) {
         if (depth>48 || --budget.nodes<0) throw Error("Panel tree limit");
         if (node.hidden) return;
         const style = Object.create(parent?.vars ?? defaults);
@@ -115,7 +163,7 @@ R"panel((() => {
             else style[k] = resolve(style,style[k]);
         }
         const base = parent?.fs ?? 16;
-        const item = {node,style,vars,tag:node.tagName,props:node.props||{},children:[],
+        const item = {node,style,vars,tag:node.tagName,props:node.props||node,children:[],
             pointer:style["pointer-events"] ?? parent?.pointer,
             fs:Math.max(1,Math.min(128,pixels(style["font-size"],base,base,base))),
             fg:color(style.color) || parent?.fg || color(defaults["--text-default"]),
@@ -178,6 +226,7 @@ R"panel((() => {
             c.x+=pl+px(cs.left,inside);
             c.y+=pt+px(cs.top,h);
             if (cs.right!==undefined) c.align=2;
+            if (cs.transform==="translateX(-50%)") c.x-=c.w/2;
             if (cs.transform?.includes("translate(-50%")) {
                 c.x-=c.w/2;
                 c.y-=c.h/2;
@@ -201,8 +250,11 @@ R"panel((() => {
         }
         const action=!!(props.onClick||node.onclick||node.listeners?.click?.length||item.range);
         const context=!!(props.onContextMenu||node.oncontextmenu||node.listeners?.contextmenu?.length);
-        if (!props.disabled && item.pointer!=="none" && (action||context||hoverSelectors.some(sel=>matches(node,sel))))
-            hits.push({x,y,w,h,node,path,action,context});
+        if (!props.disabled && item.pointer!=="none" && (action||context||hoverSelectors.some(sel=>sel.test(node,true))))
+        {
+            if (item.range && !rangeIds.has(node)) rangeIds.set(node,nextRangeId++);
+            hits.push({x,y,w,h,node,path,action,context,range:item.range?rangeIds.get(node):0});
+        }
         if (tag==="SVG") {
             const vb=(props.viewBox||"0 0 24 24").split(/[ ,]+/).map(Number);
             for (const c of children) if(c.tag==="PATH" && typeof c.props.d==="string") {
@@ -211,7 +263,7 @@ R"panel((() => {
             }
         } else if (tag==="IMG") {
             if(props.src==="betterphoenix:media/cover") ops.push([3,...rect,0,radius]);
-        } else if (item.range) {
+        } else if (item.range && s.appearance!=="none") {
             const min=Number(props.min??0),max=Number(props.max??100);
             const fraction=Math.min(1,Math.max(0,(Number(props.value??min)-min)/(max-min||1)));
             const bar=y+h/2-1.5;
@@ -234,8 +286,7 @@ R"panel((() => {
         if(css.length>131072) throw Error("Stylesheet too large");
         if(css!==sheet) {
             rules=parse(css);
-            hoverSelectors=[...new Set(rules.flatMap(r=>r.parts).filter(p=>p.includes(":hover"))
-                .map(p=>p.replaceAll(":hover","")||"*"))];
+            hoverSelectors=[...new Set(rules.flatMap(r=>r.parts).filter(p=>p.wantsHover))];
             sheet=css;
         }
         const root=tree(popup?popupRoot:document.body,null,0,{nodes:2048});
@@ -244,9 +295,43 @@ R"panel((() => {
         if (root.children.some(item=>item.node.slot==="accountPanel"))
             ops.push([0,0,0,width,root.outerH,color("#1c1c1f"),0]);
         draw(root,0,0,ops,[]);
-        return [Math.ceil(root.outerH),ops,hits.map(r=>[r.x,r.y,r.x+r.w,r.y+r.h])];
+        return [Math.ceil(root.outerH),ops,hits.map(r=>[r.x,r.y,r.x+r.w,r.y+r.h,r.range])];
     }
-    function event(x,y,type) {
+)panel"
+R"panel(    function send(node,prop,value) {
+        if(typeof node.props?.[prop]==="function") {
+            if(globalThis.VencordHost?.event) return VencordHost.event(node,prop,value);
+            if(document.commitEvent) return document.commitEvent(node,prop,value);
+            node.props[prop](value);
+        } else {
+            node["on"+value.type]?.(value);
+            for(const fn of [...(node.listeners?.[value.type]||[])]) fn.call(node,value);
+        }
+        return true;
+    }
+    function moveRange(hit,x,type) {
+        const {node}=hit, p=node.props||node;
+        const min=Number(p.min??0), max=Number(p.max??100);
+        const step=p.step==="any"?0:Number(p.step??1);
+        if(![min,max,step].every(Number.isFinite)||max<=min||step<0) return false;
+        let amount=min+(max-min)*(x-hit.x)/hit.w;
+        if(type==="left" || type==="right")
+            amount=Number(p.value??min)+(type==="left"?-1:1)*(step||1);
+        if(step) amount=min+Math.round((amount-min)/step)*step;
+        if(!Number.isFinite(amount)) return false;
+        node.valueAsNumber=Math.max(min,Math.min(max,Number(amount.toPrecision(14))));
+        node.value=String(node.valueAsNumber);
+        const value={type:"input",target:node,currentTarget:node};
+        if(type==="drag" || type==="click") send(node,"onInput",value);
+        if(type!=="drag" || node.props?.onChange)
+            send(node,"onChange",{...value,type:type==="drag"?"input":"change"});
+        return true;
+    }
+    function event(x,y,type,rangeId=0) {
+        if(rangeId) {
+            const active=hits.find(h=>h.range===rangeId);
+            return !!active && (popupRoot ?? document.body).contains(active.node) && moveRange(active,x,type);
+        }
         let hit=hits.findLast(h=>(type==="hover"|| (type==="context" ? h.context : h.action)) &&
             x>=h.x && x<h.x+h.w && y>=h.y && y<h.y+h.h);
         if(type==="hover") {
@@ -264,30 +349,16 @@ R"panel((() => {
                 return true;
             }
             hit=choices[selected];
-            if(!hit || (type!=="enter" && hit.node.props?.type!=="range")) return false;
+            if(!hit || (type!=="enter" && !hit.range)) return false;
         }
         if(!hit) return false;
-        const {node}=hit, p=node.props||{};
+        const {node}=hit;
         const context=type==="context";
-        const range=!context && p.type==="range";
-        if(type==="drag" && !range) return false;
-        const min=Number(p.min??0), max=Number(p.max??100);
-        let amount=Math.round(min+(max-min)*(x-hit.x)/hit.w);
-        if(type==="left" || type==="right") amount=Number(p.value)+(type==="left" ? -1 : 1);
-        if(type==="enter" && range) return false;
-        const value=range ? Math.max(min,Math.min(max,amount)) :
+        if(!context && hit.range) return type!=="enter" && moveRange(hit,x,type);
+        if(type==="drag") return false;
+        return send(node,context?"onContextMenu":"onClick",
             {type:context?"contextmenu":"click",target:node,currentTarget:node,button:context?2:0,
-             clientX:x,clientY:y,preventDefault(){this.defaultPrevented=true;},stopPropagation(){}};
-        const prop=context?"onContextMenu":range?"onChange":"onClick";
-        if(typeof p[prop]==="function") {
-            if(globalThis.VencordHost?.event) return VencordHost.event(node,prop,value);
-            if(document.commitEvent) return document.commitEvent(node,prop,value);
-            p[prop](value);
-        } else {
-            node[prop.toLowerCase()]?.(value);
-            for(const fn of [...(node.listeners?.[value.type]||[])]) fn.call(node,value);
-        }
-        return true;
+             clientX:x,clientY:y,preventDefault(){this.defaultPrevented=true;},stopPropagation(){}});
     }
     return {paint,event};
 })())panel"

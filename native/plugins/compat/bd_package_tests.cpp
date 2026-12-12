@@ -61,6 +61,15 @@ int main(int argc, char** argv) {
         probe.setClientWindowResolver([client] { return client; });
         if (!probe.start()) { std::printf("FAIL: probe start: %ls\n", probe.error().c_str()); return 1; }
         pumpFor(std::chrono::milliseconds(700));
+        // Repeated input frames cannot advance a debounce deadline.
+        probe.debugRun("globalThis.timerResult = 0; setTimeout(()=>timerResult++,200)");
+        const auto then = std::chrono::steady_clock::now();
+        for (int frame=0;frame<12;++frame) probe.tick();
+        if (std::chrono::steady_clock::now()-then<std::chrono::milliseconds(170) &&
+            probe.debugRun("timerResult")!="0") { std::puts("FAIL input advanced clock"); return 1; }
+        pumpFor(std::chrono::milliseconds(350));
+        if (probe.debugRun("timerResult")!="1") { std::puts("FAIL elapsed timer"); return 1; }
+        std::puts("PASS elapsed timer independent of input frames");
         if (probe.takeNotice() != L"Ready") return 1;
         probe.stop();
         if (probe.lastError() != L"") { std::printf("FAIL: probe error: %ls\n", probe.lastError().c_str()); return 1; }
@@ -276,6 +285,67 @@ int main(int argc, char** argv) {
         probe.stop();
         ShowWindow(client,SW_HIDE);
         std::puts("PASS betterdiscord-react native-click state CSS portal rerender effect-cleanup");
+    }
+
+    // An ordinary DOM range has no Vencord or React dependency. A control
+    // replacing it mid-drag must never receive the old pointer's release.
+    {
+        const auto source = workspace / L"RangeProbe.plugin.js";
+        std::ofstream(source) << R"JS(/** @name RangeProbe */
+        module.exports = {
+            start() {
+                globalThis.changes = [];
+                globalThis.makeRange = () => {
+                    const el = BdApi.DOM.createElement("input", {type:"range",min:10,max:50,step:5,value:"20"});
+                    for (const name of ["input","change"]) el.addEventListener(name,e=>{
+                        if (e.target !== el || e.currentTarget !== el) throw Error("target");
+                        changes.push(e.type + ":" + e.target.valueAsNumber);
+                    });
+                    document.body.replaceChildren(el);
+                };
+                makeRange();
+            },
+            stop() { document.body.replaceChildren(); }
+        };
+        )JS";
+        ShowWindow(client,SW_SHOWNOACTIVATE);
+        bp::compat::JsCompatRuntime probe(client,{},source);
+        probe.enableNativePanel();
+        if (!probe.start() || !probe.invokeLifecycle("start")) return 1;
+        probe.tick();
+        HWND layer = bp::test::panelFor(client);
+        if (!layer || !bp::test::clickPanel(probe,client,171,10) ||
+            probe.debugRun("changes.splice(0).join()")!="input:30,change:30") {
+            std::puts("FAIL DOM range step or event"); return 1;
+        }
+        SendMessageW(layer,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(30,10));
+        for (int x=80;x<400;++x) SendMessageW(layer,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(x,30));
+        probe.tick();
+        if (probe.debugRun("changes.splice(0).join()")!="input:50") {
+            std::puts("FAIL DOM range coalescing or upper clamp"); return 1;
+        }
+        SendMessageW(layer,WM_LBUTTONUP,0,MAKELPARAM(-20,33));
+        probe.tick();
+        if (probe.debugRun("changes.splice(0).join()")!="input:10,change:10") {
+            std::puts("FAIL DOM range release"); return 1;
+        }
+        SendMessageW(layer,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(30,10));
+        probe.debugRun("makeRange()");
+        probe.tick();
+        SendMessageW(layer,WM_LBUTTONUP,0,MAKELPARAM(256,10));
+        probe.tick();
+        if (probe.debugRun("changes.length===0 && document.body.firstChild.value==='20'")!="true") {
+            std::puts("FAIL replacement received stale drag"); return 1;
+        }
+        SendMessageW(layer,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(30,10));
+        SendMessageW(layer,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(120,10));
+        SendMessageW(layer,WM_CANCELMODE,0,0);
+        SendMessageW(layer,WM_LBUTTONUP,0,MAKELPARAM(256,10));
+        probe.tick();
+        if (probe.debugRun("changes.length")!="0" || !probe.invokeLifecycle("stop")) return 1;
+        probe.stop();
+        ShowWindow(client,SW_HIDE);
+        std::puts("PASS DOM ranges input change step coalescing clamp cancellation replacement");
     }
 
     // An independent BetterDiscord plugin declares menu items using its

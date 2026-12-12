@@ -404,6 +404,8 @@ async function build(config) {
               !result.stdout.includes(entry ? 'PASS unsupported-webpack-patches' : 'PASS spotify-js-live original-tree css svg events retirement pixels native-input'))
             throw new Error(id + ' local source gate failed.');
           if (!entry) {
+            if (!result.stdout.includes('PASS original slider CSS hover thumb override captured-drag seek'))
+              throw Error('Original slider styles or native drag callbacks did not run.');
             if (!result.stdout.includes('PASS original context menus mouse keyboard icons labels copy link volume escape'))
               throw Error('Original menu callbacks did not run.');
             for (const file of ['song-menu.png', 'album-menu.png']) {
@@ -444,6 +446,8 @@ async function build(config) {
         const bd = await run('test-bd-package-discovery', bdTests, [path.join(stage, 'bd-package-workspace')], [0], 60000);
         if (!bd.stdout.includes('PASS')) throw new Error('BD package discovery gate did not report PASS; inspect the retained log.');
         if (!bd.stdout.includes('PASS source-graph independent local-only duplicate rejection cached-modules') ||
+            !bd.stdout.includes('PASS elapsed timer independent of input frames') ||
+            !bd.stdout.includes('PASS DOM ranges input change step coalescing clamp cancellation replacement') ||
             !bd.stdout.includes('PASS betterdiscord-react native-click state CSS portal rerender effect-cleanup') ||
             !bd.stdout.includes('PASS independent BetterDiscord menu group disabled toggle callbacks hide stop') ||
             !bd.stdout.includes('PASS bd-package-discovery')) throw new Error('Incomplete package checks.');

@@ -176,8 +176,11 @@ inline void draw(Gdiplus::Graphics& g, const Value& op, const music::Cover* cove
     }
 }
 
+// Node identity survives a relayout. A replacement control cannot inherit a drag.
+struct HitArea : RECT { uint32_t rangeId; };
+
 inline bool paint(JSContext* ctx, JSValue renderer, int available, const music::Cover* cover,
-                  std::vector<uint8_t>& out, int& width, int& height, std::vector<RECT>& regions, bool popup = false) {
+                  std::vector<uint8_t>& out, int& width, int& height, std::vector<HitArea>& regions, bool popup = false) {
     Value paintFn(ctx, JS_GetPropertyStr(ctx, renderer, "paint"));
     JSValue args[]{JS_NewInt32(ctx, available), JS_NewBool(ctx, popup)};
     Value frame(ctx, JS_Call(ctx, paintFn.v, renderer, 2, args));
@@ -209,7 +212,7 @@ inline bool paint(JSContext* ctx, JSValue renderer, int available, const music::
         RECT rect{static_cast<LONG>(std::floor(region.number(0))), static_cast<LONG>(std::floor(region.number(1))),
                   static_cast<LONG>(std::ceil(region.number(2))), static_cast<LONG>(std::ceil(region.number(3)))};
         const RECT viewport{0, 0, width, height};
-        if (IntersectRect(&rect, &rect, &viewport)) regions.push_back(rect);
+        if (IntersectRect(&rect, &rect, &viewport)) regions.push_back({rect,region.at(4).u32()});
     }
     if (!regions.empty()) {
         g.Flush(Gdiplus::FlushIntentionSync);

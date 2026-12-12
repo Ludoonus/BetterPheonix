@@ -4,6 +4,7 @@
 #include "../music.hpp"
 #include "../../../vendor/quickjs-ng/quickjs.h"
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -42,6 +43,8 @@ RuntimeRegistry& registry() {
 }
 
 constexpr UINT_PTR kTickTimer = 101;
+constexpr UINT_PTR kInputTimer = 102;
+constexpr UINT kInputFrame = WM_APP + 1;
 constexpr int kCell = 32;
 
 std::string wideToNarrow(const std::wstring& text) {
@@ -157,7 +160,20 @@ struct JsCompatRuntime::Impl {
     uint32_t sheetWidth = 0, sheetHeight = 0;
     HWND overlay = nullptr;
     HWND tickHwnd = nullptr;
-    unsigned long long tick = 0;
+    bool inputPending = false, dragTimer = false;
+    std::chrono::steady_clock::time_point lastDrag{};
+    void requestInputFrame(bool dragging = false) {
+        if (inputPending || !tickHwnd) return;
+        // Discrete actions go through the queue immediately. Limit repeated
+        // drag updates and let release supersede a pending timer.
+        if (dragging && std::chrono::steady_clock::now()-lastDrag < std::chrono::milliseconds(16)) {
+            if (!dragTimer) dragTimer = SetTimer(tickHwnd,kInputTimer,16,nullptr) != 0;
+            if (dragTimer) return;
+        }
+        if (dragging) lastDrag = std::chrono::steady_clock::now();
+        inputPending = PostMessageW(tickHwnd,kInputFrame,0,0) != 0;
+    }
+    std::chrono::steady_clock::time_point startedAt;
     int left = 0, top = 0;
     HDC layerDc = nullptr;
     HBITMAP layerBitmap = nullptr;
@@ -172,15 +188,16 @@ struct JsCompatRuntime::Impl {
     int availableWidth = 320;
     int viewportWidth = 0, viewportHeight = 0;
 
-    std::vector<RECT> hitRegions;
+    std::vector<panel::HitArea> hitRegions;
+    uint32_t activeRange = 0;
     int pressed = -1;
     int hovered = -1;
     POINT pointer{};
     bool hoverChanged = false;
     bool acceptsInput = false;
-    struct Press { POINT point; bool context; };
+    struct Press { POINT point; bool context; uint32_t range; bool drag; };
     std::vector<Press> clicks;
-    panel::Popup popup;
+    panel::Popup popup{[this](bool dragging) { requestInputFrame(dragging); }};
     bool rightPressed = false;
     bool userAction = false;
 
@@ -208,20 +225,35 @@ struct JsCompatRuntime::Impl {
         case WM_LBUTTONDOWN:
             self.rightPressed = msg == WM_RBUTTONDOWN;
             self.pressed = self.hit(point);
+            self.activeRange = self.pressed >= 0 && !self.rightPressed ? self.hitRegions[self.pressed].rangeId : 0;
             if (self.pressed >= 0) SetCapture(w);
             return 0;
         case WM_RBUTTONUP:
         case WM_LBUTTONUP:
             if (self.pressed >= 0 && self.rightPressed == (msg == WM_RBUTTONUP) &&
-                self.pressed == self.hit(point) && self.clicks.size() < 8)
-                self.clicks.push_back({point,self.rightPressed});
+                (self.activeRange || self.pressed == self.hit(point)) && self.clicks.size() < 8)
+                self.clicks.push_back({point,self.rightPressed,self.activeRange,false});
+            if (!self.clicks.empty()) self.requestInputFrame();
+            self.activeRange = 0;
             self.pressed = -1;
             if (GetCapture() == w) ReleaseCapture();
             return 0;
+        case WM_CANCELMODE:
         case WM_CAPTURECHANGED:
+            if (self.activeRange && !self.clicks.empty() && self.clicks.back().drag &&
+                self.clicks.back().range == self.activeRange) self.clicks.pop_back();
+            self.activeRange = 0;
             self.pressed = -1;
+            if (msg == WM_CANCELMODE && GetCapture()==w) ReleaseCapture();
             return 0;
         case WM_MOUSEMOVE: {
+            if ((wp & MK_LBUTTON) && self.activeRange) {
+                // Coalesce high-frequency samples and reserve room for release.
+                if (!self.clicks.empty() && self.clicks.back().drag && self.clicks.back().range == self.activeRange)
+                    self.clicks.back().point = point;
+                else if (self.clicks.size() < 7)
+                    self.clicks.push_back({point,false,self.activeRange,true});
+            }
             const int next = self.hit(point);
             if (next != self.hovered) {
                 self.hovered = next;
@@ -230,12 +262,14 @@ struct JsCompatRuntime::Impl {
                 TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, w, 0};
                 TrackMouseEvent(&track);
             }
+            if (self.hoverChanged || !self.clicks.empty()) self.requestInputFrame(self.activeRange!=0);
             return 0;
         }
         case WM_MOUSELEAVE:
             self.hovered = -1;
             self.pointer = {-1, -1};
             self.hoverChanged = true;
+            self.requestInputFrame();
             return 0;
         case WM_NCDESTROY:
             RemoveWindowSubclass(w, panelProc, id);
@@ -247,9 +281,9 @@ struct JsCompatRuntime::Impl {
     void processPointer() {
         if (!JS_IsObject(panelLayout) || (!hoverChanged && clicks.empty())) return;
         panel::Value fn(context, JS_GetPropertyStr(context, panelLayout, "event"));
-        auto invoke = [&](POINT pt, const char* type) {
-            JSValue args[]{JS_NewInt32(context, pt.x), JS_NewInt32(context, pt.y), JS_NewString(context, type)};
-            panel::Value handled(context, JS_Call(context, fn.v, panelLayout, 3, args));
+        auto invoke = [&](POINT pt, const char* type, uint32_t range = 0) {
+            JSValue args[]{JS_NewInt32(context, pt.x), JS_NewInt32(context, pt.y), JS_NewString(context, type),JS_NewUint32(context,range)};
+            panel::Value handled(context, JS_Call(context, fn.v, panelLayout, 4, args));
             JS_FreeValue(context, args[2]);
             if (JS_IsException(handled.v)) {
                 panel::Value error(context, JS_GetException(context));
@@ -262,8 +296,8 @@ struct JsCompatRuntime::Impl {
         clicks.clear();
         for (const auto& press : pending) {
             if (popup.active()) popup.close(context,global);
-            userAction = !press.context;
-            invoke(press.point, press.context ? "context" : "click");
+            userAction = !press.context && !press.drag;
+            invoke(press.point, press.context ? "context" : press.drag ? "drag" : "click",press.range);
             userAction = false;
             if (press.context) popup.request(overlay,press.point);
         }
@@ -271,6 +305,7 @@ struct JsCompatRuntime::Impl {
 
     void resetPointer() {
         if (overlay && GetCapture() == overlay) ReleaseCapture();
+        activeRange = 0;
         pressed = hovered = -1;
         pointer = {-1, -1};
         hoverChanged = true;
@@ -387,7 +422,12 @@ struct JsCompatRuntime::Impl {
     unsigned long long ticks = 0;
     unsigned long long framesRendered = 0;
     std::vector<std::string> log;
-    struct Timer { unsigned long long id; JSValue callback; unsigned long long dueMs; unsigned long long intervalMs; };
+    struct Timer {
+        unsigned long long id;
+        JSValue callback;
+        std::chrono::steady_clock::time_point due;
+        std::chrono::milliseconds interval;
+    };
     std::vector<Timer> timers;
     unsigned long long nextTimerId = 1;
     addon::Values storage, saved;
@@ -603,19 +643,20 @@ static JSValue bpConsoleMethodMagic(JSContext* ctx, JSValueConst, int argc, JSVa
     return JS_UNDEFINED;
 }
 
-// setTimeout/setInterval run on the same 100ms message-queue tick; no busy
-// polling, no extra threads.
+// Use elapsed time for deadlines. Extra input, render or test ticks must
+// never move time forward or flush a debounced callback early.
 static JSValue bpScheduleTimer(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, bool repeat) {
     auto* self = JsCompatRuntime::fromContext(ctx);
     if (!self) return JS_ThrowInternalError(ctx, "timer: unknown runtime context");
     if (argc < 1 || !JS_IsFunction(ctx, argv[0])) return JS_ThrowTypeError(ctx, "timer expects a callback function");
-    unsigned long long delayMs = 0;
-    if (argc >= 2) { int32_t delay = 0; JS_ToInt32(ctx, &delay, argv[1]); if (delay > 0) delayMs = (unsigned long long)delay; }
+    int32_t delay = 0;
+    if (argc >= 2 && JS_ToInt32(ctx, &delay, argv[1]) < 0) return JS_EXCEPTION;
+    const auto wait = std::chrono::milliseconds(std::max(0,delay));
     auto* i = self->impl();
     if (i->timers.size() >= 4096) return JS_ThrowRangeError(ctx, "Too many pending timers");
-    auto nowMs = i->ticks * 100;
+    const auto period = repeat ? std::max(wait,std::chrono::milliseconds(1)) : std::chrono::milliseconds(0);
     JS_DupValue(ctx, argv[0]);
-    i->timers.push_back({ i->nextTimerId++, argv[0], nowMs + delayMs, repeat ? (delayMs ? delayMs : 100) : 0 });
+    i->timers.push_back({ i->nextTimerId++, argv[0], std::chrono::steady_clock::now() + wait, period });
     return JS_NewInt64(ctx, (int64_t)i->nextTimerId - 1);
 }
 
@@ -960,11 +1001,13 @@ std::wstring JsCompatRuntime::takeNotice() {
 }
 
 LRESULT CALLBACK tickWindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
-    if (message == WM_TIMER && wparam == kTickTimer) {
+    if (message == kInputFrame || (message == WM_TIMER && (wparam == kTickTimer || wparam == kInputTimer))) {
         auto* self = reinterpret_cast<JsCompatRuntime*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         if (self) {
-            self->tick();
             auto* state = self->impl();
+            if (message == kInputFrame && !state->inputPending) return 0;
+            if (message == WM_TIMER && wparam == kInputTimer && !state->dragTimer) return 0;
+            self->tick();
             const auto now = GetTickCount64();
             if (state->dirty && !state->interrupted && now >= state->nextFlush) {
                 state->nextFlush = now + 1000;
@@ -1070,6 +1113,7 @@ void JsCompatRuntime::deliverMedia() {
 bool JsCompatRuntime::start() {
     auto* i = impl_;
     if (i->started) return true;
+    i->startedAt = std::chrono::steady_clock::now();
     // The sprite sheet is optional: BD/Vencord plugins without an overlay
     // asset still run their logic; they simply render nothing.
     if (!i->spriteFile.empty() && !decodeSheet(i->spriteFile, i->sheet, i->sheetWidth, i->sheetHeight)) {
@@ -1645,8 +1689,15 @@ void JsCompatRuntime::setSurfaceName(std::string name) {
 
 void JsCompatRuntime::tick() {
     auto* i = impl_;
+    if (!i) return;
+    i->inputPending = false;
+    if (i->dragTimer) {
+        KillTimer(i->tickHwnd,kInputTimer);
+        i->lastDrag = std::chrono::steady_clock::now();
+        i->dragTimer = false;
+    }
     if (!i->started || !i->context || i->interrupted) return;
-    HWND client = resolver_ ? resolver_() : i->clientWindow;
+    const HWND client = resolver_ ? resolver_() : i->clientWindow;
     // A host resolver is authoritative. Never fall back to an old HWND or
     // sample global pointer coordinates while a client is unavailable.
     if (nativePanel_ || (resolver_ && !i->surfaceDir.empty()) || i->overlay) {
@@ -1667,7 +1718,6 @@ void JsCompatRuntime::tick() {
         if (ran <= 0) break;
         i->panelDirty = true;
     }
-    i->tick += 1;
     i->ticks += 1;
 
     RECT bounds{};
@@ -1724,13 +1774,15 @@ void JsCompatRuntime::tick() {
     // before a callback's turn must still take effect.
     std::vector<uint32_t> frameIds;
     for (const auto& frame : i->frames) frameIds.push_back(frame.id);
+    const auto elapsed = std::chrono::steady_clock::now() - i->startedAt;
+    const auto frameTime = std::chrono::duration<double, std::milli>(elapsed).count();
     for (const auto id : frameIds) {
         const auto at = std::find_if(i->frames.begin(), i->frames.end(), [id](const auto& f) { return id == f.id; });
         if (at == i->frames.end()) continue;
         JSValue callback = at->callback;
         i->panelDirty = true;
         i->frames.erase(at);
-        JSValue argv[1] = { JS_NewInt64(i->context, static_cast<int64_t>(i->tick * 100)) };
+        JSValue argv[1] = { JS_NewFloat64(i->context, frameTime) };
         JSValue returned = JS_Call(i->context, callback, i->global, 1, argv);
         JS_FreeValue(i->context, callback);
         if (JS_IsException(returned)) {
@@ -1746,18 +1798,20 @@ void JsCompatRuntime::tick() {
 
     // Snapshot IDs only. A callback may erase itself, cancel a later callback
     // or grow the vector. Newly scheduled work belongs to the next tick.
-    const auto nowMs = i->ticks * 100;
+    const auto timerNow = std::chrono::steady_clock::now();
     std::vector<unsigned long long> due;
     for (const auto& timer : i->timers)
-        if (timer.dueMs <= nowMs) due.push_back(timer.id);
+        if (timer.due <= timerNow) due.push_back(timer.id);
     for (const auto id : due) {
         const auto it = std::find_if(i->timers.begin(), i->timers.end(),
             [id](const auto& timer) { return timer.id == id; });
         if (it == i->timers.end()) continue;
         i->panelDirty = true;
         JSValue callback = JS_DupValue(i->context, it->callback);
-        if (it->intervalMs) it->dueMs = nowMs + it->intervalMs;
-        else {
+        if (it->interval.count()) {
+            // Skip missed periods after suspension without drifting or replaying a backlog.
+            it->due += it->interval * (1 + (timerNow - it->due) / it->interval);
+        } else {
             JS_FreeValue(i->context, it->callback);
             i->timers.erase(it);
         }
@@ -1988,7 +2042,13 @@ void JsCompatRuntime::stop() {
         i->lastSurfaceEmpty = true;
         i->lastSurfaceBuf.clear();
     }
-    if (i->tickHwnd) { KillTimer(i->tickHwnd, kTickTimer); DestroyWindow(i->tickHwnd); i->tickHwnd = nullptr; }
+    if (i->tickHwnd) {
+        KillTimer(i->tickHwnd,kTickTimer);
+        KillTimer(i->tickHwnd,kInputTimer);
+        i->inputPending = i->dragTimer = false;
+        DestroyWindow(i->tickHwnd);
+        i->tickHwnd = nullptr;
+    }
     i->clearLayer();
     i->panelDirty = true;
     i->lastSurfaceBuf.clear();
