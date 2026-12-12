@@ -4,6 +4,7 @@
 // VencordHost global and mounts the plugin.
 import plugin from "../upstream/index.tsx";
 import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
 
 const styleTags = new Map();
 
@@ -82,16 +83,40 @@ globalThis.VencordHost = {
 
 let root = null;
 globalThis.BpMount = () => {
-    const host = document.createElement("div");
-    host.id = "bp-vencord-plugin-host";
-    document.body.appendChild(host);
-    root = createRoot(host);
-    root.render(
-        // VencordOriginal is absent in the native client; the wrapper renders
-        // the player above the (empty) original panel slot, same as upstream.
-        plugin.PanelWrapper ? plugin.PanelWrapper({ VencordOriginal: () => null }) : null,
-    );
-    if (typeof plugin.start === "function") plugin.start();
+    try {
+        if (globalThis.window && window.addEventListener) {
+            window.addEventListener("error", (e) => console.log("bp: window error " + (e && e.message)));
+        }
+        const host = document.createElement("div");
+        host.id = "bp-vencord-plugin-host";
+        document.body.appendChild(host);
+        console.log("bp: createRoot typeof=" + typeof createRoot);
+        root = createRoot(host, {
+            onError: (e) => console.log("bp: react error " + e.message + " | " + (e.stack || "").split("\n").slice(0, 4).join(" / ")),
+            onRecoverableError: (e) => console.log("bp: react recoverable " + e.message),
+        });
+        const probeEl = document.createElement("div");
+        probeEl.id = "bp-probe";
+        probeEl.textContent = "react-probe";
+        host.appendChild(probeEl);
+        try {
+            flushSync(() => {
+                root.render(
+                    // VencordOriginal is absent in the native client; the wrapper renders
+                    // the player above the (empty) original panel slot, same as upstream.
+                    plugin.PanelWrapper ? plugin.PanelWrapper({ VencordOriginal: () => null }) : null,
+                );
+            });
+        } catch (e) {
+            console.log("bp: flushSync error " + e.message + " | " + (e.stack || "").split("\n").slice(0, 5).join(" / "));
+        }
+        try { globalThis.__bpStore = plugin.stores.SpotifyStore; } catch (e) { globalThis.__bpStore = null; }
+        console.log("bp: render called, root=" + typeof root);
+        console.log("bp: mounted");
+        if (typeof plugin.start === "function") plugin.start();
+    } catch (e) {
+        console.log("bp: mount error " + e.message + " | " + (e.stack || "").split("\n").slice(0, 3).join(" / "));
+    }
 };
 
 // The bundle is evaluated by the shared runtime, which has no module.exports

@@ -6,6 +6,9 @@ native bindings, discovers ordinary BD/Vencord packages generically, and
 validates existing theme CSS against the native styling route. It is not a
 claim of full BdApi/Vencord support.
 
+See [VENCORD_COMPAT.md](VENCORD_COMPAT.md) for the QuickJS refcounting rules,
+the DOM painter contract, and the verification gates.
+
 ## Runtime and bindings (implemented, gated)
 
 | Contract | Binding | Notes |

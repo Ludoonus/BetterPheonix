@@ -9,7 +9,34 @@ export { React };
 export { useState, useEffect };
 
 export function useStateFromStores(_stores, callback) {
-    return useState(callback());
+    // Vencord semantics: re-render whenever any subscribed store emits.
+    // The native runtime has no Flux subscriptions of its own, so the shim
+    // wires a force-update to each store's emitChange path.
+    const [, force] = useState(0);
+    const subs = [];
+    useEffect(() => {
+        for (const store of _stores) {
+            if (!store || typeof store._dispatcher !== "object") continue;
+            const handler = {
+                _events: {},
+                _dispatcher: store._dispatcher,
+                _onChange: () => force(n => n + 1),
+                _forceUpdate: () => force(n => n + 1),
+            };
+            store._dispatcher.subscribe(handler);
+            subs.push(handler);
+            globalThis.__bpSubs = (globalThis.__bpSubs || 0) + 1;
+        }
+        force(n => n + 1); // pick up store state present before mount
+        return () => {
+            for (const h of subs) store_unsubscribe(h);
+        };
+    }, []);
+    return callback();
+}
+
+function store_unsubscribe(handler) {
+    handler._dispatcher._subs = handler._dispatcher._subs.filter(s => s !== handler);
 }
 
 export const ContextMenuApi = {
@@ -61,6 +88,9 @@ export const FluxDispatcher = {
         for (const store of this._subs) {
             const handler = store._events[event.eventType];
             if (handler) handler(event);
+            // React force-update subscriptions (useStateFromStores shim)
+            // carry no _events; notify them directly.
+            if (store._forceUpdate) store._forceUpdate();
         }
     },
     onStoreChange(store) {
@@ -72,4 +102,31 @@ export const FluxDispatcher = {
     emitDevices(devices) {
         this.dispatch({ eventType: "SPOTIFY_SET_DEVICES", devices });
     },
+};
+// Native -> plugin data bridge: the shared runtime publishes the live Spotify
+// window title on globalThis.BpSpotifyTitle and calls BpSpotifyPoll every ~1s
+// when it exists. Parse "Artist - Track" and feed the ORIGINAL store through
+// its own FluxDispatcher path -- no store reimplementation.
+globalThis.BpSpotifyPoll = () => {
+    const title = globalThis.BpSpotifyTitle;
+    if (!title) return;
+    const idx = title.indexOf(" - ");
+    const artists = idx > 0 ? title.slice(0, idx) : "Unknown Artist";
+    const name = idx > 0 ? title.slice(idx + 3) : title;
+    FluxDispatcher.emitPlayerState({
+        track: {
+            id: title,
+            name,
+            duration: 0,
+            isLocal: false,
+            album: { id: "", name: "", image: { height: 0, width: 0, url: "" } },
+            artists: [{ id: "", href: "", name: artists, type: "artist", uri: "" }],
+        },
+        device: { id: "bp-native", is_active: true },
+        isPlaying: true,
+        volumePercent: 0,
+        position: 0,
+        actual_repeat: "off",
+        shuffle: false,
+    });
 };

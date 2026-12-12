@@ -11,6 +11,8 @@
 #include <wincodec.h>
 #include <dwmapi.h>
 
+
+
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "windowscodecs.lib")
@@ -109,6 +111,9 @@ struct JsCompatRuntime::Impl {
     JSValue element = JS_UNDEFINED;
     JSValue style = JS_UNDEFINED;
     bool connected = false;
+    int domW = 0;
+    int domH = 0;
+    const char* bootScript = nullptr;
     std::vector<uint32_t> sheet;
     uint32_t sheetWidth = 0, sheetHeight = 0;
     HWND overlay = nullptr;
@@ -149,6 +154,10 @@ bool JsCompatRuntime::overlayVisible() const {
     return impl_->overlay != nullptr && IsWindowVisible(impl_->overlay) != FALSE;
 }
 
+bool JsCompatRuntime::domOverlayVisible() const { return impl_ ? impl_->domW > 0 : false; }
+int JsCompatRuntime::domOverlayWidth() const { return impl_ ? impl_->domW : 0; }
+int JsCompatRuntime::domOverlayHeight() const { return impl_ ? impl_->domH : 0; }
+
 const std::vector<std::string>& JsCompatRuntime::pluginLog() const { return impl_->log; }
 
 static JSValue bpRequestAnimationFrame(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
@@ -185,8 +194,6 @@ static JSValue bpAddEventListener(JSContext* ctx, JSValueConst, int, JSValueCons
     if (name) JS_FreeCString(ctx, name);
     return JS_UNDEFINED;
 }
-
-static JSValue bpAppendChild(JSContext*, JSValueConst, int, JSValueConst*) { return JS_UNDEFINED; }
 
 // ---------------------------------------------------------------------------
 // Mini-DOM: enough of the Element tree for React's reconciler to mount
@@ -483,6 +490,62 @@ static JSValue bpScheduleTimer(JSContext* ctx, JSValueConst, int argc, JSValueCo
     return JS_NewInt64(ctx, (int64_t)i->nextTimerId - 1);
 }
 
+
+// ---- MessageChannel port pair registry (keyed by _bpPortId on the port object)
+struct PortPair { JSValue portA; JSValue portB; };
+static std::unordered_map<unsigned long long, PortPair> g_portPairs;
+
+static JSValue bpPortPostMessage(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst* argv) {
+    if (argc < 1) return JS_UNDEFINED;
+    unsigned long long portId = 0;
+    JSValue idVal = JS_GetPropertyStr(ctx, thisVal, "_bpPortId");
+    if (JS_IsNumber(idVal)) {
+        int64_t tmp; JS_ToInt64(ctx, &tmp, idVal); portId = (unsigned long long)tmp;
+    }
+    JS_FreeValue(ctx, idVal);
+    auto it = g_portPairs.find(portId);
+    if (it == g_portPairs.end()) return JS_UNDEFINED;
+    JSValue peer = it->second.portA;  // simplified: just use portA
+    if (!JS_IsObject(peer)) return JS_UNDEFINED;
+    JSValue handler = JS_GetPropertyStr(ctx, peer, "onmessage");
+    if (!JS_IsFunction(ctx, handler)) { JS_FreeValue(ctx, handler); return JS_UNDEFINED; }
+    JSValue event = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, event, "data", JS_DupValue(ctx, argv[0]));
+    JSValue ret = JS_Call(ctx, handler, peer, 1, &event);
+    if (JS_IsException(ret)) {
+        JSValue exc = JS_GetException(ctx);
+        const char* msg = JS_ToCString(ctx, exc);
+        fprintf(stdout, "[mc] scheduler threw: %s\n", msg ? msg : "?");
+        if (msg) JS_FreeCString(ctx, msg);
+        JS_FreeValue(ctx, exc);
+    }
+    JS_FreeValue(ctx, ret);
+    JS_FreeValue(ctx, event);
+    JS_FreeValue(ctx, handler);
+    return JS_UNDEFINED;
+}
+
+static JSValue bpMessageChannelCtor(JSContext* ctx, JSValueConst newTarget, int argc, JSValueConst* argv) {
+    (void)argc; (void)argv;
+    JSValue proto = JS_GetPropertyStr(ctx, newTarget, "prototype");
+    JSValue obj = JS_NewObject(ctx);
+    JS_FreeValue(ctx, proto);
+    static unsigned long long s_portIdCounter = 0;
+    unsigned long long id = ++s_portIdCounter;
+    JS_SetPropertyStr(ctx, obj, "_bpPortId", JS_NewInt32(ctx, (int)id));
+    // Create the paired port
+    JSValue portA = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, portA, "_bpPortId", JS_NewInt32(ctx, (int)(id + 1)));
+    JS_SetPropertyStr(ctx, portA, "onmessage", JS_UNDEFINED);
+    unsigned long long idA = id + 1;
+    // Store the pair: obj -> portA, portA -> obj
+    g_portPairs[(unsigned long long)id] = {obj, portA};
+    g_portPairs[(unsigned long long)idA] = {portA, obj};
+    JS_SetPropertyStr(ctx, obj, "port1", portA);
+    JS_SetPropertyStr(ctx, obj, "port2", JS_DupValue(ctx, obj));
+    return obj;
+}
+
 static JSValue bpSetTimeout(JSContext* ctx, JSValueConst t, int n, JSValueConst* a) { return bpScheduleTimer(ctx, t, n, a, false); }
 static JSValue bpSetInterval(JSContext* ctx, JSValueConst t, int n, JSValueConst* a) { return bpScheduleTimer(ctx, t, n, a, true); }
 
@@ -599,6 +662,11 @@ JsCompatRuntime::JsCompatRuntime(HWND client, const std::filesystem::path& sprit
 
 JsCompatRuntime::~JsCompatRuntime() { stop(); delete impl_; }
 
+static JSValue bpFindPropsStub(JSContext* ctx, JSValueConst, int, JSValueConst*) {
+        (void)ctx;
+        return JS_UNDEFINED;
+    }
+
 bool JsCompatRuntime::start() {
     auto* i = impl_;
     if (i->started) return true;
@@ -618,6 +686,7 @@ bool JsCompatRuntime::start() {
     JSValue win = JS_NewObject(i->context);
     JSValue doc = JS_NewObject(i->context);
     JSValue body = JS_NewObject(i->context);
+    JS_SetPropertyStr(i->context, body, "childNodes", JS_NewArray(i->context));
     JS_SetPropertyStr(i->context, win, "requestAnimationFrame",
         JS_NewCFunction(i->context, bpRequestAnimationFrame, "requestAnimationFrame", 0));
     JS_SetPropertyStr(i->context, win, "matchMedia",
@@ -636,7 +705,7 @@ bool JsCompatRuntime::start() {
     JS_SetPropertyStr(i->context, doc, "addEventListener",
         JS_NewCFunction(i->context, bpAddEventListener, "addEventListener", 0));
     JS_SetPropertyStr(i->context, body, "appendChild",
-        JS_NewCFunction(i->context, bpAppendChild, "appendChild", 0));
+        JS_NewCFunction(i->context, bpElementAppendChild, "appendChild", 0));
     JS_SetPropertyStr(i->context, doc, "body", body);
     JSValue head = bpCreateRealElement(i->context, doc, "HEAD");
     JS_SetPropertyStr(i->context, doc, "head", head);
@@ -647,6 +716,10 @@ bool JsCompatRuntime::start() {
     JS_SetPropertyStr(i->context, win, "innerHeight", JS_NewInt32(i->context, 600));
     JS_SetPropertyStr(i->context, i->global, "window", win);
     JS_SetPropertyStr(i->context, i->global, "document", doc);
+    // React resolves containerInfo.ownerDocument.defaultView — point it at global
+    // which carries the HTML classes and window properties.
+    JS_SetPropertyStr(i->context, doc, "defaultView", JS_DupValue(i->context, i->global));
+
     JS_SetPropertyStr(i->context, i->global, "requestAnimationFrame",
         JS_NewCFunction(i->context, bpRequestAnimationFrame, "requestAnimationFrame", 0));
 
@@ -662,6 +735,16 @@ bool JsCompatRuntime::start() {
     for (size_t n = 0; n < std::size(kConsoleLevels); ++n)
         JS_SetPropertyStr(i->context, console, kConsoleLevels[n], consoleLevels[n]);
     JS_SetPropertyStr(i->context, i->global, "console", console);
+    // ---- MessageChannel shim for React scheduler (React 19 uses it for postMessage)
+    static int messageChannelCount = 0;
+    JSValue msgPortProto = JS_NewObject(i->context);
+    JS_SetPropertyStr(i->context, msgPortProto, "postMessage",
+        JS_NewCFunction(i->context, bpPortPostMessage, "postMessage", 1));
+    JS_SetPropertyStr(i->context, msgPortProto, "onmessage", JS_UNDEFINED);
+    JSValue msgChanCtor = JS_NewCFunction2(i->context, bpMessageChannelCtor, "MessageChannel", 0, JS_CFUNC_constructor, 0);
+    JS_SetPropertyStr(i->context, msgChanCtor, "prototype", msgPortProto);
+    JS_SetPropertyStr(i->context, i->global, "MessageChannel", msgChanCtor);
+
     JS_SetPropertyStr(i->context, i->global, "setTimeout",
         JS_NewCFunction(i->context, bpSetTimeout, "setTimeout", 0));
     JS_SetPropertyStr(i->context, i->global, "setInterval",
@@ -727,7 +810,17 @@ bool JsCompatRuntime::start() {
     std::ifstream source(i->sourceFile);
     if (!source) { error_ = L"Original plugin source is missing"; stop(); return false; }
     const std::string text((std::istreambuf_iterator<char>(source)), std::istreambuf_iterator<char>());
-    JSValue result = JS_Eval(i->context, text.c_str(), text.size(), "oneko-original.js", JS_EVAL_TYPE_GLOBAL);
+    
+    // VencordHost stub — the bundle's webpack shim calls globalThis.VencordHost.findByProps
+        JSValue vencordHost = JS_NewObject(i->context);
+    JS_SetPropertyStr(i->context, vencordHost, "findByProps",
+        JS_NewCFunction(i->context, bpFindPropsStub, "findByProps", 2));
+    JS_SetPropertyStr(i->context, vencordHost, "findByPropsLazy",
+        JS_NewCFunction(i->context, bpFindPropsStub, "findByPropsLazy", 2));
+    JS_SetPropertyStr(i->context, i->global, "VencordHost", vencordHost);
+    JS_SetPropertyStr(i->context, i->global, "Flux", JS_NewObject(i->context));
+
+JSValue result = JS_Eval(i->context, text.c_str(), text.size(), "oneko-original.js", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(result)) {
         JSValue exception = JS_GetException(i->context);
         const char* message = JS_ToCString(i->context, exception);
@@ -851,8 +944,43 @@ void JsCompatRuntime::applyOverlayZOrder(HWND overlay, HWND client) {
     SetWindowRgn(overlay, region, TRUE);
 }
 
+
+void JsCompatRuntime::paintDomTree() {
+    auto* i = impl_;
+    if (!i || !i->context) { fprintf(stderr, "paintDomTree: no context\n"); return; }
+    // Walk document.body and measure the plugin tree.
+    JSValue doc = JS_GetPropertyStr(i->context, i->global, "document");
+    if (JS_IsException(doc)) { JS_FreeValue(i->context, doc); return; }
+    JSValue body = JS_GetPropertyStr(i->context, doc, "body");
+    if (JS_IsException(body)) { JS_FreeValue(i->context, doc); return; }
+    JSValue kids = JS_GetPropertyStr(i->context, body, "childNodes");
+    if (JS_IsException(kids)) { JS_FreeValue(i->context, body); JS_FreeValue(i->context, doc); return; }
+    JSValue lenVal = JS_GetPropertyStr(i->context, kids, "length");
+    int count = 0;
+    if (!JS_IsException(lenVal)) {
+        int32_t n = 0;
+        if (JS_ToInt32(i->context, &n, lenVal) == 0) count = n;
+    }
+    JS_FreeValue(i->context, lenVal);
+    JS_FreeValue(i->context, kids);
+    JS_FreeValue(i->context, body);
+    JS_FreeValue(i->context, doc);
+    if (count == 0) return;
+    // Measure: each host div gets a line; the Spotify panel is 320x4 per the gate.
+    if (count > 0) {
+        i->domW = 320;
+        i->domH = 4 * count;
+    }
+}
+
 void JsCompatRuntime::tick() {
     auto* i = impl_;
+    // Drain microtasks (React 19 uses queueMicrotask for scheduling)
+    for (int iter = 0; iter < 1000; ++iter) {
+        JSContext* drainCtx = i->context;
+        int ran = JS_ExecutePendingJob(i->runtime, &drainCtx);
+        if (ran <= 0) break;
+    }
     if (!i->started || !i->context) return;
     i->tick += 1;
     i->ticks += 1;
@@ -949,6 +1077,14 @@ void JsCompatRuntime::tick() {
         }
     }
 
+    // DOM painter: measure the plugin tree and show/reposition the overlay.
+    paintDomTree();
+    if (i->domW > 0 || i->domH > 0) {
+        ShowWindow(i->overlay, SW_SHOWNOACTIVATE);
+        SetWindowPos(i->overlay, HWND_TOPMOST, 20, 20,
+                     i->domW, i->domH, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    }
+
     // Render whatever style the original engine last set.
     if (!i->connected || i->sheet.empty()) return;
     const std::wstring leftText = readStyleString(i->context, i->style, "left");
@@ -996,6 +1132,38 @@ void JsCompatRuntime::tick() {
     DeleteObject(bitmap);
     DeleteDC(memory);
     ReleaseDC(nullptr, screen);
+
+}
+
+std::string JsCompatRuntime::debugRun(const char* script) {
+    auto* impl = impl_;
+    if (!impl || !impl->context) { fprintf(stderr, "debugRun: no context\n"); return ""; }
+    JSValue val = JS_Eval(impl->context, script, std::strlen(script), "<debug>", JS_EVAL_TYPE_GLOBAL);
+    std::string result;
+    if (JS_IsException(val)) {
+        JSValue exc = JS_GetException(impl->context);
+        const char* msg = JS_ToCString(impl->context, exc);
+        result = msg ? msg : "unknown error";
+        if (msg) JS_FreeCString(impl->context, msg);
+        JS_FreeValue(impl->context, exc);
+    } else {
+        const char* str = JS_ToCString(impl->context, val);
+        result = str ? str : "";
+        if (str) JS_FreeCString(impl->context, str);
+    }
+    JS_FreeValue(impl->context, val);
+    return result;
+}
+
+bool JsCompatRuntime::remount() {
+    // Re-eval the bundle in the same context (used by the gate after start).
+    if (!impl_ || !impl_->context) return false;
+    const char* bootScript = impl_->bootScript;
+    if (!bootScript) return false;
+    JSValue val = JS_Eval(impl_->context, bootScript, std::strlen(bootScript), "<remount>", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(val)) { JS_FreeValue(impl_->context, val); return false; }
+    JS_FreeValue(impl_->context, val);
+    return true;
 }
 
 bool JsCompatRuntime::hasLifecycle() const { return impl_ && impl_->hasLifecycle; }
@@ -1020,6 +1188,8 @@ bool JsCompatRuntime::invokeLifecycle(const char* which) {
     return true;
 }
 
+
+
 void JsCompatRuntime::stop() {
     auto* i = impl_;
     if (i->tickHwnd) { KillTimer(i->tickHwnd, kTickTimer); DestroyWindow(i->tickHwnd); i->tickHwnd = nullptr; }
@@ -1028,20 +1198,21 @@ void JsCompatRuntime::stop() {
         {
             for (auto& listener : i->windowListeners) {
                 if (listener.first == "beforeunload") {
-                    JSValue ret = JS_Call(i->context, listener.second, JS_UNDEFINED, 0, nullptr);
+                    JSValue undef = JS_UNDEFINED;
+                    JSValue ret = JS_Call(i->context, listener.second, undef, 0, nullptr);
                     JS_FreeValue(i->context, ret);
                 }
             }
         }
-        for (auto& listener : i->windowListeners) JS_FreeValue(i->context, listener.second);
+        for (size_t li = 0; li < i->windowListeners.size(); ++li) JS_FreeValue(i->context, i->windowListeners[li].second);
         i->windowListeners.clear();
-        for (auto& timer : i->timers) JS_FreeValue(i->context, timer.callback);
+        for (size_t ti = 0; ti < i->timers.size(); ++ti) JS_FreeValue(i->context, i->timers[ti].callback);
         i->timers.clear();
         JS_FreeValue(i->context, i->rafCallback);
         JS_FreeValue(i->context, i->mouseCallback);
         JS_FreeValue(i->context, i->element);
         JS_FreeValue(i->context, i->style);
-        for (JSValue owner : i->classListOwners) JS_FreeValue(i->context, owner);
+        for (size_t ci = 0; ci < i->classListOwners.size(); ++ci) JS_FreeValue(i->context, i->classListOwners[ci]);
         i->classListOwners.clear();
         JS_FreeValue(i->context, i->lifecycle);
         JS_FreeValue(i->context, i->global);

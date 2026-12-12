@@ -273,6 +273,18 @@ async function build(config) {
       const commonControlsDependency = "/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='amd64' publicKeyToken='" + commonControlsAssemblyIdentity + "' language='*'";
       const desktopLibs = ['user32.lib', 'gdi32.lib', 'gdiplus.lib', 'comctl32.lib', 'comdlg32.lib', 'shell32.lib', 'ole32.lib', 'oleaut32.lib', 'uuid.lib', 'dwmapi.lib', 'uxtheme.lib', 'windowscodecs.lib', 'bcrypt.lib', 'windowsapp.lib', 'runtimeobject.lib', 'shlwapi.lib', 'winhttp.lib'];
       await run('link-desktop', path.join(msvc.bin, 'link.exe'), ['/nologo', '/MACHINE:X64', '/SUBSYSTEM:WINDOWS', '/DYNAMICBASE', '/NXCOMPAT', '/MANIFEST:EMBED', commonControlsDependency, '/OUT:' + path.join(stageDist, 'betterphoenix.exe'), ...desktopObjects, ...desktopLibs]);
+      // Universal DOM painter live gate: the ORIGINAL Vencord bundle must
+      // evaluate and the runtime must bake + show a plugin-tree overlay.
+      // The gate is part of the build, not a claim (see SC_A_FINDINGS.md).
+      if (config.desktop && config.test) {
+        const domLiveObject = path.join(obj, 'dom-paint-live.obj');
+        await run('compile-dom-paint-live', cl, [...desktopCommon, '/I' + path.join(project, 'vendor', 'quickjs-ng'), '/I' + path.join(project, 'native', 'plugins', 'compat'), '/c', '/Fo' + domLiveObject, path.join(project, 'native', 'probe', 'dom_paint_live.cpp')]);
+        const domLiveExe = path.join(temp, 'dom-paint-live.exe');
+        await run('link-dom-paint-live', cl, [domLiveObject, jsCompatObject, quickJsObject, '/Fe' + domLiveExe, '/link', '/SUBSYSTEM:CONSOLE', ...desktopLibs]);
+        const bundlePath = path.join(project, 'plugins', 'spotify-controls-js', 'bundle', 'spotify-controls-js-bundle.js');
+        const onekoPath = path.join(project, 'plugins', 'oneko', 'assets', 'oneko.gif');
+        await run('dom-paint-live', domLiveExe, [bundlePath, onekoPath, project], [0], 60000);
+      }
       // Plugins are native DLLs loaded by the desktop host at runtime.
       const pluginDir = await safeDirectory(stage, path.join(stageDist, 'plugins', 'oneko'));
       await run('compile-plugin-oneko', cl, [...desktopCommon, '/LD', '/Fo' + path.join(obj, 'plugin-oneko.obj'), path.join(project, 'plugins', 'oneko', 'oneko.cpp'), '/Fe' + path.join(pluginDir, 'oneko.dll'), 'user32.lib', 'gdi32.lib', 'gdiplus.lib']);

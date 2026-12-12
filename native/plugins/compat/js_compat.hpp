@@ -55,6 +55,9 @@ public:
     // True when module.exports exposed function-typed start/stop (the
     // classic BetterDiscord plugin contract). The host invokes them.
     bool hasLifecycle() const;
+    std::string debugRun(const char* script);
+    void paintDomTree();
+    bool remount();
     // Invokes lifecycle.start / lifecycle.stop. Returns false with lastError
     // set when the callback threw; the runtime stays usable.
     bool invokeLifecycle(const char* which);
@@ -71,6 +74,10 @@ public:
     // True while the sprite overlay window exists and is shown on screen.
     // Gate assertion: rendering ticks without a visible window is a failure.
     bool overlayVisible() const;
+    // DOM painter gate: the plugin-tree overlay window and its baked size.
+    bool domOverlayVisible() const;
+    int domOverlayWidth() const;
+    int domOverlayHeight() const;
 
     // Resolves the runtime that owns a native callback invocation. Multiple
     // runtimes may coexist; dispatch never crosses instances.
