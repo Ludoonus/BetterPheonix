@@ -13,6 +13,7 @@
 #include <psapi.h>
 #include <gdiplus.h>
 #include <cstdio>
+#include <cstring>
 #include <chrono>
 #include <stdexcept>
 #include <thread>
@@ -23,7 +24,7 @@
 namespace {
 // Read back the same bitmap passed to UpdateLayeredWindow. Verify icon
 // strokes and text in separate columns before retaining the test screenshot.
-bool captureMenu(HWND popup, const bp::fs::path& file) {
+bool captureMenu(HWND popup, const bp::fs::path& file, COLORREF expected=RGB(36,36,41)) {
     RECT rc{};
     if (!GetClientRect(popup,&rc) || rc.right!=240 || rc.bottom<116 || rc.bottom>260) return false;
     const auto screen = GetDC(nullptr);
@@ -41,7 +42,7 @@ bool captureMenu(HWND popup, const bp::fs::path& file) {
         }
         return count;
     };
-    bool ok = true;
+    bool ok = GetPixel(dc,120,4)==expected;
     for (int y : {10,45}) if (ink(15,39,y)<15 || ink(45,222,y)<60) ok=false;
     SelectObject(dc,previous);
     CLSID encoder{};
@@ -281,6 +282,37 @@ int main(int argc, char** argv) {
         host.stopAll(); DestroyWindow(client); CoUninitialize();
         return 1;
     }
+    // A user stylesheet can target one original SVG without changing the
+    // plugin document, its callbacks, its neighbors, or the native window.
+    const auto baseline=tinted;
+    const HWND originalPanel=runtime->keyboardPanel();
+    host.setPanelCss(R"CSS(:root{--TestInk:#18db82;}
+        [aria-label="pause"]{color:var(--missing,var(--TestInk,#ff0000))!important;}
+        #vc-spotify-player .vc-spotify-button-icon{color:#ff00ee;})CSS");
+    runtime->tick();
+    const auto verifyOverride=[&] {
+        if (!runtime->paintCompositorSurface(tinted,width,height) || width!=320 || height!=155 ||
+            tinted.size()!=baseline.size() || !originalPanel || originalPanel!=runtime->keyboardPanel()) return false;
+        int green=0;
+        for (int y=115;y<139;++y) for (int x=0;x<320;++x) {
+            const int offset=4*(320*y+x);
+            const auto* p=tinted.data()+offset;
+            if (x<148 || x>=172) {
+                if (std::memcmp(p,baseline.data()+offset,4)!=0) return false;
+            } else if (p[1]>190 && p[2]<45 && p[0]<155) ++green;
+        }
+        return green>=25;
+    };
+    if (!verifyOverride()) {
+        std::puts("FAIL Quick CSS SVG scope, priority or custom property"); return 1;
+    }
+    host.setPanelCss("");
+    runtime->tick();
+    if (!runtime->paintCompositorSurface(tinted,width,height) || tinted!=baseline ||
+        runtime->debugRun("fixture.style.textContent")!=".vc-spotify-button-icon { color: #ff00ee }") {
+        std::puts("FAIL Quick CSS removal or plugin stylesheet mutation"); return 1;
+    }
+    std::puts("PASS original SVG Quick CSS scoped pixels important nested fallback clear");
     const auto hoverFrame = [&] {
         runtime->tick();
         HWND layer = bp::test::panelFor(client);
@@ -380,6 +412,12 @@ int main(int argc, char** argv) {
         runtime->tick();
         HWND popup = bp::test::openMenu(*runtime,client,104,21);
         if (!popup) return "song menu window";
+        host.setPanelCss(".bp-menu{background-color:#162650;}");
+        runtime->tick();
+        if (popup!=bp::test::popupFor(runtime->keyboardPanel()) ||
+            !captureMenu(popup,workspace / L"quick-css-menu.png",RGB(22,38,80))) return "menu Quick CSS";
+        host.setPanelCss("");
+        runtime->tick();
         if (!captureMenu(popup, workspace / L"song-menu.png")) return "song pixels";
         if (runtime->debugRun("fixture.menu().filter(n=>n.tagName==='SVG').length") != "3" ||
             runtime->debugRun("fixture.menu().some(n=>n.textContent==='Copy Song Link')") != "true")

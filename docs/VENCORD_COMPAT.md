@@ -29,6 +29,14 @@ Accessing `BdApi.React` or `BdApi.ReactDOM` starts the [shared renderer](../nati
 
 The [plugin tree](../native/plugins/compat/addon_dom.inc) supports basic elements, class lists, simple tag, ID and class queries, child moves and scoped styles. It contains only the plugin's nodes. `Webpack.getModule` and `getByKeys` can resolve React and ReactDOM. Discord's private modules and document are unavailable.
 
+### Quick CSS on plugin panels
+
+The [desktop compiler](../native/desktop/quick_css.hpp) produces a native palette and a bounded stylesheet for interactive plugin documents. The [panel compiler](../native/desktop/panel_css.hpp) accepts a subset of class, ID, element, exact attribute, substring attribute, descendant, child, hover and focus selectors. Use `:root` for inherited variables. See the [working example](GETTING_STARTED.md#style-a-plugin-panel).
+
+The renderer supports text and background colors, font size, numeric weights from 100 to 900, dimensions, margins, padding, gap and corner radius. Use hex, RGB or HSL colors and lengths in px, em, rem or percent. Simple variables can use nested fallbacks. Priority, specificity, source order and inline styles affect which declaration wins. The editor accepts up to 128 plugin selectors and 32 KiB of compiled plugin rules per sheet. Complex selectors, arbitrary images, remote imports, full CSS variable semantics and layout changes to Discord itself remain outside this path.
+
+Each worker receives the current sheet on startup. Rapid edits can replace unread previews. The worker holds the sheet outside the plugin DOM, reparses styles when they change and invalidates the panel and any open menu. Clearing the editor removes the override. The standalone palette validator continues to flag selectors that have no native palette mapping.
+
 ### Sliders and input timing
 
 The [shared Slider](../native/plugins/compat/vencord/webpack-common.js) exposes track, fill and handle elements to plugin CSS. The [panel renderer](../native/plugins/compat/panel_layout.inc) compiles selectors when the stylesheet changes. It rechecks node classes, ancestry and hover on each layout. Lengths support simple sums and scalar products or divisions in `calc()`. Nested expressions and general browser layout remain open.

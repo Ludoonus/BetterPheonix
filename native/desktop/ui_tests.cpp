@@ -242,12 +242,14 @@ int wmain(int argc, wchar_t** argv) {
 
         click(app, 105);
         require(IsWindowVisible(control(app, 820)), "Quick CSS editor not visible");
-        send(control(app, 820), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L":root { --accent: #abc; }"));
-        save(app, model, [](const Theme& theme) { return theme.quickCss == ":root { --accent: #abc; }"; });
+        send(control(app, 820), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L":root { --accent: #abc; } .example { color: #abc; }"));
+        save(app, model, [](const Theme& theme) { return theme.quickCss == ":root { --accent: #abc; } .example { color: #abc; }"; });
         close(app);
         launch(app, executable, workspace);
         click(app, 105);
-        require(text(control(app, 820)) == L":root { --accent: #abc; }", "Quick CSS source lost across restart");
+        require(text(control(app, 820)) == L":root { --accent: #abc; } .example { color: #abc; }", "Quick CSS source lost across restart");
+        send(control(app, 820), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L".example { color: #101010; }"));
+        save(app, model, [](const Theme& theme) { return theme.quickCss == ".example { color: #101010; }"; });
         click(app, 822);
         save(app, model, [](const Theme& theme) { return theme.quickCss.empty(); });
         click(app, 101);

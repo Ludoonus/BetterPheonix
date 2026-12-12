@@ -50,6 +50,27 @@ Open **Quick CSS** to paste a snippet, choose **Import CSS**, or drop a local UT
 
 Overrides sit above your Appearance palette. **Clear CSS** and save to return to that palette. Import copies the text into the editor and leaves the original file unchanged. The editor reports mapped colors and skipped rules or variables. It reads supported opaque color variables under `:root` and `html`. It does not fetch imports, follow external edits or apply arbitrary layout selectors. A failed save preserves the previous theme.
 
+### Style a plugin panel
+
+With [SpotifyControls](LOCAL_PLUGINS.md#install-a-vencord-plugin) running and the player visible, paste this into **Quick CSS**. The player should turn teal, with mint controls and a gold Pause icon.
+
+```css
+#vc-spotify-player {
+    background-color: #152c32;
+    --interactive-icon-default: #81e8cf;
+    --text-strong: #ffe3a3;
+}
+#vc-spotify-player [aria-label="pause"] {
+    color: #ffe3a3 !important;
+}
+```
+
+Pause typing for a quarter of a second to preview a valid edit. **Save and apply** keeps the source across restarts and applies any Phoenix palette changes. **Clear CSS** removes the preview. Save again to keep the defaults. If the editor reports an incomplete rule, finish the rule or undo the edit. The previous valid preview stays active.
+
+Rules can target any [supported plugin panel or menu](VENCORD_COMPAT.md#quick-css-on-plugin-panels). Use a plugin-specific class or ID to limit the scope. The editor counts selectors sent to plugins. A selector can match zero elements on the current screen.
+
+### Start a plugin
+
 Open **Plugins**, select **Oneko** and choose **Enable**. Bring Phoenix to the foreground and move the pointer inside the window. The cat follows without intercepting clicks. You can minimize the manager. Closing it stops plugins. Built-in code is restored from the executable under `data/.local/bundled/`. Your own packages belong in `data/plugins/<name>/`. To install a trusted `.plugin.js` file, choose **Add plugin...** or drop the file onto the manager. Choose **Enable** when you are ready. Try [WelcomeBack and Local clock](LOCAL_PLUGINS.md). Each enabled JS plugin has its own worker. Workers run under your account. Native DLLs run inside the manager.
 
 For the latest source build, drop a Vencord plugin folder onto the manager or use **Plugins → Add plugin...** to choose `index.ts`, `index.tsx` or a BetterDiscord `.plugin.js` file. The manager imports locally and leaves the plugin disabled. Read [plugin setup and current limits](LOCAL_PLUGINS.md#install-a-vencord-plugin) before enabling it.

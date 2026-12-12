@@ -7,7 +7,7 @@ R"panel((() => {
         "--interactive-icon-active": "#f2f3f5", "--background-mod-strong": "#ffffff26",
         "--border-subtle": "#ffffff14", "--radius-sm": "4px", "--font-code": "monospace"
     };
-    let sheet, rules, hoverSelectors, hits = [], hover, popupRoot;
+    let sheet, userSheet, rules, hoverSelectors, hits = [], hover, popupRoot;
     const controlIds = new WeakMap();
     let nextControlId = 1, focused = null;
     const menuCss = [
@@ -20,17 +20,21 @@ R"panel((() => {
     ].join("\n");
     const sides = ["top", "right", "bottom", "left"];
     function declarations(entries) {
-        const result = {};
+        const normal=Object.create(null), important=Object.create(null);
         for (let [name, value] of entries) {
             if (value == null || value === "") continue;
-            name = name.trim().replace(/[A-Z]/g, c => "-" + c.toLowerCase());
-            value = String(value).trim().replace(/\s*!important$/, "");
+            name = name.trim();
+            if (!name.startsWith("--")) name=name.replace(/[A-Z]/g, c => "-" + c.toLowerCase());
+            value = String(value).trim();
+            const result=/!important$/i.test(value) ? important : normal;
+            value=value.replace(/\s*!important$/i,"");
+            if (name==="background" && (value.startsWith("#") || value.startsWith("var("))) name="background-color";
             if (name === "margin" || name === "padding") {
                 const [t, r=t, b=t, l=r] = value.split(/\s+/);
                 sides.forEach((side, i) => result[name + "-" + side] = [t,r,b,l][i]);
             } else result[name] = value;
         }
-        return result;
+        return {normal, important:Object.keys(important).length ? important : null};
     }
     function parse(css) {
         const result = [], partsByText = new Map();
@@ -46,11 +50,13 @@ R"panel((() => {
             for (const raw of selectors.split(",")) {
                 if (result.length >= 512) throw Error("Too many panel selectors");
                 const parts = raw.trim().replace(/\s*>\s*/g," > ").split(/\s+/).reverse();
-                const score = (raw.match(/#/g)||[]).length * 100 + (raw.match(/[.:\[]/g)||[]).length * 10;
+                const tokens=raw.replace(/\[[^\]]*\]/g,".attribute");
+                const score=(tokens.match(/#/g)||[]).length*1048576 +
+                    (tokens.match(/[.:]/g)||[]).length*1024 + (tokens.match(/(?:^|[\s>])[a-z]/ig)||[]).length;
                 if (parts.length <= 96) result.push({parts:parts.map(compile), score, props});
             }
         }
-        return result.sort((a,b) => a.score-b.score);
+        return result;
     }
     // Compile each compound selector once per stylesheet. Keep the live node
     // and ancestor checks dynamic so class changes and moves take effect.
@@ -66,7 +72,7 @@ R"panel((() => {
     }
     function compilePart(part) {
         if (part === ">") return part;
-        const tokens = /([#.])?([\w-]+)|:hover|:focus-visible|:focus-within|:focus|\[([\w-]+)(\*?=)["']?([^"'\]]+)["']?\]|\*/gy;
+        const tokens = /([#.])?([\w-]+)|:root|:hover|:focus-visible|:focus-within|:focus|\[([\w-]+)(\*?=)["']?([^"'\]]+)["']?\]|\*/gy;
         const checks = [];
         let wantsHover = false;
         while (tokens.lastIndex < part.length) {
@@ -75,6 +81,7 @@ R"panel((() => {
             const [,prefix,name,attr,op,expected] = m;
             if (m[0] === "*") continue;
             if (m[0] === ":hover") wantsHover = true;
+            else if (m[0] === ":root") checks.push(n => n===(popupRoot||document.body));
             else if (m[0] === ":focus-within") checks.push(n => focused && n.contains(focused));
             else if (m[0] === ":focus" || m[0] === ":focus-visible") checks.push(n => n===focused);
             else if (attr) {
@@ -116,11 +123,20 @@ R"panel((() => {
     }
     function resolve(s, value) {
         if (!value?.includes("var(")) return value;
-        for (let i=0;i<6 && value.includes("var(");i++) {
-            value = value.replace(/var\((--[\w-]+)(?:,\s*([^()]+))?\)/g, (_,name,alt) => s[name] ?? alt ?? "");
-            if (value.length>2048) throw Error("Variable expansion too large");
+        // Expand the innermost fallback first. Bound both work and output
+        // even when a variable refers to itself more than once.
+        let substitutions=0;
+        for (let i=0;i<16 && value.includes("var(");i++) {
+            let length=0;
+            const next=value.replace(/var\(\s*(--[\w-]+)\s*(?:,\s*([^()]*))?\)/g, (_,name,alt) => {
+                const v=s[name] ?? alt ?? "";
+                length+=v.length;
+                return ++substitutions<=64 && length<=2048 ? v : "";
+            });
+            if (next===value || next.length>2048 || length>2048 || substitutions>64) return "";
+            value=next;
         }
-        return value;
+        return value.includes("var(") ? "" : value;
     }
     function pixels(v, em, basis, fallback=0) {
         // Evaluate a bounded sum of lengths with scalar factors. Unsupported
@@ -156,8 +172,13 @@ R"panel(    function tree(node, parent, depth, budget) {
         if (depth>48 || --budget.nodes<0) throw Error("Panel tree limit");
         if (node.hidden) return;
         const style = Object.create(parent?.vars ?? defaults);
-        for (const r of rules) if (selector(node,r.parts)) Object.assign(style,r.props);
-        Object.assign(style,declarations(Object.entries(node.style||{})));
+        let priority;
+        for (const r of rules) if (selector(node,r.parts)) {
+            Object.assign(style,r.props.normal);
+            if (r.props.important) Object.assign(priority ??= Object.create(null),r.props.important);
+        }
+        const inline=declarations(Object.entries(node.style||{}));
+        Object.assign(style,inline.normal,priority,inline.important);
         if (style.display==="none") return;
         const vars = Object.create(parent?.vars ?? defaults);
         for (const k of Object.keys(style)) {
@@ -289,13 +310,14 @@ R"panel(    function tree(node, parent, depth, budget) {
         }
         if(ops.length>4096) throw Error("Panel paint limit");
     }
-    function paint(width, popup = false) {
+    function paint(width, popup = false, overrides = "") {
         hits=[];
         if(popup && popupRoot!==document.popup) { popupRoot=document.popup; hover=undefined; }
         const css=(popup?menuCss:"")+document.head.childNodes.filter(n=>n.tagName==="STYLE").map(n=>n.textContent).join("\n");
         if(css.length>131072) throw Error("Stylesheet too large");
-        if(css!==sheet) {
-            rules=parse(css);
+        if(css!==sheet || overrides!==userSheet) {
+            rules=parse(css).concat(overrides ? parse(overrides) : []).sort((a,b)=>a.score-b.score);
+            userSheet=overrides;
             hoverSelectors=[...new Set(rules.flatMap(r=>r.parts).filter(p=>p.wantsHover))];
             sheet=css;
         }

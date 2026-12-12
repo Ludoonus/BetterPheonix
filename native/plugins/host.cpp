@@ -169,6 +169,7 @@ struct PluginHost::Impl {
     fs::path workspace;
     std::list<PluginInfo> plugins;
     fs::path workerApp;
+    std::string panelCss;
     std::map<std::wstring, std::unique_ptr<addon::Worker>> workers;
 
     explicit Impl(fs::path ws) : workspace(std::move(ws)) {}
@@ -181,6 +182,16 @@ struct PluginHost::Impl {
 
 PluginHost::PluginHost(fs::path workspace, HWND)
     : impl_(new Impl(std::move(workspace))) {}
+
+void PluginHost::setPanelCss(const std::string& css) {
+    if (css.size()>maxPanelCssBytes || css.find('\0')!=std::string::npos)
+        throw std::runtime_error("Invalid compiled plugin stylesheet.");
+    if (impl_->panelCss==css) return;
+    impl_->panelCss=css;
+    for (auto& [id,worker] : impl_->workers) worker->setPanelCss(css);
+    for (const auto& p : impl_->plugins)
+        if (p.jsRuntime) static_cast<compat::JsCompatRuntime*>(p.jsRuntime)->setPanelCss(css);
+}
 
 void PluginHost::isolateScripts(const fs::path& executable) { impl_->workerApp = executable; }
 
@@ -376,7 +387,7 @@ bool PluginHost::start(const std::wstring& id) {
         if (!fs::exists(p->entryFile) || (!p->spriteFile.empty() && !fs::exists(p->spriteFile))) { p->status = L"Plugin source or sprite is missing"; return false; }
         if (!impl_->workerApp.empty()) {
             auto worker = std::make_unique<addon::Worker>();
-            if (!worker->launch(impl_->workerApp, impl_->workspace, *p, clientWindow())) return false;
+            if (!worker->launch(impl_->workerApp, impl_->workspace, *p, clientWindow(), impl_->panelCss)) return false;
             impl_->workers[id] = std::move(worker);
             p->running = true;
             p->status = L"Running in a separate process";
@@ -390,6 +401,7 @@ bool PluginHost::start(const std::wstring& id) {
         if (!runtime->loadStorage(impl_->workspace, p->id) || !runtime->start()) {
             p->status = runtime->error(); delete runtime; return false;
         }
+        if (!impl_->panelCss.empty()) runtime->setPanelCss(impl_->panelCss);
         if (p->singleFile && !runtime->hasLifecycle()) {
             p->status = L"Missing module.exports start() and stop()";
             delete runtime;

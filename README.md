@@ -57,7 +57,7 @@ See [setup and first launch](docs/GETTING_STARTED.md), [current support](docs/CO
 | Corner rounding | Partial native effect on eligible existing corners |
 | Apply status | Live session, heartbeat and revision stages; a save alone does not report applied |
 | Blur, spacing, text size | Development studio preview only; omitted from the desktop controls |
-| Quick CSS in source | Import CSS or paste root color variables. Clear overrides to restore your palette. |
+| Quick CSS in source | Import a palette or [preview CSS on original plugin panels](docs/GETTING_STARTED.md#style-a-plugin-panel). Clear overrides to restore the defaults. |
 | Plugins in source | Oneko followed the pointer on Phoenix 2.0.101321. Search, enable and reload [local plugins](docs/LOCAL_PLUGINS.md). Edit [plugin-defined settings](docs/LOCAL_PLUGINS.md#change-plugin-settings). Each enabled JS plugin runs in a separate QuickJS worker. Full BetterDiscord and Vencord compatibility remains open. |
 
 Desktop updates are checked automatically, staged with SHA-256 verification, and applied through a separate helper on restart. See [Update behavior and release setup](docs/UPDATES.md).

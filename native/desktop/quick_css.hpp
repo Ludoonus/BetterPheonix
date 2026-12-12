@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "core.hpp"
+#include "panel_css.hpp"
 #include "../../vendor/phoenix-themes/src/theme_css.hpp"
 #include <map>
 #include <optional>
 #include <sstream>
 
-// Deliberately limited to palette declarations. No network access, image paths,
-// script evaluation or interpretation of browser selectors as global rules.
+// Global colors and plugin styles have separate targets. Neither loads remote resources.
 namespace bp::quick_css {
 struct Result {
     Theme theme;
     unsigned mapped = 0, skipped = 0;
     std::string firstGap;
+    std::string panelCss;
+    unsigned panelSelectors = 0;
 };
 struct Declaration {
     std::string value;
@@ -37,8 +39,9 @@ inline std::string resolve(std::string value, const Variables& vars, unsigned de
     throw std::runtime_error("Missing CSS variable " + key);
 }
 
-inline Result compile(const Theme& base, std::string source) {
-    Result result{base, 0, 0, {}};
+enum class Target { desktop, paletteOnly };
+inline Result compile(const Theme& base, std::string source, Target target=Target::desktop) {
+    Result result{base, 0, 0, {}, {}, 0};
     if (source.size() > 512 * 1024 || source.find('\0') != std::string::npos)
         throw std::runtime_error("Use a UTF-8 CSS file up to 512 KiB.");
     if (source.rfind("\xef\xbb\xbf", 0) == 0) source.erase(0, 3);
@@ -56,6 +59,39 @@ inline Result compile(const Theme& base, std::string source) {
     char quote = 0;
     std::string token;
     bool active = false;
+    std::string selectors, properties;
+    unsigned selectorCount=0;
+    std::set<std::string> forwarded;
+    auto beginRule = [&] {
+        const auto raw=trim(token);
+        active=raw==":root" || raw=="html";
+        selectors.clear();
+        properties.clear();
+        selectorCount=0;
+        if (target==Target::paletteOnly) {
+            if (!active) gap(start,raw);
+            else selectors=raw;
+            return;
+        }
+        std::istringstream list(raw);
+        std::string part;
+        if (raw.empty() || raw.back()==',') fail("Missing selector.");
+        while (std::getline(list,part,',')) {
+            part=trim(part);
+            if (part.empty()) fail("Missing selector.");
+            if (!panel::selector(part)) { gap(start,raw); selectors.clear(); return; }
+            if (!selectors.empty()) selectors+=',';
+            selectors+=part=="html" ? ":root" : part;
+            ++selectorCount;
+        }
+    };
+    auto endRule = [&] {
+        if (properties.empty()) return;
+        result.panelSelectors+=selectorCount;
+        if (result.panelSelectors>128 || result.panelCss.size()+selectors.size()+properties.size()+3>maxPanelCssBytes)
+            fail("Use up to 128 plugin selectors and 32 KiB of compiled plugin styles.");
+        result.panelCss+=selectors+"{"+properties+"}\n";
+    };
     auto declaration = [&] {
         auto text = trim(token);
         if (text.empty()) return;
@@ -64,11 +100,20 @@ inline Result compile(const Theme& base, std::string source) {
         auto key = trim(text.substr(0, colon));
         auto value = trim(text.substr(colon + 1));
         if (key.empty() || value.empty()) fail("Missing property or value.");
-        if (key.rfind("--", 0) != 0) { gap(start, key); return; }
         constexpr size_t importantLength = 10;
         const bool important = value.size() >= importantLength &&
             phoenix_theme::LowerAscii(value.substr(value.size() - importantLength)) == "!important";
         if (important) value = trim(value.substr(0, value.size() - importantLength));
+        if (value.empty()) fail("Missing value before !important.");
+        if (!key.starts_with("--")) key=phoenix_theme::LowerAscii(key);
+        const auto normalized=target==Target::desktop ? panel::value(key,value) : std::string{};
+        if (!normalized.empty()) {
+            properties+=key+":"+normalized+(important ? "!important;" : ";");
+            if (active) forwarded.insert(key);
+        } else if (!active || !key.starts_with("--")) {
+            gap(start,key);
+        }
+        if (!active || !key.starts_with("--")) return;
         const auto prior = vars.find(key);
         if (prior == vars.end() || important || !prior->second.important) vars[key] = {value, start, important};
     };
@@ -98,14 +143,14 @@ inline Result compile(const Theme& base, std::string source) {
         if (c == ')' && --parens < 0) fail("Unexpected closing parenthesis.");
         if (quote || parens || (c != '{' && c != '}' && c != ';')) { token += c; continue; }
         if (c == '{') {
-            if (depth == 0) {
-                const auto selector = trim(token);
-                active = selector == ":root" || selector == "html";
-                if (!active) gap(start, selector);
-            } else if (active && depth == 1) gap(start, trim(token));
+            if (depth == 0) beginRule();
+            else if (depth==1 && !selectors.empty()) gap(start,trim(token));
             ++depth;
         } else {
-            if (depth == 1 && active) declaration();
+            if (depth==1 && !selectors.empty()) {
+                declaration();
+                if (c=='}') endRule();
+            }
             if (depth == 0 && !token.empty()) {
                 if (token.front() != '@') fail("Expected a CSS rule.");
                 gap(start, token.substr(0, token.find_first_of(" \t")));
@@ -144,9 +189,9 @@ inline Result compile(const Theme& base, std::string source) {
         }
     }
     for (const auto& [key, variable] : vars)
-        if (!variable.consumed) gap(variable.line, key);
-    if (!result.mapped && (!vars.empty() || result.skipped))
-        throw std::runtime_error("No supported colors found. Use :root { --accent-color: #f4a77f; }");
+        if (!variable.consumed && !forwarded.contains(key)) gap(variable.line,key);
+    if (!result.mapped && result.panelCss.empty() && (!vars.empty() || result.skipped))
+        throw std::runtime_error("No supported palette or plugin styles found. Use :root { --accent-color: #f4a77f; }");
     return result;
 }
 } // namespace bp::quick_css

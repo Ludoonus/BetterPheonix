@@ -538,6 +538,7 @@ struct JsCompatRuntime::Impl {
     // BD lifecycle: module.exports captured when it is an object with
     // function-typed start/stop members; retained beyond the eval scope.
     JSValue panelLayout = JS_UNDEFINED;
+    JSValue userCss = JS_UNDEFINED;
     JSValue cleanup = JS_UNDEFINED;
     JSValue lifecycle = JS_UNDEFINED;
     bool hasLifecycle = false;
@@ -546,6 +547,22 @@ struct JsCompatRuntime::Impl {
 JsCompatRuntime* JsCompatRuntime::fromContext(JSContext* ctx) {
     auto it = registry().byContext.find(ctx);
     return it == registry().byContext.end() ? nullptr : it->second;
+}
+
+void JsCompatRuntime::setPanelCss(const std::string& css) {
+    auto* i=impl_;
+    if (!i->context || !nativePanel_ || i->interrupted) return;
+    // Hold one string per revision. Keep it out of the plugin's DOM and storage.
+    JSValue next=css.empty() ? JS_UNDEFINED : JS_NewStringLen(i->context,css.data(),css.size());
+    if (JS_IsException(next)) {
+        JS_FreeValue(i->context,JS_GetException(i->context));
+        lastError_=L"Could not apply plugin styles.";
+        return;
+    }
+    JS_FreeValue(i->context,i->userCss);
+    i->userCss=next;
+    i->panelDirty=true;
+    i->requestInputFrame();
 }
 
 HWND JsCompatRuntime::keyboardPanel() const {
@@ -1561,7 +1578,7 @@ bool JsCompatRuntime::paintCompositorSurface(std::vector<uint8_t>& out, int& wid
                 "<panel-layout>", JS_EVAL_TYPE_GLOBAL);
         }
         const bool painted = JS_IsObject(i->panelLayout) &&
-            panel::paint(i->context, i->panelLayout, i->availableWidth, i->snapshot.cover.get(), out, width, height, i->hitRegions);
+            panel::paint(i->context, i->panelLayout, i->availableWidth, i->snapshot.cover.get(), out, width, height, i->hitRegions, i->userCss);
         if (JS_HasException(i->context)) {
             panel::Value error(i->context, JS_GetException(i->context));
             const char* message = JS_ToCString(i->context, error.v);
@@ -1938,7 +1955,7 @@ void JsCompatRuntime::tick() {
         if (i->popup.active()) {
             i->budget(50);
             if (i->popup.tick(i->context, i->global, i->overlay, client, i->snapshot.cover.get(),
-                              i->panelDirty, i->userAction)) i->panelDirty = true;
+                              i->userCss, i->panelDirty, i->userAction)) i->panelDirty = true;
             if (!i->popup.active() && i->keyboard && clientPid!=GetCurrentProcessId() && GetFocus()!=i->overlay)
                 i->endFocus();
         }
@@ -2176,6 +2193,8 @@ void JsCompatRuntime::stop() {
         JS_FreeValue(i->context, i->lifecycle);
         i->anchor.reset();
         i->hitRegions.clear();
+        JS_FreeValue(i->context, i->userCss);
+        i->userCss=JS_UNDEFINED;
         JS_FreeValue(i->context, i->panelLayout);
         i->panelLayout = JS_UNDEFINED;
         JS_FreeValue(i->context, i->global);

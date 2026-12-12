@@ -329,6 +329,12 @@ public:
             return native_.online ? findClientWindowForPid(native_.pid) : nullptr;
         });
         pluginList_ = plugins_.scan();
+        try {
+            plugins_.setPanelCss(bp::quick_css::compile(theme_,theme_.quickCss).panelCss);
+        } catch (const std::exception&) {
+            // A bad externally edited sheet must not block startup. The editor
+            // reports the error after the controls have been created.
+        }
         plugins_.startEnabled();
     }
     ~App() {
@@ -1015,7 +1021,11 @@ private:
     void showCssSummary() {
         try {
             const auto result = bp::quick_css::compile(theme_, theme_.quickCss);
+            plugins_.setPanelCss(result.panelCss);
             cssSummary_ = result.mapped ? std::to_wstring(result.mapped) + L" of 8 colors overridden." : L"Using your Appearance colors.";
+            if (result.panelSelectors)
+                cssSummary_+=L"  Sent "+std::to_wstring(result.panelSelectors)+
+                    (result.panelSelectors==1 ? L" selector to plugins." : L" selectors to plugins.");
             if (result.skipped) cssSummary_ += L"  " + bp::wide(result.firstGap) + L".";
         } catch (const std::exception& error) {
             cssSummary_ = bp::wide(error.what());
@@ -1054,7 +1064,7 @@ private:
             layout();
             SetWindowTextW(control(kCss), editor.c_str());
             if (!readCssEditor()) return;
-            setMessage(L"CSS imported. Review the colors, then save.");
+            setMessage(L"CSS imported. Review the preview, then save.");
         } catch (const std::exception& error) { setMessage(bp::wide(error.what()), true); }
     }
     void browseClient() {
@@ -1568,7 +1578,7 @@ private:
                 label(dc, native_.message, left + 170, 548, content - 180, 44);
             }
         } else if (page_ == 5) {
-            label(dc, L"Example    :root { --background-primary: #182033; --accent-color: #ff9768; }",
+            label(dc, L"Plugin styles preview live. Save to keep them and apply Discord colors.",
                   left, height_ - 163, content, 26, false, kMuted);
             label(dc, cssSummary_, left, height_ - 131, content, 30, true, kText);
         } else if (page_ == 4) {

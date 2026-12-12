@@ -132,12 +132,27 @@ void testQuickCss(const fs::path& root) {
     base.quickCss = R"(/* @name Sample */
         :root { --primary: #abc; --background-primary: var(--primary); --accent: rgb(20, 80, 240); }
         .irrelevant { --background-primary: #fff; }
+        @media print { .irrelevant { color: #fff; } }
         :root { --text-normal: var(--absent, #ffeedd); }
     )";
     const auto result = quick_css::compile(base, base.quickCss);
     require(result.mapped == 3 && result.skipped == 1, "CSS should report partial coverage");
     require(result.theme.colors[2] == RGB(170,187,204) && result.theme.colors[4] == RGB(20,80,240) &&
             result.theme.colors[6] == RGB(255,238,221) && result.theme.colors[1] == base.colors[1], "CSS variable resolution and inheritance");
+    require(result.panelSelectors==3 && result.panelCss.find(".irrelevant{--background-primary:#ffffff;}")!=std::string::npos &&
+            result.panelCss.find("print")==std::string::npos, "Scoped variables must not leak into the global palette");
+    const auto plugin=quick_css::compile(base,R"CSS(
+        .item > button:hover, #panel [aria-label="pause"] { color: var(--absent,var(--ink,rgb(12,34,56))) !important; }
+        .badge { background: #abcd; height: 48px; background-image: url(https://example.invalid); }
+        .other:unsupported { color: #ff0000; }
+    )CSS");
+    require(!plugin.mapped && plugin.theme.colors==base.colors && plugin.panelSelectors==3 && plugin.skipped==2 &&
+        plugin.panelCss.find("var(--absent,var(--ink,#0c2238))!important")!=std::string::npos &&
+        plugin.panelCss.find("#aabbccdd")!=std::string::npos && plugin.panelCss.find("https")==std::string::npos &&
+        plugin.panelCss.find(".other")==std::string::npos,"Plugin CSS targets, nested fallback or diagnostics");
+    std::string many;
+    for (int i=0;i<129;++i) many+="button{color:#123;}";
+    rejects([&]{quick_css::compile(base,many);},"Plugin selector budget");
     model.save(base);
     const auto cssPath = dir / L".local/native/themes/betterphoenix.theme.css";
     const auto saved = read(cssPath);
@@ -145,7 +160,7 @@ void testQuickCss(const fs::path& root) {
     require(restored.colors == base.colors && restored.quickCss == base.quickCss, "Quick CSS should preserve the source and base palette");
     require(saved.find("--bg-primary: #aabbcc") != std::string::npos, "Quick CSS must reach the renderer contract");
     for (const auto* bad : {":root{--accent:#123", "}", ":root{--accent:var(--accent);}", "@import url('https://example.invalid');",
-                            ":root{--accent:#1234;}", ":root{--accent:rgba(1,2,3,0.5);}", ".foo{--accent:#fed;}"}) {
+                            ":root{--accent:#1234;}", ":root{--accent:rgba(1,2,3,0.5);}", ".foo{color:;}", ".foo{color:bogus;}", ".foo{color:#123", ".x:not(.y){color:#eee;}"}) {
         base.quickCss = bad;
         rejects([&]{ model.save(base); }, "Unsupported CSS");
         require(read(cssPath) == saved && model.load().quickCss == restored.quickCss, "Invalid CSS must preserve the last good revision");

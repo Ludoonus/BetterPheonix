@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "host.hpp"
+#include "panel_limits.hpp"
+#include <optional>
 #include <algorithm>
 #include <cstdint>
 #include <memory>
@@ -17,6 +19,25 @@ struct Channel {
     // State 0 is idle, 1 gives the worker ownership, 2 returns it to the manager.
     volatile LONG settingsState;
     char settings[65536];
+    // A single writer and a single reader. A newer preview may replace an
+    // unread one. Neither process waits on a suspended or exiting peer.
+    enum : LONG { idle, writing, readyCss, reading };
+    volatile LONG cssState;
+    char css[maxPanelCssBytes+1];
+    bool publishCss(const std::string& sheet) {
+        if (sheet.size()>maxPanelCssBytes) return false;
+        if (InterlockedCompareExchange(&cssState,writing,idle)!=idle &&
+            InterlockedCompareExchange(&cssState,writing,readyCss)!=readyCss) return false;
+        memcpy(css,sheet.c_str(),sheet.size()+1);
+        InterlockedExchange(&cssState,readyCss);
+        return true;
+    }
+    void receiveCss(PluginHost& host) {
+        if (cssState!=readyCss || InterlockedCompareExchange(&cssState,reading,readyCss)!=readyCss) return;
+        std::string sheet(css,strnlen_s(css,std::size(css)));
+        InterlockedExchange(&cssState,idle);
+        host.setPanelCss(sheet);
+    }
     volatile LONG ready, stopping, hasNotice, panel;
     volatile LONG64 client, lastTick;
     void bind(HWND window) {
@@ -56,6 +77,7 @@ struct Mapping {
 
 class Worker {
     Mapping mapping_;
+    std::optional<std::string> pendingCss_;
     HANDLE job_ = nullptr, process_ = nullptr;
 public:
     Worker() = default;
@@ -74,13 +96,14 @@ public:
         }
     }
 
-    bool launch(const fs::path& app, const fs::path& workspace, PluginInfo& p, HWND client) {
+    bool launch(const fs::path& app, const fs::path& workspace, PluginInfo& p, HWND client, const std::string& css) {
         p.status = L"Could not start an isolated plugin process.";
         SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
         if (!mapping_.attach(CreateFileMappingW(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE,
                 0, sizeof(Channel), nullptr))) return false;
         auto& channel = *mapping_.data;
-        channel.protocol = 3;
+        channel.protocol = 4;
+        if (!css.empty() && !channel.publishCss(css)) return false;
         const auto file = p.entryFile.lexically_relative(workspace).wstring();
         if (file.empty() || file.size() >= std::size(channel.entry) || p.id.size() >= std::size(channel.id)) {
             p.status = L"Plugin ID or entry path is too long.";
@@ -164,10 +187,15 @@ public:
         return true;
     }
 
+    void setPanelCss(const std::string& css) {
+        if (mapping_.data->publishCss(css)) pendingCss_.reset();
+        else pendingCss_=css;
+    }
     bool healthy(HWND client) {
         if (WaitForSingleObject(process_, 0) != WAIT_TIMEOUT) return false;
         auto& channel = *mapping_.data;
         channel.bind(client);
+        if (pendingCss_ && channel.publishCss(*pendingCss_)) pendingCss_.reset();
         const auto tick = static_cast<ULONGLONG>(InterlockedCompareExchange64(&channel.lastTick, 0, 0));
         return GetTickCount64() - tick < 5000;
     }
@@ -185,7 +213,7 @@ inline int runWorker(HANDLE handle) {
     Mapping mapping;
     if (!mapping.attach(handle)) return 2;
     auto& c = *mapping.data;
-    if (c.protocol != 3 || c.id[std::size(c.id) - 1] || c.entry[std::size(c.entry) - 1]) return 2;
+    if (c.protocol != 4 || c.id[std::size(c.id) - 1] || c.entry[std::size(c.entry) - 1]) return 2;
     const auto fail = [&](const std::wstring& message) {
         wcsncpy_s(c.error, message.c_str(), _TRUNCATE);
         InterlockedExchange(&c.ready, -1);
@@ -202,6 +230,7 @@ inline int runWorker(HANDLE handle) {
                 p.entryFile.lexically_relative(workspace) == fs::path(c.entry);
         });
         if (selected == plugins.end()) return fail(L"Plugin changed. Refresh the plugin list.");
+        c.receiveCss(host);
         if (!host.start(id)) return fail(host.status(id));
         c.hasSettings = host.hasSettings(id);
         c.publish(host.takeNotice());
@@ -214,6 +243,7 @@ inline int runWorker(HANDLE handle) {
             if (message.message != WM_TIMER) continue;
             InterlockedExchange64(&c.lastTick, GetTickCount64());
             if (!host.stopTimedOut().empty()) return 3;
+            c.receiveCss(host);
             InterlockedExchange(&c.panel,HandleToLong(host.keyboardPanel(id)));
             if (InterlockedCompareExchange(&c.settingsState, 0, 0) == 1) {
                 const std::string request(c.settings, strnlen_s(c.settings, sizeof(c.settings)));

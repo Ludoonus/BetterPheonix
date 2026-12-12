@@ -199,7 +199,7 @@ public:
     }
 
     bool tick(JSContext* ctx, JSValue global, HWND parent, HWND client, const music::Cover* cover,
-              bool dirty, bool& userAction) {
+              JSValue userCss, bool dirty, bool& userAction) {
         if (!active()) return false;
         DWORD pid{};
         GetWindowThreadProcessId(client,&pid);
@@ -232,7 +232,7 @@ public:
         if (changed || dirty) {
             std::vector<uint8_t> pixels;
             int w{},h{};
-            if (!paint(ctx,layout_,240,cover,pixels,w,h,areas_,true)) {
+            if (!paint(ctx,layout_,240,cover,pixels,w,h,areas_,userCss,true)) {
                 close(ctx,global);
                 return true;
             }

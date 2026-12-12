@@ -20,7 +20,7 @@ int wmain(int argc, wchar_t** argv) {
         if (base.name.size() > 6 && base.name.substr(base.name.size() - 6) == L".theme")
             base.name.resize(base.name.size() - 6);
         if (base.name.size() > 80) base.name = L"Imported";
-        const auto result = bp::quick_css::compile(base, std::move(css));
+        const auto result = bp::quick_css::compile(base, std::move(css), bp::quick_css::Target::paletteOnly);
         if (!result.mapped) throw std::runtime_error("No palette declarations found.");
         const auto contract = bp::serializeTheme(result.theme);
         if (bp::parseTheme(contract).colors != result.theme.colors)

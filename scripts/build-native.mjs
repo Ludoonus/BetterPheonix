@@ -405,6 +405,8 @@ async function build(config) {
               !result.stdout.includes(entry ? 'PASS unsupported-webpack-patches' : 'PASS spotify-js-live original-tree css svg events retirement pixels native-input'))
             throw new Error(id + ' local source gate failed.');
           if (!entry) {
+            if (!result.stdout.includes('PASS original SVG Quick CSS scoped pixels important nested fallback clear'))
+              throw Error('Quick CSS failed to style and restore the original plugin.');
             if (!result.stdout.includes('PASS original keyboard SVG names MSAA bounds timeline menu Tab Enter repeat Escape'))
               throw Error('Missing original component keyboard and accessibility checks.');
             if (!result.stdout.includes('PASS original slider CSS hover thumb override captured-drag seek'))
@@ -451,6 +453,7 @@ async function build(config) {
         if (!bd.stdout.includes('PASS source-graph independent local-only duplicate rejection cached-modules') ||
             !bd.stdout.includes('PASS elapsed timer independent of input frames') ||
             !bd.stdout.includes('PASS BetterDiscord key cancellation focus CSS range accessibility replacement cleanup') ||
+            !bd.stdout.includes('PASS isolated Quick CSS startup coalesced preview removal same window') ||
             !bd.stdout.includes('PASS isolated keyboard worker callback visibility and shutdown') ||
             !bd.stdout.includes('PASS DOM ranges input change step coalescing clamp cancellation replacement') ||
             !bd.stdout.includes('PASS betterdiscord-react native-click state CSS portal rerender effect-cleanup') ||

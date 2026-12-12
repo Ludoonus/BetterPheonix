@@ -46,6 +46,7 @@ public:
     // A failed module or start callback must not commit partially initialized settings.
     bool flushStorage(bool accept = false);
     HWND keyboardPanel() const;
+    void setPanelCss(const std::string& css);
     bool hasSettings();
     std::string editSettings(const std::string& request);
     std::wstring takeNotice();

@@ -360,6 +360,7 @@ int main(int argc, char** argv) {
             bp::PluginHost isolated(workspace,client);
             isolated.setClientWindowResolver([client]{return client;});
             isolated.isolateScripts(bp::fs::path(argv[2]));
+            isolated.setPanelCss("button{height:40px;}");
             const auto id=isolated.installScript(source);
             isolated.scan();
             if (!isolated.setEnabled(id,true)) {
@@ -379,6 +380,19 @@ int main(int argc, char** argv) {
                 !GetWindowThreadProcessId(remote,&pid) || pid==GetCurrentProcessId()) {
                 std::puts("FAIL worker panel lookup"); return 1;
             }
+            const auto sizeIs=[&](int height) {
+                RECT rect{};
+                return isolated.keyboardPanel(id)==remote && GetClientRect(remote,&rect) && rect.bottom==height;
+            };
+            if (!waitFor([&]{return sizeIs(3*40+24);})) {
+                RECT rect{}; GetClientRect(remote,&rect);
+                std::printf("FAIL initial worker CSS size %ld\n",rect.bottom); return 1;
+            }
+            for (int n=0;n<30;++n) isolated.setPanelCss("button{height:"+std::to_string(20+n)+"px;}");
+            if (!waitFor([&]{return sizeIs(3*49+24);})) {std::puts("FAIL worker CSS burst"); return 1;}
+            isolated.setPanelCss("");
+            if (!waitFor([&]{return sizeIs(3*32+24);})) {std::puts("FAIL worker CSS clear"); return 1;}
+            std::puts("PASS isolated Quick CSS startup coalesced preview removal same window");
             if (!SendMessageTimeoutW(remote,WM_SETFOCUS,0,0,SMTO_ABORTIFHUNG,1000,nullptr) ||
                 !SendMessageTimeoutW(remote,WM_KEYDOWN,VK_SPACE,0,SMTO_ABORTIFHUNG,1000,nullptr) ||
                 !waitFor([&]{return isolated.takeNotice().find(L"Applied by plugin")!=std::wstring::npos;})) {

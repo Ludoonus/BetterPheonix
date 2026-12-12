@@ -194,10 +194,10 @@ inline std::wstring controlText(const Value& field) {
 }
 
 inline bool paint(JSContext* ctx, JSValue renderer, int available, const music::Cover* cover,
-                  std::vector<uint8_t>& out, int& width, int& height, std::vector<HitArea>& regions, bool popup = false) {
+                  std::vector<uint8_t>& out, int& width, int& height, std::vector<HitArea>& regions, JSValue userCss, bool popup = false) {
     Value paintFn(ctx, JS_GetPropertyStr(ctx, renderer, "paint"));
-    JSValue args[]{JS_NewInt32(ctx, available), JS_NewBool(ctx, popup)};
-    Value frame(ctx, JS_Call(ctx, paintFn.v, renderer, 2, args));
+    JSValue args[]{JS_NewInt32(ctx, available), JS_NewBool(ctx, popup), userCss};
+    Value frame(ctx, JS_Call(ctx, paintFn.v, renderer, 3, args));
     if (JS_IsException(frame.v)) return false;
     const int h = static_cast<int>(frame.number(0));
     if (h < 1 || h > 2048) return false;
