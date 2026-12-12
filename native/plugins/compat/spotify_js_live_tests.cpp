@@ -9,6 +9,7 @@
 #include "player_frame_test.hpp"
 #include <objbase.h>
 #include <psapi.h>
+#include <gdiplus.h>
 #include <cstdio>
 #include <chrono>
 #include <stdexcept>
@@ -18,6 +19,39 @@
 #pragma comment(lib, "psapi.lib")
 
 namespace {
+// Read back the same bitmap passed to UpdateLayeredWindow. Verify icon
+// strokes and text in separate columns before retaining the test screenshot.
+bool captureMenu(HWND popup, const bp::fs::path& file) {
+    RECT rc{};
+    if (!GetClientRect(popup,&rc) || rc.right!=240 || rc.bottom<116 || rc.bottom>260) return false;
+    const auto screen = GetDC(nullptr);
+    const auto dc = CreateCompatibleDC(screen);
+    const auto bitmap = CreateCompatibleBitmap(screen,rc.right,rc.bottom);
+    ReleaseDC(nullptr,screen);
+    const auto previous = SelectObject(dc,bitmap);
+    PatBlt(dc,0,0,rc.right,rc.bottom,BLACKNESS);
+    SendMessageW(popup,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(dc),PRF_CLIENT);
+    auto ink = [&](int x, int end, int y) {
+        int count = 0;
+        for (int i=x;i<end;++i) for (int j=y;j<y+30;++j) {
+            const auto pixel = GetPixel(dc,i,j);
+            if (pixel!=CLR_INVALID && GetGValue(pixel)>110) ++count;
+        }
+        return count;
+    };
+    bool ok = true;
+    for (int y : {10,45}) if (ink(15,39,y)<15 || ink(45,222,y)<60) ok=false;
+    SelectObject(dc,previous);
+    CLSID encoder{};
+    if (SUCCEEDED(CLSIDFromString(L"{557CF406-1A04-11D3-9A73-0000F81EF32E}",&encoder))) {
+        Gdiplus::Bitmap image(bitmap,nullptr);
+        if (image.Save(file.c_str(),&encoder,nullptr)!=Gdiplus::Ok) ok=false;
+    } else ok=false;
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    return ok;
+}
+
 
 unsigned long long processCpuMs() {
     FILETIME creation{}, exit{}, kernel{}, user{};
@@ -135,7 +169,7 @@ int main(int argc, char** argv) {
         globalThis.BetterPhoenixMedia.request = (name, value) => { actions.push([name, value]); return true; };
         const click = name => host.event(svg().find(n => n.props["aria-label"] === name).parentNode, "onClick", {});
         const state = { type: "SPOTIFY_PLAYER_STATE", device: { is_active: true }, isPlaying: true, position: 12000,
-            track: { id: "", name: "Night Drive", artists: [{ name: "Mina" }], duration: 180000,
+            track: { id: "test-track", name: "Night Drive", artists: [{ name: "Mina" }], duration: 180000,
                 album: { name: "Echo", image: { url: "local:cover" } } } };
         host.dispatch(state);
         if (host.name !== "SpotifyControls" || document.body.childNodes[0].slot !== "accountPanel" ||
@@ -222,6 +256,71 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::puts("PASS original settings change managed CSS, native hover size, pixels and previous action");
+    const auto menus = [&]() -> const char* {
+        // Route requests to test-owned collectors, preserving the plugin's
+        // original callbacks without changing the user's clipboard or apps.
+        if (runtime->debugRun(R"JS((() => {
+            if (BetterPhoenixUI.copy("denied") || BetterPhoenixUI.open("https://example.invalid")) return false;
+            const output = fixture.output = [];
+            BetterPhoenixUI.copy = s => { output.push(s); return true; };
+            BetterPhoenixUI.open = s => { output.push(s); return true; };
+            fixture.menu = () => fixture.nodes(document.popup);
+            return true;
+        })())JS") != "true") return "desktop action guard";
+        runtime->tick();
+        HWND popup = bp::test::openMenu(*runtime,client,104,21);
+        if (!popup) return "song menu window";
+        if (!captureMenu(popup, workspace / L"song-menu.png")) return "song pixels";
+        if (runtime->debugRun("fixture.menu().filter(n=>n.tagName==='SVG').length") != "3" ||
+            runtime->debugRun("fixture.menu().some(n=>n.textContent==='Copy Song Link')") != "true")
+            return "song menu icons or labels";
+        SendMessageW(popup,WM_KEYDOWN,VK_DOWN,0);
+        SendMessageW(popup,WM_KEYDOWN,VK_RETURN,0);
+        runtime->tick();
+        if (IsWindow(popup) || runtime->debugRun("fixture.output.pop()") != "Night Drive") return "copy song name";
+        popup = bp::test::openMenu(*runtime,client,104,21);
+        if (!popup) return "reopen";
+        bp::test::chooseMenuItem(*runtime,popup,100,57);
+        if (IsWindow(popup) || runtime->debugRun("fixture.output.pop()") != "https://open.spotify.com/track/test-track")
+            return "copy link";
+        popup = bp::test::openMenu(*runtime,client,104,21);
+        if (!popup) return "open link";
+        bp::test::chooseMenuItem(*runtime,popup,100,94);
+        if (IsWindow(popup) || runtime->debugRun("fixture.output.pop()") != "https://open.spotify.com/track/test-track")
+            return "open URL";
+        if (!edit("useSpotifyUris", true)) return "URI setting";
+        popup = bp::test::openMenu(*runtime,client,104,21);
+        if (!popup) return "open URI";
+        bp::test::chooseMenuItem(*runtime,popup,100,94);
+        if (runtime->debugRun("fixture.output.pop()") != "spotify:track:test-track" ||
+            !edit("useSpotifyUris", false)) return "original URI preference";
+        popup = bp::test::openMenu(*runtime,client,28,26);
+        if (!popup || runtime->debugRun("fixture.menu().some(n=>n.id==='spotify-volume')") != "true") return "album menu";
+        RECT bounds{};
+        if (!GetWindowRect(popup,&bounds) || bounds.right-bounds.left!=240 || bounds.bottom-bounds.top<132)
+            return "album dimensions";
+        if (!captureMenu(popup, workspace / L"album-menu.png")) return "album pixels";
+        bp::test::chooseMenuItem(*runtime,popup,120,116);
+        Sleep(130);
+        runtime->tick();
+        if (runtime->debugRun("JSON.stringify(fixture.actions.pop())") != "[\"volume\",50]") return "volume";
+        SendMessageW(popup,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(120,116));
+        SendMessageW(popup,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(171,116));
+        runtime->tick();
+        SendMessageW(popup,WM_LBUTTONUP,0,MAKELPARAM(171,160));
+        Sleep(130);
+        runtime->tick();
+        if (runtime->debugRun("JSON.stringify(fixture.actions.pop())") != "[\"volume\",75]") return "drag";
+        SendMessageW(popup,WM_KEYDOWN,VK_ESCAPE,0);
+        runtime->tick();
+        if (IsWindow(popup) || runtime->debugRun("typeof document.popup") != "undefined") return "cancel";
+        return nullptr;
+    };
+    if (const auto* failure = menus()) {
+        std::printf("FAIL original context menu: %s\n",failure);
+        host.stopAll(); DestroyWindow(client); CoUninitialize(); return 1;
+    }
+    std::puts("PASS original context menus mouse keyboard icons labels copy link volume escape");
     const auto events = runtime->debugRun(R"JS((() => {
         const {host, state, click, find, icons, actions, nodes} = globalThis.fixture;
         document.head.removeChild(globalThis.fixture.style);

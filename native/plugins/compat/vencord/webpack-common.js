@@ -59,4 +59,4 @@ export const ContextMenuApi = {
     openContextMenu(...args) { globalThis.VencordHost.openContextMenu(...args); },
     closeContextMenu() { globalThis.VencordHost.closeContextMenu(); }
 };
-export function Menu() { throw new Error("The native context menu API is unavailable"); }
+export { components as Menu } from "./menu";

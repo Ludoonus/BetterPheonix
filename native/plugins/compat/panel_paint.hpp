@@ -177,10 +177,10 @@ inline void draw(Gdiplus::Graphics& g, const Value& op, const music::Cover* cove
 }
 
 inline bool paint(JSContext* ctx, JSValue renderer, int available, const music::Cover* cover,
-                  std::vector<uint8_t>& out, int& width, int& height, std::vector<RECT>& regions) {
+                  std::vector<uint8_t>& out, int& width, int& height, std::vector<RECT>& regions, bool popup = false) {
     Value paintFn(ctx, JS_GetPropertyStr(ctx, renderer, "paint"));
-    JSValue arg = JS_NewInt32(ctx, available);
-    Value frame(ctx, JS_Call(ctx, paintFn.v, renderer, 1, &arg));
+    JSValue args[]{JS_NewInt32(ctx, available), JS_NewBool(ctx, popup)};
+    Value frame(ctx, JS_Call(ctx, paintFn.v, renderer, 2, args));
     if (JS_IsException(frame.v)) return false;
     const int h = static_cast<int>(frame.number(0));
     if (h < 1 || h > 2048) return false;

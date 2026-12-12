@@ -398,6 +398,14 @@ async function build(config) {
           if (!result.stdout.includes('PASS local-source-install disabled remove undo') ||
               !result.stdout.includes(entry ? 'PASS unsupported-webpack-patches' : 'PASS spotify-js-live original-tree css svg events retirement pixels native-input'))
             throw new Error(id + ' local source gate failed.');
+          if (!entry) {
+            if (!result.stdout.includes('PASS original context menus mouse keyboard icons labels copy link volume escape'))
+              throw Error('Original menu callbacks did not run.');
+            for (const file of ['song-menu.png', 'album-menu.png']) {
+              await safeFile(logs, path.join(logs, file));
+              await fs.copyFile(path.join(folder, file), path.join(logs, file));
+            }
+          }
           receipt.checks.push({ name: 'source-' + pkg, passed: true, metrics: result.stdout.trim() });
         }
         const spotifyLiveWorkspace = await safeDirectory(stage, path.join(stage, 'spotify-js-live-workspace', 'plugins', 'spotify-controls-js'));
@@ -431,6 +439,7 @@ async function build(config) {
         const bd = await run('test-bd-package-discovery', bdTests, [path.join(stage, 'bd-package-workspace')], [0], 60000);
         if (!bd.stdout.includes('PASS')) throw new Error('BD package discovery gate did not report PASS; inspect the retained log.');
         if (!bd.stdout.includes('PASS source-graph independent local-only duplicate rejection cached-modules') ||
+            !bd.stdout.includes('PASS independent BetterDiscord menu group disabled toggle callbacks hide stop') ||
             !bd.stdout.includes('PASS bd-package-discovery')) throw new Error('Incomplete package checks.');
         receipt.checks.push({ name: 'bd-package-discovery', passed: true, metrics: bd.stdout.trim() });
         await fs.copyFile(bdTests, path.join(output, 'bd-package-tests.exe'));

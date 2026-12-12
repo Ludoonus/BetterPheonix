@@ -7,7 +7,15 @@ R"panel((() => {
         "--interactive-icon-active": "#f2f3f5", "--background-mod-strong": "#ffffff26",
         "--border-subtle": "#ffffff14", "--radius-sm": "4px", "--font-code": "monospace"
     };
-    let sheet, rules, hoverSelectors, hits = [], hover;
+    let sheet, rules, hoverSelectors, hits = [], hover, popupRoot;
+    const menuCss = [
+        ".bp-menu{background:#242429;padding:8px;border-radius:10px;color:#f2f3f5;font-size:14px;}",
+        ".bp-menu-item{display:flex;gap:10px;align-items:center;padding:8px 10px;border-radius:5px;}",
+        ".bp-menu-item:hover{background:#3b3b43;color:#ffffff;}",
+        ".bp-menu-hint{font-size:12px;color:#b5bac1;}",
+        ".bp-menu-control{padding:8px 10px 4px;}",
+        ".bp-menu-separator{height:1px;background:#ffffff22;margin:4px 6px;}"
+    ].join("\n");
     const sides = ["top", "right", "bottom", "left"];
     function declarations(entries) {
         const result = {};
@@ -191,9 +199,10 @@ R"panel((() => {
             const size=pixels(thickness,fs,w);
             ops.push([0,x,y+h-size,w,size,color(ink),0]);
         }
-        const action=!!props.onClick||item.range;
-        if (item.pointer!=="none" && (action||hoverSelectors.some(sel=>matches(node,sel))))
-            hits.push({x,y,w,h,node,path,action});
+        const action=!!(props.onClick||node.onclick||node.listeners?.click?.length||item.range);
+        const context=!!(props.onContextMenu||node.oncontextmenu||node.listeners?.contextmenu?.length);
+        if (!props.disabled && item.pointer!=="none" && (action||context||hoverSelectors.some(sel=>matches(node,sel))))
+            hits.push({x,y,w,h,node,path,action,context});
         if (tag==="SVG") {
             const vb=(props.viewBox||"0 0 24 24").split(/[ ,]+/).map(Number);
             for (const c of children) if(c.tag==="PATH" && typeof c.props.d==="string") {
@@ -208,15 +217,20 @@ R"panel((() => {
             const bar=y+h/2-1.5;
             ops.push([0,x,bar,w,3,color("#ffffff33"),1.5]);
             if (fraction>0) ops.push([0,x,bar,w*fraction,3,color(item.vars["--interactive-icon-active"]),1.5]);
+            if (popupRoot) {
+                const pos=Math.max(0,Math.min(w-10,w*fraction-5));
+                ops.push([0,x+pos,bar-5,10,13,color("#ffffff"),4]);
+            }
         } else {
             if(text) ops.push([1,...rect,fg,text,fs,item.weight,item.mono?1:0,item.align||0]);
             for(const c of children) draw(c,x,y,ops,path);
         }
         if(ops.length>4096) throw Error("Panel paint limit");
     }
-    function paint(width) {
+    function paint(width, popup = false) {
         hits=[];
-        const css=document.head.childNodes.filter(n=>n.tagName==="STYLE").map(n=>n.textContent).join("\n");
+        if(popup && popupRoot!==document.popup) { popupRoot=document.popup; hover=undefined; }
+        const css=(popup?menuCss:"")+document.head.childNodes.filter(n=>n.tagName==="STYLE").map(n=>n.textContent).join("\n");
         if(css.length>131072) throw Error("Stylesheet too large");
         if(css!==sheet) {
             rules=parse(css);
@@ -224,7 +238,7 @@ R"panel((() => {
                 .map(p=>p.replaceAll(":hover","")||"*"))];
             sheet=css;
         }
-        const root=tree(document.body,null,0,{nodes:2048});
+        const root=tree(popup?popupRoot:document.body,null,0,{nodes:2048});
         layout(root,width,0);
         const ops=[];
         if (root.children.some(item=>item.node.slot==="accountPanel"))
@@ -233,22 +247,45 @@ R"panel((() => {
         return [Math.ceil(root.outerH),ops,hits.map(r=>[r.x,r.y,r.x+r.w,r.y+r.h])];
     }
     function event(x,y,type) {
-        const hit=hits.findLast(h=>(type==="hover"||h.action) && x>=h.x && x<h.x+h.w && y>=h.y && y<h.y+h.h);
+        let hit=hits.findLast(h=>(type==="hover"|| (type==="context" ? h.context : h.action)) &&
+            x>=h.x && x<h.x+h.w && y>=h.y && y<h.y+h.h);
         if(type==="hover") {
             if(hover?.[0]===hit?.node) return false;
             hover=hit?.path;
             return true;
         }
+        if(type==="up" || type==="down" || type==="enter" || type==="left" || type==="right") {
+            const choices=hits.filter(h=>h.action);
+            if(!choices.length) return false;
+            const selected=choices.findIndex(h=>h.node===hover?.[0]);
+            if(type==="up" || type==="down") {
+                const next=type==="down" ? selected+1 : selected<=0 ? choices.length-1 : selected-1;
+                hover=choices[next%choices.length].path;
+                return true;
+            }
+            hit=choices[selected];
+            if(!hit || (type!=="enter" && hit.node.props?.type!=="range")) return false;
+        }
         if(!hit) return false;
-        const {node}=hit, p=node.props;
-        const range=p.type==="range";
+        const {node}=hit, p=node.props||{};
+        const context=type==="context";
+        const range=!context && p.type==="range";
+        if(type==="drag" && !range) return false;
         const min=Number(p.min??0), max=Number(p.max??100);
-        const value=range ? Math.round(min+(max-min)*(x-hit.x)/hit.w) :
-            {target:node,currentTarget:node,button:0,preventDefault(){},stopPropagation(){}};
-        const prop=range?"onChange":"onClick";
-        if(typeof p[prop]!=="function") return false;
-        if(globalThis.VencordHost?.event) return VencordHost.event(node,prop,value);
-        p[prop](value);
+        let amount=Math.round(min+(max-min)*(x-hit.x)/hit.w);
+        if(type==="left" || type==="right") amount=Number(p.value)+(type==="left" ? -1 : 1);
+        if(type==="enter" && range) return false;
+        const value=range ? Math.max(min,Math.min(max,amount)) :
+            {type:context?"contextmenu":"click",target:node,currentTarget:node,button:context?2:0,
+             clientX:x,clientY:y,preventDefault(){this.defaultPrevented=true;},stopPropagation(){}};
+        const prop=context?"onContextMenu":range?"onChange":"onClick";
+        if(typeof p[prop]==="function") {
+            if(globalThis.VencordHost?.event) return VencordHost.event(node,prop,value);
+            p[prop](value);
+        } else {
+            node[prop.toLowerCase()]?.(value);
+            for(const fn of [...(node.listeners?.[value.type]||[])]) fn.call(node,value);
+        }
         return true;
     }
     return {paint,event};

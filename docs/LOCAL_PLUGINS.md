@@ -19,7 +19,7 @@ The importer compiles local static imports once and stores a compiled `vc-<name>
 
 Go to **Plugins**, select an enabled plugin and choose **Settings**. The button becomes available when a running plugin exposes settings through Vencord’s `definePluginSettings` API. Click **On** or **Off** to change a switch. For text, numbers and menus, change one field and choose **Apply**. If the plugin requests a restart, choose **Back to plugins → Reload**.
 
-For example, enable **Hover Controls** in SpotifyControls to collapse the playback buttons until the pointer enters the player. Turn off **Previous Button Restarts Track** to let the plugin request the previous track even after three seconds. Whether the player accepts the request depends on the active media session. The Spotify URI option is stored, but opening external apps is still unsupported.
+For example, enable **Hover Controls** in SpotifyControls to collapse the playback buttons until the pointer enters the player. Turn off **Previous Button Restarts Track** to let the plugin request the previous track even after three seconds. Whether the player accepts the request depends on the active media session.
 
 Changes are saved by plugin ID in the portable profile. New imports use the host bundled with BetterPhoenix, so updating the app can improve compatibility without recompiling the plugin. If you imported a plugin with an older development build and its settings are unavailable, remove the installed copy and add the original source folder again. Keep the same plugin name to reuse its stored values.
 
@@ -28,6 +28,14 @@ You can also open the manager with a local folder from PowerShell. The path must
 ```powershell
 .\betterphoenix.exe --install-plugin "D:\Plugins\spotifyControls"
 ```
+
+### Context menus
+
+Right-click an interactive element that the plugin owns. Use the arrow keys and Enter to select an action, or press Escape to dismiss the popup. Volume controls accept clicks, drags and arrow keys. Closing the plugin or hiding the client retires the popup.
+
+In SpotifyControls, right-click the cover for **Open Album**, **View Album Cover** and **Volume**. The viewer uses the local artwork thumbnail. The volume request needs a supported Windows mixer session. The original plugin only attaches its song and artist menus when it receives IDs. The Windows media source currently supplies names without those IDs. Album links can also be incomplete. The **Use Spotify URIs** preference changes the original plugin’s link format when a link is available.
+
+Install only trusted plugins. During a panel click or menu selection, a plugin can write text to the clipboard or request that Windows open an HTTPS or Spotify link. The bridge does not read the clipboard.
 
 ## Try a single file
 
@@ -61,6 +69,7 @@ The entry script exports an object with `start()` and `stop()`. Both methods rec
 | `BdApi.Data` | Use `save(name, key, value)`, `load(name, key)` and `delete(name, key)` for JSON values. With `new BdApi(name).Data`, omit the name argument. |
 | `BdApi.DataStore` | Legacy string access using `get`, `set` and `delete`. |
 | `BdApi.UI.showToast(message)` | A short message in the manager footer. |
+| `BdApi.ContextMenu` | `buildItem`, `buildMenu`, `open` and `close` for plugin-owned elements. Supports text, groups, separators, toggles and radio items. Native Discord menu patching is unavailable. |
 
 ## Settings and recovery
 

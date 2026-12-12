@@ -14,6 +14,8 @@
 #include <dwmapi.h>
 #include <commctrl.h>
 #include "panel_paint.hpp"
+#include "popup.hpp"
+#include <shellapi.h>
 #include "vencord_runtime.hpp"
 #include "account_anchor.hpp"
 
@@ -169,7 +171,11 @@ struct JsCompatRuntime::Impl {
     POINT pointer{};
     bool hoverChanged = false;
     bool acceptsInput = false;
-    std::vector<POINT> clicks;
+    struct Press { POINT point; bool context; };
+    std::vector<Press> clicks;
+    panel::Popup popup;
+    bool rightPressed = false;
+    bool userAction = false;
 
     int hit(POINT p) const {
         for (int n = static_cast<int>(hitRegions.size()) - 1; n >= 0; --n)
@@ -191,13 +197,17 @@ struct JsCompatRuntime::Impl {
             return TRUE;
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
+        case WM_RBUTTONDOWN:
         case WM_LBUTTONDOWN:
+            self.rightPressed = msg == WM_RBUTTONDOWN;
             self.pressed = self.hit(point);
             if (self.pressed >= 0) SetCapture(w);
             return 0;
+        case WM_RBUTTONUP:
         case WM_LBUTTONUP:
-            if (self.pressed >= 0 && self.pressed == self.hit(point) && self.clicks.size() < 8)
-                self.clicks.push_back(point);
+            if (self.pressed >= 0 && self.rightPressed == (msg == WM_RBUTTONUP) &&
+                self.pressed == self.hit(point) && self.clicks.size() < 8)
+                self.clicks.push_back({point,self.rightPressed});
             self.pressed = -1;
             if (GetCapture() == w) ReleaseCapture();
             return 0;
@@ -243,7 +253,13 @@ struct JsCompatRuntime::Impl {
         if (hoverChanged) { invoke(pointer, "hover"); hoverChanged = false; }
         auto pending = std::move(clicks);
         clicks.clear();
-        for (const POINT pt : pending) invoke(pt, "click");
+        for (const auto& press : pending) {
+            if (popup.active()) popup.close(context,global);
+            userAction = !press.context;
+            invoke(press.point, press.context ? "context" : "click");
+            userAction = false;
+            if (press.context) popup.request(overlay,press.point);
+        }
     }
 
     void resetPointer() {
@@ -288,6 +304,7 @@ struct JsCompatRuntime::Impl {
     }
 
     void clearLayer() {
+        if (context) popup.close(context,global);
         resetPointer();
         acceptsInput = false;
         if (overlay) {
@@ -311,6 +328,7 @@ struct JsCompatRuntime::Impl {
     }
 
     void hideLayer() {
+        if (context) popup.close(context,global);
         if (overlay && IsWindowVisible(overlay)) { resetPointer(); ShowWindow(overlay, SW_HIDE); }
     }
 
@@ -854,6 +872,54 @@ static JSValue notifyHost(JSContext* ctx, JSValueConst, int argc, JSValueConst* 
     return JS_UNDEFINED;
 }
 
+// Only a synchronous click or keyboard activation can request a desktop
+// action. Never give the plugin a window handle, clipboard read, or shell API.
+static JSValue desktopAction(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int open) {
+    auto* self = JsCompatRuntime::fromContext(ctx);
+    if (!self || !self->impl()->userAction || argc != 1 || !JS_IsString(argv[0])) return JS_FALSE;
+    auto* state = self->impl();
+    state->userAction = false;
+    HWND window = state->overlay;
+    DWORD clientPid{};
+    GetWindowThreadProcessId(reinterpret_cast<HWND>(GetPropW(window,L"BetterPhoenix.LayerClient")), &clientPid);
+    if (!clientPid || clientPid == GetCurrentProcessId() || !IsWindowVisible(window)) return JS_FALSE;
+    std::string input;
+    if (!readString(ctx,argv[0],input)) return JS_EXCEPTION;
+    if (input.empty() || input.size()>8192 || input.find('\0')!=input.npos) return JS_FALSE;
+    const auto value = narrowToWide(input);
+    if (value.empty()) return JS_FALSE;
+    if (open) {
+        // The original plugin chooses the URL. Reject credentials, other
+        // protocols, incomplete media URIs and unsafe command characters.
+        if (input.size()>2048 || input.find_first_of("\"<>\\ \r\n\t")!=input.npos ||
+            std::any_of(input.begin(),input.end(),[](unsigned char c){return c<32 || c==127;})) return JS_FALSE;
+        if (input.starts_with("https://")) {
+            const auto end = input.find_first_of("/?#",8);
+            const auto host = input.substr(8,end-8);
+            if (host.empty() || host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")!=host.npos)
+                return JS_FALSE;
+        } else if (!input.starts_with("spotify:") || input.ends_with(":") ||
+                   input.find(':',8)==input.npos ||
+                   input.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:-")!=input.npos)
+            return JS_FALSE;
+        return JS_NewBool(ctx, reinterpret_cast<INT_PTR>(ShellExecuteW(window,L"open",value.c_str(),nullptr,nullptr,SW_SHOWNORMAL))>32);
+    }
+    const auto bytes = (value.size()+1)*sizeof(wchar_t);
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE,bytes);
+    if (!memory) return JS_FALSE;
+    auto* data = GlobalLock(memory);
+    if (!data) { GlobalFree(memory); return JS_FALSE; }
+    memcpy(data,value.c_str(),bytes);
+    GlobalUnlock(memory);
+    bool copied = false;
+    if (OpenClipboard(window)) {
+        copied = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT,memory);
+        CloseClipboard();
+    }
+    if (!copied) GlobalFree(memory);
+    return JS_NewBool(ctx,copied);
+}
+
 static bool installPluginApi(JSContext* ctx) {
     static const char source[] = R"JS(
 ((get, put, keys, toast) => {
@@ -885,6 +951,74 @@ static bool installPluginApi(JSContext* ctx) {
         set(name, key, value) { put(scoped('S', name, key), String(value)); },
         delete(name, key) { put(scoped('S', name, key)); }
     };
+    const element = (cls, label) => {
+        const node = document.createElement("div");
+        node.className = cls;
+        if (label != null) node.textContent = String(label);
+        return node;
+    };
+    const menu = {
+        buildItem(item) {
+            if (item.type === "separator") return element("bp-menu-separator");
+            if (item.type === "group") {
+                const group = element("");
+                if (item.label) group.appendChild(element("bp-menu-hint", item.label));
+                for (const child of item.items || []) if (child) group.appendChild(menu.buildItem(child));
+                return group;
+            }
+            if (!["text","toggle","radio","default",undefined].includes(item.type))
+                throw Error("Unsupported menu item: " + item.type);
+            const node = element("bp-menu-item");
+            node.id = item.id || "";
+            node.appendChild(element("", item.label));
+            if (item.checked || item.active) {
+                const mark = element("", "\u2713");
+                mark.style.width = "16px";
+                node.appendChild(mark);
+            }
+            if (item.disabled) node.style.color = "#85858e";
+            else node.onclick = event => {
+                try { item.action?.(event); }
+                finally { if (!item.dontCloseOnAction) menu.close(); }
+            };
+            return node;
+        },
+        buildMenu(items) {
+            return () => {
+                const node = element("bp-menu");
+                for (const item of items) if (item) node.appendChild(menu.buildItem(item));
+                return node;
+            };
+        },
+        open(event, render, options = {}) {
+            event?.preventDefault?.();
+            menu.close();
+            const node = typeof render === "function" ? render({onClose:menu.close}) : render;
+            node.close = () => {
+                if (document.popup !== node) return;
+                delete document.popup;
+                options.onClose?.();
+            };
+            document.popup = node;
+        },
+        close() { document.popup?.close(); }
+    };
+    const create = document.createElement.bind(document);
+    function listen(type, fn) {
+        if ((type !== "click" && type !== "contextmenu") || typeof fn !== "function") return;
+        const list = ((this.listeners ??= {})[type] ??= []);
+        if (!list.includes(fn)) list.push(fn);
+        document.interactive = true;
+    }
+    function unlisten(type, fn) {
+        if (this.listeners?.[type]) this.listeners[type] = this.listeners[type].filter(f => f !== fn);
+    }
+    document.createElement = tag => {
+        const node = create(tag);
+        node.addEventListener = listen;
+        node.removeEventListener = unlisten;
+        return node;
+    };
     const ui = { showToast(message) { toast(String(message)); } };
     function Api(name) {
         if (!new.target || typeof name !== 'string' || !name) throw new TypeError('Use new BdApi(pluginName)');
@@ -894,10 +1028,11 @@ static bool installPluginApi(JSContext* ctx) {
             delete: key => data.delete(name, key)
         };
         this.UI = ui;
+        this.ContextMenu = menu;
     }
-    Object.assign(Api, {Data: data, DataStore: legacy, UI: ui,
+    Object.assign(Api, {Data: data, DataStore: legacy, UI: ui, ContextMenu: menu,
         loadData: data.load, saveData: data.save, deleteData: data.delete});
-    for (const name of ['Components','Plugins','Patcher','Alerts','Modal','ContextMenu','webpack','Webpack','Logger','Notifier']) {
+    for (const name of ['Components','Plugins','Patcher','Alerts','Modal','webpack','Webpack','Logger','Notifier']) {
         const descriptor = {get() { throw new Error('unsupported contract: BdApi.' + name + ' is unavailable in native Phoenix'); }};
         Object.defineProperty(Api, name, descriptor);
         Object.defineProperty(Api.prototype, name, descriptor);
@@ -1207,6 +1342,12 @@ bool JsCompatRuntime::start() {
         JS_NewCFunction(i->context, bpClearTimer, "clearTimeout", 0));
     JS_SetPropertyStr(i->context, i->global, "clearInterval",
         JS_NewCFunction(i->context, bpClearTimer, "clearInterval", 0));
+    JSValue desktop = JS_NewObject(i->context);
+    JS_SetPropertyStr(i->context,desktop,"copy",
+        JS_NewCFunctionMagic(i->context,desktopAction,"copy",1,JS_CFUNC_generic_magic,0));
+    JS_SetPropertyStr(i->context,desktop,"open",
+        JS_NewCFunctionMagic(i->context,desktopAction,"open",1,JS_CFUNC_generic_magic,1));
+    JS_SetPropertyStr(i->context,i->global,"BetterPhoenixUI",desktop);
     if (!installPluginApi(i->context)) {
         error_ = L"Unable to initialize the plugin API.";
         stop();
@@ -1428,7 +1569,7 @@ bool JsCompatRuntime::paintCompositorSurface(std::vector<uint8_t>& out, int& wid
     }
     // Keep sprite and unstyled plugin costs independent of the CSS engine.
     const panel::Value document(i->context, JS_GetPropertyStr(i->context, i->global, "document"));
-    if (JS_IsObject(i->panelLayout) || document.get("head").get("childNodes").get("length").u32()) {
+    if (JS_IsObject(i->panelLayout) || JS_ToBool(i->context, document.get("interactive").v) || document.get("head").get("childNodes").get("length").u32()) {
         i->budget(50);
         if (JS_IsUndefined(i->panelLayout)) {
             i->panelLayout = JS_Eval(i->context, panel::layout, sizeof(panel::layout) - 1,
@@ -1798,6 +1939,11 @@ void JsCompatRuntime::tick() {
                 return;
             }
         } else i->anchor.reset();
+        if (i->popup.active()) {
+            i->budget(50);
+            if (i->popup.tick(i->context, i->global, i->overlay, client, i->snapshot.cover.get(),
+                              i->panelDirty, i->userAction)) i->panelDirty = true;
+        }
         const int available = needsAccount ? account.right - account.left : 320;
         if (i->availableWidth != available) {
             i->availableWidth = available;

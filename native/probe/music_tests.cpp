@@ -122,6 +122,27 @@ void live(const std::filesystem::path& bundle) {
             nodes().some(n => n.props?.src === "betterphoenix:media/cover")
     )JS") == "true", "Original component metadata and pause");
     check(bp::test::checkPlayerFrame(runtime, true), "Native cover, text, track and SVG pixels");
+    const auto menu = bp::test::openMenu(runtime, window, 27, 26);
+    check(menu != nullptr, "Album menu for the owned session");
+    bp::test::chooseMenuItem(runtime, menu, 80, 58);
+    RECT bounds{};
+    check(IsWindow(menu) && GetClientRect(menu,&bounds) && bounds.right==240 && bounds.bottom==240,
+          "Album cover viewer size");
+    const auto dc = CreateCompatibleDC(nullptr);
+    const auto screen = GetDC(nullptr);
+    const auto captureBitmap = CreateCompatibleBitmap(screen,240,240);
+    ReleaseDC(nullptr,screen);
+    const auto previous = SelectObject(dc,captureBitmap);
+    SendMessageW(menu,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(dc),PRF_CLIENT);
+    const auto color = GetPixel(dc,120,120);
+    SelectObject(dc,previous);
+    DeleteObject(captureBitmap);
+    DeleteDC(dc);
+    check(color == RGB(242,87,31), "Album cover viewer did not display the original session artwork");
+    SendMessageW(menu,WM_KEYDOWN,VK_ESCAPE,0);
+    runtime.tick();
+    check(!IsWindow(menu), "Dismiss album cover");
+    std::puts("PASS original album menu, artwork pixels and dismissal");
     check(bp::test::clickPanel(runtime, window, 160, 127), "Pause hit test");
     until([&]{ return actual.PlaybackState() == Playback::Paused && provider.state().supports(Action::play); }, "Pause readback");
     check(!provider.request(playing, Action::pause), "Stale action");

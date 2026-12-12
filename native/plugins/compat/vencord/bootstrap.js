@@ -14,6 +14,15 @@ function mediaRequest(_account, _unused, { url, query = {} }) {
         return Promise.reject(new Error("The selected player does not support " + route));
     return Promise.resolve({ ok: true, status: 202 });
 }
+globalThis.VencordNative = {
+    native: {
+        openExternal(url) {
+            const opened = globalThis.BetterPhoenixUI.open(String(url));
+            if (!opened) BdApi.UI.showToast("This link is unavailable.");
+            return opened;
+        }
+    }
+};
 const modules = [
     { getActiveSocketAndDevice: () => ({ socket: {} }) },
     { vcSpotifyMarker: true, get: unavailable("Player requests"), post: mediaRequest, put: mediaRequest }
@@ -38,8 +47,8 @@ globalThis.VencordHost = {
         if (tag) { document.head.removeChild(tag); styles.delete(css); }
     },
     clearStyles() { for (const css of styles.keys()) this.disableStyle(css); },
-    openContextMenu: unavailable("Context menus"),
-    closeContextMenu: unavailable("Context menus"),
-    copyWithToast: unavailable("Clipboard"),
-    openImageModal: unavailable("Image viewer")
+    copyWithToast(text, message = "Copied to clipboard") {
+        if (!globalThis.BetterPhoenixUI.copy(String(text))) throw Error("Could not copy text");
+        BdApi.UI.showToast(message);
+    }
 };

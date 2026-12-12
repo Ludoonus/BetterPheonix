@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import "./bootstrap";
+import { installMenus } from "./menu";
 import { editor } from "./api-Settings";
 import { React, FluxDispatcher } from "@webpack/common";
 import { commit, mount } from "./renderer";
 import plugin from "betterphoenix:entry";
 
 const host = globalThis.VencordHost;
+installMenus(host);
 const slots = new Map([["PanelWrapper", "accountPanel"]]);
 const disposers = [];
 const originalSlot = () => null;
@@ -15,7 +17,8 @@ host.patches = plugin.patches || [];
 host.dispatch = event => commit(() => FluxDispatcher.dispatch(event));
 host.event = (node, prop, value) => {
     if (typeof node?.props?.[prop] !== "function") return false;
-    commit(() => node.props[prop](value));
+    try { commit(() => node.props[prop](value)); }
+    finally { host.flushMenu(); }
     return true;
 };
 globalThis.module.exports = {
@@ -49,6 +52,7 @@ globalThis.module.exports = {
     },
     stop() {
         try {
+            host.clearMenus();
             for (const dispose of disposers.splice(0).reverse()) dispose();
             plugin.stop?.();
         } finally {

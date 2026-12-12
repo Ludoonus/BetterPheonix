@@ -18,6 +18,7 @@ const remove = (parent, child) => parent.removeChild(child);
 function update(node, props) {
     const { children, ref, ...attributes } = props;
     node.props = attributes;
+    if (attributes.onClick || attributes.onContextMenu) document.interactive = true;
     node.style = attributes.style || {};
     node.className = attributes.className || "";
     node.id = attributes.id || "";
@@ -69,9 +70,9 @@ export function commit(fn) {
     } finally { priority = previous; }
 }
 
-export function mount(element) {
+export function mount(element, parent = document.body) {
     const container = document.createElement("div");
-    document.body.appendChild(container);
+    parent.appendChild(container);
     let failure;
     const error = e => { failure = e; };
     const root = renderer.createContainer(container, 0, null, false, null, "", error, error, error, null);

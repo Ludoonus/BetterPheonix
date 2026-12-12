@@ -57,4 +57,32 @@ inline bool clickPanel(compat::JsCompatRuntime& runtime, HWND client, int x, int
     runtime.tick();
     return true;
 }
+inline HWND popupFor(HWND panel) {
+    if (!panel) return nullptr;
+    struct Search { HWND parent; HWND result; } search{panel,nullptr};
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND w, LPARAM data) -> BOOL {
+        auto& s = *reinterpret_cast<Search*>(data);
+        if (GetPropW(w,L"BetterPhoenix.PopupOwner") != s.parent || !IsWindowVisible(w)) return TRUE;
+        s.result = w;
+        return FALSE;
+    },reinterpret_cast<LPARAM>(&search));
+    return search.result;
+}
+
+inline HWND openMenu(compat::JsCompatRuntime& runtime, HWND client, int x, int y) {
+    const auto panel = panelFor(client);
+    POINT pt{x,y};
+    if (!panel || !ClientToScreen(panel,&pt) ||
+        SendMessageW(panel,WM_NCHITTEST,0,MAKELPARAM(pt.x,pt.y))!=HTCLIENT) return nullptr;
+    SendMessageW(panel,WM_RBUTTONDOWN,MK_RBUTTON,MAKELPARAM(x,y));
+    SendMessageW(panel,WM_RBUTTONUP,0,MAKELPARAM(x,y));
+    runtime.tick();
+    return popupFor(panel);
+}
+
+inline void chooseMenuItem(compat::JsCompatRuntime& runtime, HWND popup, int x, int y) {
+    SendMessageW(popup,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(x,y));
+    SendMessageW(popup,WM_LBUTTONUP,0,MAKELPARAM(x,y));
+    runtime.tick();
+}
 } // namespace bp::test

@@ -6,6 +6,7 @@
 // (Vencord oneko wrapper) must fail honestly, never silently.
 #include "../host.hpp"
 #include "js_compat.hpp"
+#include "player_frame_test.hpp"
 #include <objbase.h>
 #include <cstdio>
 #include <fstream>
@@ -189,6 +190,62 @@ int main(int argc, char** argv) {
             if (!rejected || bp::fs::exists(workspace / L"plugins/vc-Unsupported.vencord.js")) return 1;
         }
         std::puts("PASS source-graph independent local-only duplicate rejection cached-modules");
+    }
+
+    // An independent BetterDiscord plugin declares menu items using its
+    // public API, with no React, Vencord bootstrap, or player present.
+    {
+        const auto source = workspace / L"MenuProbe.plugin.js";
+        std::ofstream(source) << R"JS(/** @name MenuProbe */
+        module.exports = {
+            start() {
+                const api = new BdApi("MenuProbe");
+                this.el = document.createElement("div");
+                this.el.textContent = "Independent menu";
+                this.el.style.padding = "10px";
+                const items = api.ContextMenu.buildMenu([
+                    {type:"group",items:[
+                        {type:"text",label:"Disabled",disabled:true,action:()=>globalThis.result="wrong"},
+                        {type:"separator"},
+                        {type:"toggle",label:"Mark read",active:true,action:()=>globalThis.result="read"}
+                    ]}
+                ]);
+                this.open = e => api.ContextMenu.open(e,items,{onClose(){globalThis.closed=true;}});
+                this.el.addEventListener("contextmenu",this.open);
+                document.body.appendChild(this.el);
+            },
+            stop() {
+                this.el.removeEventListener("contextmenu",this.open);
+                this.el.remove();
+            }
+        };
+        )JS";
+        ShowWindow(client, SW_SHOWNOACTIVATE);
+        bp::compat::JsCompatRuntime probe(client, {}, source);
+        probe.enableNativePanel();
+        if (!probe.start() || !probe.invokeLifecycle("start")) return 1;
+        probe.tick();
+        const auto popup = bp::test::openMenu(probe,client,22,14);
+        if (!popup) { std::puts("FAIL independent context menu"); return 1; }
+        SendMessageW(popup,WM_KEYDOWN,VK_DOWN,0);
+        SendMessageW(popup,WM_KEYDOWN,VK_RETURN,0);
+        probe.tick();
+        if (IsWindow(popup) || probe.debugRun("result==='read' && closed===true")!="true") {
+            std::puts("FAIL independent context menu callback"); return 1;
+        }
+        const auto second = bp::test::openMenu(probe,client,22,14);
+        if (!second) return 1;
+        ShowWindow(client,SW_HIDE);
+        probe.tick();
+        if (IsWindow(second) || probe.debugRun("typeof document.popup")!="undefined") return 1;
+        ShowWindow(client,SW_SHOWNOACTIVATE);
+        probe.tick();
+        const auto third = bp::test::openMenu(probe,client,22,14);
+        if (!third || !probe.invokeLifecycle("stop")) return 1;
+        probe.stop();
+        if (IsWindow(third)) return 1;
+        ShowWindow(client,SW_HIDE);
+        std::puts("PASS independent BetterDiscord menu group disabled toggle callbacks hide stop");
     }
 
     // The documented addon is copied like a user package to this isolated workspace.

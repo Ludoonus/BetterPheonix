@@ -21,6 +21,14 @@ The [settings API](../native/plugins/compat/vencord/api-Settings.js) reads Venco
 - Requests and replies must each fit in 65,535 UTF-8 bytes. A timeout or invalid reply reports an unconfirmed change. Reopen settings to check the stored value.
 - The desktop test imports an unrelated plugin that declares its own validation, visibility, defaults and React subscription. The original player tests also exercise its previous-track behavior and managed hover stylesheet. Hover uses the final CSS states without a timed transition.
 
+### Plugin-owned context menus
+
+The [Vencord components](../native/plugins/compat/vencord/menu.jsx) mount the plugin’s own React menu in a separate root. An independent [BetterDiscord ContextMenu](https://docs.betterdiscord.app/api/contextmenu) subset accepts declarative items and groups. Both use the same [native popup window](../native/plugins/compat/popup.hpp), CSS layout and input queue. The worker runs callbacks on its normal tick. No browser or extra process is created per menu.
+
+The native checks retain `song-menu.png` and `album-menu.png` under the build’s session log directory. They read back the popup bitmap and check icons and text separately. The song test supplies a synthetic ID, records the requested clipboard text and links, and checks both URL and URI preferences. The album test checks slider click and drag callbacks. A separate `music-tests.exe --live` run checks an owned silent session’s artwork pixels and Escape dismissal. These checks leave the system clipboard and external apps alone.
+
+The [BetterDiscord fixture](../native/plugins/compat/bd_package_tests.cpp) runs without a Vencord or React host. It verifies grouping, a disabled command, a toggle callback, cancellation on hide and cleanup on stop. Patching Discord’s built-in menus, cross-plugin patch ordering, nested submenus, arbitrary custom controls and exact reference-client styling remain open.
+
 ### Rebuild the embedded tools
 
 These commands are for maintainers changing the compiler or shared adapters. Run from the project root. The checked-in bundles keep a normal Windows build offline.
