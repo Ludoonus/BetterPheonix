@@ -12,6 +12,9 @@
 #include <vector>
 #include <wincodec.h>
 #include <dwmapi.h>
+#include <commctrl.h>
+#include "panel_paint.hpp"
+#include "account_anchor.hpp"
 
 
 
@@ -155,9 +158,102 @@ struct JsCompatRuntime::Impl {
 
     int layerWidth = 0, layerHeight = 0;
     bool panelDirty = true;
+    std::unique_ptr<panel::AccountAnchor> anchor;
+    int availableWidth = 320;
     int viewportWidth = 0, viewportHeight = 0;
 
-    bool createLayer(int width, int height, const wchar_t* title) {
+    std::vector<RECT> hitRegions;
+    int pressed = -1;
+    int hovered = -1;
+    POINT pointer{};
+    bool hoverChanged = false;
+    bool acceptsInput = false;
+    std::vector<POINT> clicks;
+
+    int hit(POINT p) const {
+        for (int n = static_cast<int>(hitRegions.size()) - 1; n >= 0; --n)
+            if (PtInRect(&hitRegions[n], p)) return n;
+        return -1;
+    }
+
+    // This subclass only runs on the worker's own layered window. Queue
+    // callbacks until the tick to avoid re-entering JS while presenting.
+    static LRESULT CALLBACK panelProc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
+        auto& self = *reinterpret_cast<Impl*>(data);
+        POINT point{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+        switch (msg) {
+        case WM_NCHITTEST:
+            ScreenToClient(w, &point);
+            return self.hit(point) >= 0 ? HTCLIENT : HTTRANSPARENT;
+        case WM_SETCURSOR:
+            SetCursor(LoadCursorW(nullptr, IDC_HAND));
+            return TRUE;
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
+        case WM_LBUTTONDOWN:
+            self.pressed = self.hit(point);
+            if (self.pressed >= 0) SetCapture(w);
+            return 0;
+        case WM_LBUTTONUP:
+            if (self.pressed >= 0 && self.pressed == self.hit(point) && self.clicks.size() < 8)
+                self.clicks.push_back(point);
+            self.pressed = -1;
+            if (GetCapture() == w) ReleaseCapture();
+            return 0;
+        case WM_CAPTURECHANGED:
+            self.pressed = -1;
+            return 0;
+        case WM_MOUSEMOVE: {
+            const int next = self.hit(point);
+            if (next != self.hovered) {
+                self.hovered = next;
+                self.pointer = point;
+                self.hoverChanged = true;
+                TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, w, 0};
+                TrackMouseEvent(&track);
+            }
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            self.hovered = -1;
+            self.pointer = {-1, -1};
+            self.hoverChanged = true;
+            return 0;
+        case WM_NCDESTROY:
+            RemoveWindowSubclass(w, panelProc, id);
+            break;
+        }
+        return DefSubclassProc(w, msg, wp, lp);
+    }
+
+    void processPointer() {
+        if (!JS_IsObject(panelLayout) || (!hoverChanged && clicks.empty())) return;
+        panel::Value fn(context, JS_GetPropertyStr(context, panelLayout, "event"));
+        auto invoke = [&](POINT pt, const char* type) {
+            JSValue args[]{JS_NewInt32(context, pt.x), JS_NewInt32(context, pt.y), JS_NewString(context, type)};
+            panel::Value handled(context, JS_Call(context, fn.v, panelLayout, 3, args));
+            JS_FreeValue(context, args[2]);
+            if (JS_IsException(handled.v)) {
+                panel::Value error(context, JS_GetException(context));
+                return;
+            }
+            if (JS_ToBool(context, handled.v)) panelDirty = true;
+        };
+        if (hoverChanged) { invoke(pointer, "hover"); hoverChanged = false; }
+        auto pending = std::move(clicks);
+        clicks.clear();
+        for (const POINT pt : pending) invoke(pt, "click");
+    }
+
+    void resetPointer() {
+        if (overlay && GetCapture() == overlay) ReleaseCapture();
+        pressed = hovered = -1;
+        pointer = {-1, -1};
+        hoverChanged = true;
+        clicks.clear();
+    }
+
+    bool createLayer(int width, int height, const wchar_t* title, bool interactive = false) {
         BITMAPINFO info{};
         info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         info.bmiHeader.biWidth = width;
@@ -172,15 +268,22 @@ struct JsCompatRuntime::Impl {
         previousBitmap = SelectObject(layerDc, layerBitmap);
         if (!previousBitmap || previousBitmap == HGDI_ERROR) { clearLayer(); return false; }
         pixels = static_cast<uint32_t*>(bits);
-        overlay = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+        overlay = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | (interactive ? 0 : WS_EX_TRANSPARENT) | WS_EX_NOACTIVATE,
             L"Static", title, WS_POPUP, 0, 0, width, height, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!overlay) { clearLayer(); return false; }
+        if (interactive && !SetWindowSubclass(overlay, panelProc, 1, reinterpret_cast<DWORD_PTR>(this))) {
+            clearLayer();
+            return false;
+        }
+        acceptsInput = interactive;
         layerWidth = width;
         layerHeight = height;
         return true;
     }
 
     void clearLayer() {
+        resetPointer();
+        acceptsInput = false;
         if (overlay) {
             RemovePropW(overlay, L"BetterPhoenix.LayerClient");
             DestroyWindow(overlay);
@@ -198,7 +301,7 @@ struct JsCompatRuntime::Impl {
     }
 
     void hideLayer() {
-        if (overlay && IsWindowVisible(overlay)) ShowWindow(overlay, SW_HIDE);
+        if (overlay && IsWindowVisible(overlay)) { resetPointer(); ShowWindow(overlay, SW_HIDE); }
     }
 
     bool presentLayer(HWND client, POINT target, bool changed) {
@@ -251,9 +354,6 @@ struct JsCompatRuntime::Impl {
     std::vector<std::string> log;
     struct Timer { unsigned long long id; JSValue callback; unsigned long long dueMs; unsigned long long intervalMs; };
     std::vector<Timer> timers;
-    // classList owner registry: breaks the element -> classList -> owner
-    // reference cycle (QuickJS refcounting has no cycle collector).
-    std::vector<JSValue> classListOwners;
     unsigned long long nextTimerId = 1;
     addon::Values storage, saved;
     std::filesystem::path workspace;
@@ -275,6 +375,7 @@ struct JsCompatRuntime::Impl {
     }
     // BD lifecycle: module.exports captured when it is an object with
     // function-typed start/stop members; retained beyond the eval scope.
+    JSValue panelLayout = JS_UNDEFINED;
     JSValue lifecycle = JS_UNDEFINED;
     bool hasLifecycle = false;
 };
@@ -469,14 +570,11 @@ static JSValue bpClassListAdd(JSContext* c, JSValueConst self, int argc, JSValue
     // add() on a classList object: append tokens to the owner's class attribute.
     auto* rt = JsCompatRuntime::fromContext(c);
     if (!rt) return JS_ThrowInternalError(c, "classList: unknown runtime context");
-    JSValue idxVal = JS_GetPropertyStr(c, self, "__ownerIdx");
-    uint32_t idx = 0;
-    if (JS_ToUint32(c, &idx, idxVal) != 0 || idx >= rt->impl()->classListOwners.size()) {
-        JS_FreeValue(c, idxVal);
-        return JS_ThrowTypeError(c, "classList: owner index out of range");
+    JSValue owner = JS_GetPropertyStr(c, self, "__owner");
+    if (!JS_IsObject(owner)) {
+        JS_FreeValue(c, owner);
+        return JS_ThrowTypeError(c, "classList has no owner");
     }
-    JS_FreeValue(c, idxVal);
-    JSValue owner = JS_DupValue(c, rt->impl()->classListOwners[idx]);
     for (int n = 0; n < argc; ++n) {
         const char* token = JS_ToCString(c, argv[n]);
         if (token) {
@@ -505,10 +603,8 @@ static JSValue bpMakeClassList(JSContext* ctx, JSValueConst owner) {
     JS_SetPropertyStr(ctx, list, "remove", JS_NewCFunction(ctx, bpClassListNoop, "remove", 0));
     JS_SetPropertyStr(ctx, list, "contains", JS_NewCFunction(ctx, bpClassListContains, "contains", 0));
     JS_SetPropertyStr(ctx, list, "toggle", JS_NewCFunction(ctx, bpClassListNoop, "toggle", 0));
-    auto* rt = JsCompatRuntime::fromContext(ctx);
-    const uint32_t idx = static_cast<uint32_t>(rt->impl()->classListOwners.size());
-    rt->impl()->classListOwners.push_back(JS_DupValue(ctx, owner));
-    JS_SetPropertyStr(ctx, list, "__ownerIdx", JS_NewInt32(ctx, static_cast<int32_t>(idx)));
+    // Keep ownership inside QuickJS so detached subtrees can be collected.
+    JS_DefinePropertyValueStr(ctx, list, "__owner", JS_DupValue(ctx, owner), 0);
     return list;
 }
 
@@ -1284,6 +1380,25 @@ bool JsCompatRuntime::paintCompositorSurface(std::vector<uint8_t>& out, int& wid
             return true;
         }
     }
+    // Keep sprite and unstyled plugin costs independent of the CSS engine.
+    const panel::Value document(i->context, JS_GetPropertyStr(i->context, i->global, "document"));
+    if (JS_IsObject(i->panelLayout) || document.get("head").get("childNodes").get("length").u32()) {
+        i->budget(50);
+        if (JS_IsUndefined(i->panelLayout)) {
+            i->panelLayout = JS_Eval(i->context, panel::layout, sizeof(panel::layout) - 1,
+                "<panel-layout>", JS_EVAL_TYPE_GLOBAL);
+        }
+        const bool painted = JS_IsObject(i->panelLayout) &&
+            panel::paint(i->context, i->panelLayout, i->availableWidth, i->snapshot.cover.get(), out, width, height, i->hitRegions);
+        if (JS_HasException(i->context)) {
+            panel::Value error(i->context, JS_GetException(i->context));
+            const char* message = JS_ToCString(i->context, error.v);
+            lastError_ = L"Panel layout failed: " + narrowToWide(message ? message : "unknown");
+            if (message) JS_FreeCString(i->context, message);
+            return false;
+        }
+        return painted;
+    }
     JSValue doc = JS_GetPropertyStr(i->context, i->global, "document");
     if (JS_IsException(doc)) { JS_FreeValue(i->context, doc); return false; }
     JSValue body = JS_GetPropertyStr(i->context, doc, "body");
@@ -1503,6 +1618,7 @@ void JsCompatRuntime::tick() {
         }
     }
     i->budget(50);
+    i->processPointer();
     deliverMedia();
     // Drain microtasks (React 19 uses queueMicrotask for scheduling)
     for (int iter = 0; iter < 1000; ++iter) {
@@ -1617,6 +1733,30 @@ void JsCompatRuntime::tick() {
         JS_FreeValue(i->context, returned);
     }
     if (nativePanel_) {
+        RECT account{};
+        DWORD clientPid{};
+        GetWindowThreadProcessId(client, &clientPid);
+        bool needsAccount = false;
+        if (clientPid != GetCurrentProcessId()) {
+            const panel::Value doc(i->context, JS_GetPropertyStr(i->context, i->global, "document"));
+            auto root = doc.get("body").get("childNodes").at(0);
+            needsAccount = JS_IsObject(root.v) && root.get("slot").text() == "accountPanel" &&
+                root.get("childNodes").get("length").u32() != 0;
+        }
+        if (needsAccount) {
+            if (!i->anchor || !i->anchor->owns(client, clientPid))
+                i->anchor = std::make_unique<panel::AccountAnchor>(client, clientPid);
+            if (!i->anchor->read(bounds, account)) {
+                i->hideLayer();
+                i->panelDirty = true;
+                return;
+            }
+        } else i->anchor.reset();
+        const int available = needsAccount ? account.right - account.left : 320;
+        if (i->availableWidth != available) {
+            i->availableWidth = available;
+            i->panelDirty = true;
+        }
         // Without executed JS or a resize the previous bitmap is still current.
         // Movement and visibility changes only reposition the native window.
         bool changed = false;
@@ -1632,9 +1772,10 @@ void JsCompatRuntime::tick() {
                 i->lastSurfaceBuf.clear();
                 return;
             }
-            if (i->layerWidth != w || i->layerHeight != h) {
+            const bool interactive = !i->hitRegions.empty();
+            if (i->layerWidth != w || i->layerHeight != h || i->acceptsInput != interactive) {
                 i->clearLayer();
-                if (!i->createLayer(w, h, L"BetterPhoenix.Panel")) {
+                if (!i->createLayer(w, h, L"BetterPhoenix.Panel", interactive)) {
                     lastError_ = L"Could not create the plugin panel.";
                     i->panelDirty = true;
                     return;
@@ -1642,15 +1783,18 @@ void JsCompatRuntime::tick() {
                 changed = true;
             }
             if (changed || next != i->lastSurfaceBuf) {
-                // The text rasterizer produces fully opaque or transparent pixels.
+                // The layered window expects premultiplied BGRA.
                 std::memcpy(i->pixels, next.data(), next.size());
                 i->lastSurfaceBuf.swap(next);
                 changed = true;
             }
         }
         if (i->overlay) {
-            const POINT target{origin.x + std::min(i->surfaceX, width - i->layerWidth),
-                               origin.y + std::min(i->surfaceY, height - i->layerHeight)};
+            if (needsAccount && account.top < i->layerHeight) { i->hideLayer(); return; }
+            const POINT target = needsAccount ?
+                POINT{origin.x + account.left, origin.y + account.top - i->layerHeight} :
+                POINT{origin.x + std::min(i->surfaceX, width - i->layerWidth),
+                      origin.y + std::min(i->surfaceY, height - i->layerHeight)};
             if (!i->presentLayer(client, target, changed)) {
                 i->lastSurfaceBuf.clear();
                 i->panelDirty = true;
@@ -1774,9 +1918,11 @@ void JsCompatRuntime::stop() {
         JS_FreeValue(i->context, i->mouseCallback);
         JS_FreeValue(i->context, i->element);
         JS_FreeValue(i->context, i->style);
-        for (size_t ci = 0; ci < i->classListOwners.size(); ++ci) JS_FreeValue(i->context, i->classListOwners[ci]);
-        i->classListOwners.clear();
         JS_FreeValue(i->context, i->lifecycle);
+        i->anchor.reset();
+        i->hitRegions.clear();
+        JS_FreeValue(i->context, i->panelLayout);
+        i->panelLayout = JS_UNDEFINED;
         JS_FreeValue(i->context, i->global);
         i->mouseCallback = JS_UNDEFINED;
         i->element = JS_UNDEFINED;

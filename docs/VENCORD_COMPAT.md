@@ -14,7 +14,7 @@ Must exit 0 with:
 - `isolated-plugin-surface` verifies two concurrent fake-window runtimes, exact pixels, sequence numbers, stale-output rejection and cleanup.
 - `plugin-pixel-readback-warp` checks atlas clipping, BGRA ordering, state restoration and channel retirement. The hardware test is recorded separately when a GPU is available.
 - `verify-vencord-fixtures` compares each bundle's recorded source hashes with the complete adjacent upstream folder. This detects stale inputs. Rebuild and compare the generated files to check the bundle itself.
-- `test-spotify-js-live-adapter` exercises the original SpotifyControls React component, imported CSS, SVG buttons, state changes, actions and teardown in QuickJS. The test injects events into the tree.
+- `test-spotify-js-live-adapter` checks the original React component, the five rasterized SVGs, title, artist, both times, progress track and hit-tested Pause control. A live stylesheet edit must recolor the native pause icon. It also checks callbacks and layer retirement.
 - `test-spotify-crack-js-live-adapter` must report `PASS unsupported-webpack-patches`. This checks that the host rejects the package and gives it no compatibility credit.
 
 Run `npm run check`, `npm run docs:check` and `npm test` as well.
@@ -41,7 +41,13 @@ $bundle = (Resolve-Path plugins/spotify-controls-js/bundle/spotify-controls-js-b
 ./build/native/verify-dist2/music-tests.exe --live $bundle
 ```
 
-The live probe publishes its own silent Windows media session and checks metadata, cover art, pause, seek, play and cleanup. It calls the original component handlers programmatically. The account row is a test mount. Layout, CSS paint, pointer input, visual parity and a live Spotify session still need separate verification. The portable app excludes these two development bundles.
+The live probe publishes its own silent Windows media session and checks metadata, cover pixels, pause, seek, play and cleanup. It sends Windows mouse messages through native hit testing on an isolated test window. The 120-second fixture must pause, seek to 30 seconds and resume. These checks do not exercise a Spotify account. The portable app excludes the two development bundles.
+
+### Placement in Phoenix
+
+For an external client, the shared `accountPanel` slot uses Windows UI Automation to locate a single bottom-left group containing User Settings, microphone and deafen controls. The resolver understands English labels. The panel follows the group's width, sits above its upper edge and hides if the group is missing, ambiguous or stale. The lookup runs on a separate thread while the slot has content.
+
+This is a layered window. It can cover the bottom of the sidebar because Phoenix has not allocated layout space for the plugin. Verify different display scales, locales, expanded covers and resizing before treating placement as equivalent to the original.
 
 ## QuickJS reference-counting rules (the bug that bit us)
 
@@ -69,7 +75,7 @@ Other API notes that cost time:
 - `JS_ExecutePendingJob(rt, &ctx)` sets `*pctx = NULL` when the job list is
   empty. Never pass `&i->context` directly — copy to a local first.
 - `stop()` must keep its explicit frees (windowListeners, timers, raf, mouse,
-  element, style, classListOwners, lifecycle, global). Skipping them trips
+  element, style, panel layout, lifecycle, global). Skipping them trips
   `assert(list_empty(&rt->gc_obj_list))` in `JS_FreeRuntime`.
 - `JS_TAG_OBJECT == -1`; all refcounted tags are negative.
 - Debug prints must go to **stderr** — stdout is buffered and lost when the
@@ -80,7 +86,7 @@ Other API notes that cost time:
 
 ## Native layers
 
-The manager displays noninteractive visuals in passive, client-bound Windows layers. Sprite packages reuse a 32 × 32 bitmap. Text packages with the overlay capability use 320-pixel-wide rows. The host skips painting when no JavaScript ran and the viewport stayed the same. A changed row only updates the displayed bitmap when pixels differ. Disabling a package destroys its layer. Neither path sends animation frames to disk.
+Sprites and unstyled text remain passive Windows layers. For documents with stylesheets, the shared renderer handles a subset of CSS variables, selectors, flex rows and columns, spacing, positioning, text and colors. It supports local media cover art, range controls and filled SVG paths using M, L, H, V, C, S and Z commands. Only hit-tested controls receive pointer events. CSS transitions, arbitrary image URLs, full browser layout, keyboard navigation and drag gestures remain incomplete. No browser engine ships with the app.
 
 Text layout is limited to 2,048 nodes, 48 levels and 2,048 pixels of height. Oversized panels are hidden when they cannot fit the window. Multiple text panels share a fixed origin and can overlap. The [live checks](IMPLEMENTATION_STATUS.md) cover Oneko and the [Local clock](LOCAL_PLUGINS.md) fixture.
 

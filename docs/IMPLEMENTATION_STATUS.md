@@ -35,7 +35,8 @@ The first file-based clock test required a manual redraw to appear and left 52 s
 ## Original plugin evidence
 
 - On Phoenix 2.0.101321 at 96 DPI, a portable session showed Oneko at two positions near the window controls and Friends. Both frames belonged to the same JS worker. The installed engine and GIF matched the repo files byte for byte. The full Vencord wrapper remains unverified.
-- [SpotifyControls checks](VENCORD_COMPAT.md#reproduce-the-development-fixtures) run the six unchanged upstream files through the shared React renderer in QuickJS. The component emitted five SVG buttons and switched between Play and Pause. The separate Windows probe verified media actions with an owned silent player. Neither test checks final pixels in Phoenix.
+- [SpotifyControls checks](VENCORD_COMPAT.md#reproduce-the-development-fixtures) use the original six upstream files. The native test checks text, cover art, five SVG icons, the timeline, timestamps and Windows mouse input. A second test changed the Pause icon color via CSS.
+- In a separate live run against Phoenix 2.0.101321 at 96 DPI, Windows reported the account group at (6, 967) with size 317 × 58. The panel occupied (6, 812) through (323, 967). The original controls paused an owned silent player, sought to 0:30 of 2:00 and resumed. The layer disappeared after the session ended. This was a development probe with test artwork. Actual Spotify playback, pixel parity against the reference, integration into the sidebar layout, other locales and other scales remain open.
 - SpotifyCrack is unsupported. Its Webpack patches have no corresponding target in this host.
 
 ## Preliminary idle comparison

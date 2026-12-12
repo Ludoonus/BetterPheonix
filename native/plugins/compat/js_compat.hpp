@@ -66,7 +66,7 @@ public:
     // Invokes lifecycle.start / lifecycle.stop. Returns false with lastError
     // set when the callback threw; the runtime stays usable.
     bool invokeLifecycle(const char* which);
-    // Passive text rows for packages granted the overlay capability.
+    // Native text or styled panels for packages granted the overlay capability.
     void enableNativePanel() { nativePanel_ = true; }
     // D3D11 compositor channel: when set, every tick publishes the plugin
     // DOM tree as raw BGRA (plugin-surface.bgra) + metadata

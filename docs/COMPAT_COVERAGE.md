@@ -2,7 +2,7 @@
 
 The native manager runs a limited set of JavaScript packages in QuickJS-NG. It can load the bundled Oneko script and [local packages](LOCAL_PLUGINS.md). The host uses passive Windows layers for sprites and text panels. The separate D3D11 test channel remains available for probes. Renderer tests check D3D11 output in isolation. The [live verification record](IMPLEMENTATION_STATUS.md) distinguishes that evidence from visible behavior in Phoenix.
 
-The [SpotifyControls fixture](VENCORD_COMPAT.md) exercises the original React component and a test-owned Windows media session. The account row, final pixels, real pointer events and Spotify service integration remain unverified. SpotifyCrack is unsupported.
+The [SpotifyControls fixture](VENCORD_COMPAT.md) renders the original React component and CSS through the shared native layer. [Placement and playback tests](IMPLEMENTATION_STATUS.md) covered one Phoenix build and a silent Windows player. Exact visual parity, an allocated sidebar slot, full pointer interaction and Spotify integration remain unverified. SpotifyCrack is unsupported.
 
 See [VENCORD_COMPAT.md](VENCORD_COMPAT.md) for the QuickJS refcounting rules,
 the DOM painter contract, and the verification gates.

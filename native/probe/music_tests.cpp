@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "../plugins/music.hpp"
 #include "../plugins/compat/js_compat.hpp"
+#include "../plugins/compat/player_frame_test.hpp"
 #include <shobjidl.h>
 #include <winrt/base.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -93,7 +94,16 @@ void live(const std::filesystem::path& bundle) {
     auto service = std::make_shared<Player>(nullptr);
     auto& provider = *service;
     provider.select(id);
-    bp::compat::JsCompatRuntime runtime(nullptr, {}, bundle);
+    struct OwnedWindow {
+        HWND handle = CreateWindowExW(WS_EX_TOOLWINDOW, L"Static", L"Native media test", WS_POPUP,
+            -32000, -32000, 640, 600, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        ~OwnedWindow() { if (handle) DestroyWindow(handle); }
+    } client;
+    check(client.handle != nullptr, "Creating test window");
+    ShowWindow(client.handle, SW_SHOWNOACTIVATE);
+    const HWND window = client.handle;
+    bp::compat::JsCompatRuntime runtime(window, {}, bundle);
+    runtime.enableNativePanel();
     check(runtime.start() && runtime.hasLifecycle(), "Loading the original plugin");
     runtime.connectMedia(service, true);
     check(runtime.invokeLifecycle("start"), "Starting the original component");
@@ -107,29 +117,29 @@ void live(const std::filesystem::path& bundle) {
     runtime.tick();
     check(runtime.debugRun(R"JS(
         globalThis.nodes = (n = document.body) => [n, ...(n.childNodes || []).flatMap(nodes)];
-        globalThis.press = name => VencordHost.event(nodes().find(n => n.tagName === "SVG" &&
-            n.props["aria-label"] === name).parentNode, "onClick", {});
         nodes().some(n => n.textContent === "BetterPhoenix silent test") &&
             nodes().some(n => n.textContent === "Local fixture") &&
-            nodes().some(n => n.props?.src === "betterphoenix:media/cover") && press("pause")
+            nodes().some(n => n.props?.src === "betterphoenix:media/cover")
     )JS") == "true", "Original component metadata and pause");
+    check(bp::test::checkPlayerFrame(runtime, true), "Native cover, text, track and SVG pixels");
+    check(bp::test::clickPanel(runtime, window, 160, 127), "Pause hit test");
     until([&]{ return actual.PlaybackState() == Playback::Paused && provider.state().supports(Action::play); }, "Pause readback");
     check(!provider.request(playing, Action::pause), "Stale action");
     runtime.tick();
-    check(runtime.debugRun(R"JS(VencordHost.event(nodes().find(n => n.props?.type === "range"), "onChange", 32000))JS")
-          == "true", "Original seek bar");
+    check(bp::test::clickPanel(runtime, window, 86, 80), "Native seek bar at 25 percent");
     runtime.tick(); runtime.tick();
-    until([&]{ return actual.Position().count() / 10000 == 32000 && !provider.state().pending; }, "Seek readback");
+    until([&]{ return actual.Position().count() / 10000 == 30000 && !provider.state().pending; }, "Seek readback");
     runtime.tick();
-    check(runtime.debugRun("press('play')") == "true", "Original play button");
+    check(bp::test::clickPanel(runtime, window, 160, 127), "Original play button");
     until([&]{ return actual.PlaybackState() == Playback::Playing && provider.state().playing; }, "Play readback");
     fixture.Close();
     until([&]{ return provider.state().source.empty() && provider.state().title.empty() && !provider.state().cover && !provider.state().capabilities; }, "Retired session still visible");
     runtime.tick();
     check(runtime.debugRun("nodes().every(n => n.id !== 'vc-spotify-player')") == "true", "Original player remained after retirement");
+    check(!bp::test::panelFor(window), "Retired player still visible");
     check(runtime.invokeLifecycle("stop"), "Original plugin cleanup");
     check(runtime.debugRun("document.body.childNodes.length === 0 && document.head.childNodes.length === 0") == "true", "Leaked nodes or styles");
-    std::puts("PASS music-live original-component owned-silent-session metadata cover pause seek play retirement cleanup");
+    std::puts("PASS music-live original-component owned-silent-session metadata cover pause seek play retirement cleanup pixels native-input");
 }
 }
 

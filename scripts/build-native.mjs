@@ -393,7 +393,7 @@ async function build(config) {
           await fs.copyFile(path.join(project, 'plugins', 'spotify-controls-js', rel), target);
         }
         const spotifyLive = await run('test-spotify-js-live-adapter', spotifyLiveTests, [path.join(stage, 'spotify-js-live-workspace')], [0], 60000);
-        if (!spotifyLive.stdout.includes('PASS spotify-js-live original-tree css svg events retirement')) throw new Error('Spotify JS live adapter did not report PASS; inspect the retained log.');
+        if (!spotifyLive.stdout.includes('PASS spotify-js-live original-tree css svg events retirement pixels native-input')) throw new Error('Spotify JS live adapter did not report PASS; inspect the retained log.');
         receipt.checks.push({ name: 'spotify-js-live-adapter', passed: true, metrics: spotifyLive.stdout.trim() });
         // A patch-only package must report that the requested Webpack target is unavailable.
         const crackWorkspace = await safeDirectory(stage, path.join(stage, 'spotify-crack-live-workspace', 'plugins', 'spotify-crack-js'));

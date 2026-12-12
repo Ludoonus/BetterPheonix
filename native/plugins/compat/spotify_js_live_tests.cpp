@@ -6,6 +6,7 @@
 // gate; metrics are printed, never faked.
 #include "../host.hpp"
 #include "js_compat.hpp"
+#include "player_frame_test.hpp"
 #include <objbase.h>
 #include <psapi.h>
 #include <cstdio>
@@ -126,7 +127,49 @@ int main(int argc, char** argv) {
             nodes().filter(n => n.tagName === "PATH" && n.props.d?.length > 30).length !== 5 ||
             !nodes().some(n => n.props?.type === "range" && n.props.value === 12000 && n.props.max === 180000))
             return "missing original controls";
-        click("pause"); click("previous"); click("next"); click("repeat"); click("shuffle");
+        globalThis.fixture = { host, state, click, find, icons, actions, nodes };
+        return true;
+    })())JS");
+    if (contract != "true") {
+        std::printf("FAIL original component: %.220s\n", contract.c_str());
+        host.stopAll(); DestroyWindow(client); CoUninitialize();
+        return 1;
+    }
+    runtime->tick();
+    if (!bp::test::checkPlayerFrame(*runtime, false) ||
+        !bp::test::clickPanel(*runtime, client, 160, 127)) {
+        std::puts("FAIL original component native pixels or input");
+        host.stopAll(); DestroyWindow(client); CoUninitialize();
+        return 1;
+    }
+    // Mutating a runtime stylesheet must change the native pixels without
+    // replacing the component, changing its SVG path, or rebuilding a bundle.
+    const auto css = runtime->debugRun(R"JS((() => {
+        const style = document.createElement("style");
+        style.textContent = ".vc-spotify-button-icon { color: #ff00ee }";
+        document.head.appendChild(style);
+        globalThis.fixture.style = style;
+        return true;
+    })())JS");
+    std::vector<uint8_t> tinted;
+    int width = 0, height = 0, accents = 0;
+    if (css == "true" && runtime->paintCompositorSurface(tinted, width, height) &&
+        width == 320 && height == 155 && tinted.size() == 320u*155*4) {
+        for (int y = 115; y < 139; ++y) for (int x = 148; x < 172; ++x) {
+            const auto p = &tinted[4*(320*y+x)];
+            if (p[2] > 200 && p[1] < 40 && p[0] > 190) ++accents;
+        }
+    }
+    if (accents < 25) {
+        std::puts("FAIL CSS edit did not recolor the original pause paths");
+        host.stopAll(); DestroyWindow(client); CoUninitialize();
+        return 1;
+    }
+    const auto events = runtime->debugRun(R"JS((() => {
+        const {host, state, click, find, icons, actions, nodes} = globalThis.fixture;
+        document.head.removeChild(globalThis.fixture.style);
+        delete globalThis.fixture;
+        click("previous"); click("next"); click("repeat"); click("shuffle");
         host.dispatch({ ...state, isPlaying: false, actual_repeat: "track", shuffle: true });
         if (icons() !== "shuffle,previous,play,next,repeat" ||
             !nodes().some(n => n.className?.includes("vc-spotify-shuffle-on"))) return "state update failed";
@@ -138,8 +181,14 @@ int main(int argc, char** argv) {
         host.dispatch({ ...state, track: null, device: null });
         return !find("vc-spotify-player") && document.head.childNodes.some(n => n.textContent.includes("#vc-spotify-player {"));
     })())JS");
-    if (contract != "true") {
-        std::printf("FAIL original component: %.220s\n", contract.c_str());
+    if (events != "true") {
+        std::printf("FAIL original component events: %.220s\n", events.c_str());
+        host.stopAll(); DestroyWindow(client); CoUninitialize();
+        return 1;
+    }
+    runtime->tick();
+    if (bp::test::panelFor(client)) {
+        std::puts("FAIL player layer survived retirement");
         host.stopAll(); DestroyWindow(client); CoUninitialize();
         return 1;
     }
@@ -152,7 +201,7 @@ int main(int argc, char** argv) {
     DestroyWindow(client);
     CoUninitialize();
 
-    std::printf("PASS spotify-js-live original-tree css svg events retirement cpu_ms=%llu mem_baseline_kb=%llu mem_after_start_kb=%llu "
+    std::printf("PASS spotify-js-live original-tree css svg events retirement pixels native-input cpu_ms=%llu mem_baseline_kb=%llu mem_after_start_kb=%llu "
                 "mem_steady_kb=%llu mem_after_stop_kb=%llu (single-instant working-set samples)\n",
         cpuAfter - cpuBefore, memBaseline, memAfterStart, memSteady, memAfterStop);
     return 0;
