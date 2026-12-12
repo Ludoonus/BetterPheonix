@@ -165,6 +165,7 @@ int main(int argc, char** argv) {
             if (!globalThis.document) throw Error("Importer ran the plugin");
             export default definePlugin({
                 name: "SourceSample",
+                PanelWrapper() { throw Error("No placement declared"); },
                 start() { globalThis.localValue = value; },
                 stop() { delete globalThis.localValue; }
             });
@@ -190,6 +191,91 @@ int main(int argc, char** argv) {
             if (!rejected || bp::fs::exists(workspace / L"plugins/vc-Unsupported.vencord.js")) return 1;
         }
         std::puts("PASS source-graph independent local-only duplicate rejection cached-modules");
+    }
+
+    // Exercise BetterDiscord without importing any Vencord plugin or media.
+    {
+        const auto source = workspace / L"Counter.plugin.js";
+        std::ofstream(source) << R"JS(/** @name Counter */
+        module.exports = {
+            start() {
+                const api = new BdApi("Counter");
+                const { React, ReactDOM, DOM } = api;
+                if (React !== BdApi.React || ReactDOM !== BdApi.Webpack.getByKeys("createRoot") ||
+                    api.Webpack.getByKeys("unknownModule") !== undefined)
+                    throw Error("Incorrect module resolution");
+                const el = DOM.createElement("div", {id:"counter-root"});
+                const portal = document.createElement("div");
+                const tmp = document.createElement("div");
+                document.body.append(el, tmp, portal);
+                el.appendChild(tmp);
+                document.body.insertBefore(tmp, el);
+                tmp.classList.add("example");
+                if (!tmp.isConnected || tmp.nextSibling !== el || el.contains(tmp) ||
+                    document.querySelector(".example") !== tmp) throw Error("Incorrect node move");
+                let errors = 0;
+                try { tmp.appendChild(document.body); } catch { errors++; }
+                try { el.removeChild(tmp); } catch { errors++; }
+                tmp.remove();
+                if (tmp.isConnected || errors !== 2) throw Error("Incorrect tree validation");
+                fetch("https://invalid.example/resource").catch(() => globalThis.offline = true);
+                DOM.addStyle(".counter{height:4px}");
+                DOM.addStyle(".counter{height:38px;background:#123456}.active{background:#aabbcc}.portal{height:22px;background:#334455}");
+                BdApi.DOM.addStyle("temporary", ".counter{display:none}");
+                BdApi.DOM.removeStyle("temporary");
+                const h = React.createElement;
+                globalThis.cleanups = 0;
+                function Counter({label}) {
+                    const [n, set] = React.useState(0);
+                    React.useEffect(() => () => { globalThis.cleanups++; }, []);
+                    return h(React.Fragment, null,
+                        h("button", {className:n ? "counter active" : "counter",onClick:()=>set(n+1)}, label+n),
+                        ReactDOM.createPortal(h("div", {className:"portal"}, String(n)), portal));
+                }
+                const root = ReactDOM.createRoot(el);
+                globalThis.rerender = label => root.render(h(Counter,{label}));
+                globalThis.unmount = () => root.unmount();
+                rerender("Count ");
+            },
+            stop() {} // Deliberately leave a live root and style for host cleanup.
+        };
+        )JS";
+        ShowWindow(client, SW_SHOWNOACTIVATE);
+        bp::compat::JsCompatRuntime probe(client, {}, source);
+        probe.enableNativePanel();
+        if (!probe.start() || !probe.invokeLifecycle("start")) {
+            std::printf("FAIL React start: %ls / %ls\n",probe.error().c_str(),probe.lastError().c_str()); return 1;
+        }
+        probe.tick();
+        const auto pixels = [&](int blue) {
+            std::vector<uint8_t> image;
+            int w{}, h{};
+            if (!probe.paintCompositorSurface(image,w,h) || w!=320 || h!=60) {
+                std::printf("FAIL React surface %dx%d: %ls\n",w,h,probe.lastError().c_str()); return false;
+            }
+            return image[4*(320*8+295)]==blue && image[4*(320*48+295)]==0x55;
+        };
+        const auto state = [&] {
+            return probe.debugRun("[document.querySelector('.counter')?.textContent,document.querySelector('.portal')?.textContent,"
+                "document.head.childNodes.length,cleanups,typeof VencordHost,globalThis.offline].join('|')");
+        };
+        if (state()!="Count 0|0|1|0|undefined|true" || !pixels(0x56) ||
+            !bp::test::clickPanel(probe,client,12,15) ||
+            state()!="Count 1|1|1|0|undefined|true" || !pixels(0xcc)) {
+            std::printf("FAIL React input or CSS: %s\n",state().c_str()); return 1;
+        }
+        probe.debugRun("rerender('Value ')");
+        if (state()!="Value 1|1|1|0|undefined|true" ||
+            probe.debugRun("unmount();unmount();cleanups")!="1" ||
+            probe.debugRun("document.querySelector('.portal') === null")!="true" ||
+            !probe.invokeLifecycle("stop") || !probe.invokeLifecycle("start") ||
+            !probe.invokeLifecycle("stop") ||
+            probe.debugRun("cleanups===1 && !document.head.firstChild && !document.querySelector('.counter') && !document.querySelector('.portal')")!="true") {
+            std::puts("FAIL React cleanup or update"); return 1;
+        }
+        probe.stop();
+        ShowWindow(client,SW_HIDE);
+        std::puts("PASS betterdiscord-react native-click state CSS portal rerender effect-cleanup");
     }
 
     // An independent BetterDiscord plugin declares menu items using its

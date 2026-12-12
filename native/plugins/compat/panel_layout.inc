@@ -281,6 +281,7 @@ R"panel((() => {
         const prop=context?"onContextMenu":range?"onChange":"onClick";
         if(typeof p[prop]==="function") {
             if(globalThis.VencordHost?.event) return VencordHost.event(node,prop,value);
+            if(document.commitEvent) return document.commitEvent(node,prop,value);
             p[prop](value);
         } else {
             node[prop.toLowerCase()]?.(value);

@@ -134,8 +134,8 @@ PluginInfo scriptInfo(const fs::path& file) {
         info.status = L"Missing or invalid @name";
         return info;
     }
-    const auto sprite = field("@sprite ");
-    if (vencord::generated(file) && vencord::registeredSprite(sprite)) {
+    const auto sprite = vencord::generated(file) ? field("@sprite ") : vencord::cachedSprite(header);
+    if (!sprite.empty() && vencord::registeredSprite(sprite)) {
         const auto cache = info.directory.parent_path() / L".local" / L"bundled";
         info.spriteFile = cache / sprite;
         if (!fs::is_regular_file(info.spriteFile)) info.spriteFile = info.directory / sprite;

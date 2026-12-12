@@ -369,11 +369,16 @@ async function build(config) {
         }
         // Second, distinct source proving two runtimes never cross-mutate.
         const marker = path.join(liveWorkspace, '..', '..', 'marker.js'); await safeFile(stage, marker);
-        await fs.writeFile(marker, '(function(){var el=document.createElement("div");el.style.backgroundPosition="-96px -96px";window.requestAnimationFrame(function(){});})();\n');
-        const live = await run('test-oneko-js-live-adapter', liveTests, [path.join(stage, 'oneko-js-live-workspace'), path.join(project, 'tests', 'fixtures', 'bd-package', 'ts-fixture', 'index.ts')], [0], 60000);
+        await fs.writeFile(marker, '(function(){document.createElement("div").style.backgroundPosition="0px 0px";var el=document.createElement("div");el.style.backgroundPosition="-96px -96px";document.body.appendChild(el);window.requestAnimationFrame(function(){});})();\n');
+        const bdOneko = path.join(project, 'tests', 'fixtures', 'oneko-betterdiscord', 'oneko.plugin.js');
+        if (createHash('sha256').update(await fs.readFile(bdOneko)).digest('hex') !== '15763a12a7b843aac424741223712f87190a8a93b030fef6ae3dd07d7932cc38')
+          throw Error('The pinned BetterDiscord Oneko plugin changed.');
+        const live = await run('test-oneko-js-live-adapter', liveTests, [path.join(stage, 'oneko-js-live-workspace'), path.join(project, 'tests', 'fixtures', 'bd-package', 'ts-fixture', 'index.ts'), bdOneko], [0], 60000);
         if (!live.stdout.includes('PASS oneko-original-wrapper offline-fetch sprite stop reload'))
           throw new Error('Original Vencord wrapper did not run from the local source.');
-        receipt.checks.push({ name: 'oneko-original-wrapper', passed: true });
+        if (!live.stdout.includes('PASS betterdiscord-oneko unmodified offline-fetch pixels lazy-react stop reload'))
+          throw Error('Original BetterDiscord wrapper did not pass its offline lifecycle checks.');
+        receipt.checks.push({ name: 'oneko-original-wrapper', passed: true, wrappers: ['Vencord','BetterDiscord'] });
         if (!live.stdout.includes('PASS oneko-js-live')) throw new Error('Oneko JS live adapter did not report PASS; inspect the retained log.');
         receipt.checks.push({ name: 'oneko-js-live-adapter', passed: true, metrics: live.stdout.trim() });
         // Retain the exact binary for post-run crash diagnosis (monitoring
@@ -439,6 +444,7 @@ async function build(config) {
         const bd = await run('test-bd-package-discovery', bdTests, [path.join(stage, 'bd-package-workspace')], [0], 60000);
         if (!bd.stdout.includes('PASS')) throw new Error('BD package discovery gate did not report PASS; inspect the retained log.');
         if (!bd.stdout.includes('PASS source-graph independent local-only duplicate rejection cached-modules') ||
+            !bd.stdout.includes('PASS betterdiscord-react native-click state CSS portal rerender effect-cleanup') ||
             !bd.stdout.includes('PASS independent BetterDiscord menu group disabled toggle callbacks hide stop') ||
             !bd.stdout.includes('PASS bd-package-discovery')) throw new Error('Incomplete package checks.');
         receipt.checks.push({ name: 'bd-package-discovery', passed: true, metrics: bd.stdout.trim() });

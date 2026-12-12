@@ -38,7 +38,7 @@ inline bool attachHost(std::string& script) {
     if (header.find(" * @betterphoenix-host ") != header.npos) {
         if (header.find(hostMarker) == header.npos) return false;
     } else if (!legacyHost(script)) return true;
-    script += hostCode();
+    script += hostCode() + "(true);";
     return true;
 }
 } // namespace bp::vencord

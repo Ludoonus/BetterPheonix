@@ -2,12 +2,8 @@
 // Runs inside the enabled plugin's worker. Dependencies can only come from
 // the staged module graph or the same host adapters used by fixture builds.
 import { hostImports } from "betterphoenix:imports";
-const resources = new Map(globalThis.__bpResources);
+// Discard resource copies produced by older importers. The worker serves pinned URLs.
 delete globalThis.__bpResources;
-globalThis.fetch = url => {
-    if (!resources.has(url)) throw Error("This resource is unavailable offline.");
-    return Promise.resolve({ ok: true, status: 200, text: async () => resources.get(url) });
-};
 const [entry, files] = globalThis.__bpSource;
 delete globalThis.__bpSource;
 const cache = new Map();

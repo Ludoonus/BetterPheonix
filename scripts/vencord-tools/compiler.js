@@ -82,7 +82,5 @@ globalThis.compilePlugin = function(entry) {
     // Each request must match an immutable cached URL. Never execute a
     // network response or copy unrelated files from the source directory.
     const assets = BP_RESOURCES.filter(resource => [...sources.values()].some(s => s.includes(resource.url)));
-    const texts = assets.filter(a => a.text).map(a => [a.url, a.text]);
-    return { name, media, sprite: assets.find(a => a.sprite)?.sprite ?? "",
-        body: "globalThis.__bpResources = " + JSON.stringify(texts) + ";\n" + body };
+    return { name, media, sprite: assets.find(a => a.sprite)?.sprite ?? "", body };
 };

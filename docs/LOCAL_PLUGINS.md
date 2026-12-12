@@ -45,7 +45,9 @@ Install only trusted plugins. During a panel click or menu selection, a plugin c
 4. Choose **Reload**. The count should increase. Choose **Disable** to stop it. Choose **Remove** to stop the script and move the installed copy to a backup. Saved settings stay in your profile.
 5. **Undo remove** restores the last script removed in this session, with its switch off. If the filename is taken, the manager leaves the existing file alone. For an older removal, use **Add plugin...** and select the backup under `data/.local/removed-plugins/`. Each removal keeps a separate copy.
 
-A single file needs a `/** ... */` metadata comment with `@name` in its first 8 KiB. Keep the name stable and unique. Include `@author` and `@version` for the list. Export an object or a class with `start()` and `stop()` using `module.exports`. See the example above for cleanup and a saved setting. Importing a file does not guarantee compatibility. Plugins that require Node, React, webpack, Discord modules, network access or TypeScript compilation need porting.
+A single file needs a `/** ... */` metadata comment with `@name` in its first 8 KiB. Keep the name stable and unique. Include `@author` and `@version` for the list. Export an object or a class with `start()` and `stop()` using `module.exports`. See the example above for cleanup and a saved setting. Importing a file does not guarantee compatibility. The [native renderer](VENCORD_COMPAT.md#betterdiscord-rendering) supports a subset of React, ReactDOM and plugin-owned elements. Node.js, Discord’s internal modules, arbitrary Webpack patches, general network access and compilation of BetterDiscord TypeScript files remain unavailable.
+
+To try an unchanged BetterDiscord plugin, disable the other Oneko copies first. Choose **Plugins → Add plugin...**, select [oneko.plugin.js](../tests/fixtures/oneko-betterdiscord/oneko.plugin.js), then select **OnekoPlugin → Enable**. This version uses a cached script and GIF. Choose **Disable** to remove the cat.
 
 ## Try a folder
 

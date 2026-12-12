@@ -8,5 +8,10 @@
     "url": "https://raw.githubusercontent.com/adryd325/oneko.js/14bab15a755d0e35cd4ae19c931d96d306f99f42/oneko.gif",
     "sha256": "f4c5688eb8ee6f22b08ab8df361222307dc6fe2d5bdcfa12582cea694707e66d",
     "sprite": "oneko-js/assets/oneko.gif"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/adryd325/oneko.js/8fa8a1864aa71cd7a794d58bc139e755e96a236c/oneko.js",
+    "sha256": "3aa0c41a413d00baea6943168bea41eb97c5e1871e7405a4e7aa9c7b6769291a",
+    "text": "oneko-8fa8a18.lines.json"
   }
 ]

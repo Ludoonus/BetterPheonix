@@ -486,7 +486,13 @@ const settings = definePluginSettings({
         isValid(value) { return value.length >= 4 || "At least four letters"; } }
 }).withPrivateSettings<{ unlocked: boolean }>();
 export default definePlugin({ name: "SettingsProbe", description: "Shared API test", settings,
-    PanelWrapper() {
+    patches: [{
+        find: "#{intl::USER_PROFILE_ACCOUNT_POPOUT_BUTTON_A11Y_LABEL}",
+        replacement: { match: /(AccountPanel),\{/, replace: "$self.Summary,{Wrapped:$1," }
+    }],
+    PanelWrapper() { throw Error("An undeclared method must never be rendered"); },
+    Summary({ Wrapped }) {
+        if (typeof Wrapped !== "function") throw Error("Missing declared component prop");
         const { greeting, mode, scale } = settings.use(["greeting", "mode", "scale"]);
         useEffect(() => { settings.store.headline = greeting + " " + mode + " " + scale; }, [greeting, mode, scale]);
         return null;

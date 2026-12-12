@@ -8,7 +8,29 @@ import plugin from "betterphoenix:entry";
 
 const host = globalThis.VencordHost;
 installMenus(host);
-const slots = new Map([["PanelWrapper", "accountPanel"]]);
+// A native surface takes the place of a known Discord component. Resolve
+// the wrapper and original-component prop from the plugin's declaration.
+const surfaces = new Map([
+    ["#{intl::USER_PROFILE_ACCOUNT_POPOUT_BUTTON_A11Y_LABEL}", "accountPanel"]
+]);
+function declaredMounts(plugin) {
+    const mounts = new Map();
+    for (const patch of plugin.patches ?? []) {
+        const slot = surfaces.get(patch.find);
+        if (!slot || patch.predicate?.() === false) continue;
+        for (const replacement of [patch.replacement].flat()) {
+            if (typeof replacement?.replace !== "string" || replacement.predicate?.() === false) continue;
+            const wrapper = /^\$self\.([$\w]+)\s*,\s*\{\s*([$\w]+)\s*:\s*\$1\s*,\s*$/.exec(replacement.replace);
+            if (!wrapper || !(replacement.match instanceof RegExp))
+                throw Error("Unsupported component wrapper for " + slot);
+            const [, method, prop] = wrapper;
+            if (!Object.hasOwn(plugin, method) || typeof plugin[method] !== "function" || mounts.has(slot))
+                throw Error("Missing or ambiguous component for " + slot);
+            mounts.set(slot, { component: plugin[method], prop });
+        }
+    }
+    return mounts;
+}
 const disposers = [];
 const originalSlot = () => null;
 host.name = plugin.name;
@@ -24,7 +46,8 @@ host.event = (node, prop, value) => {
 globalThis.module.exports = {
     editSettings: editor(plugin.settings, commit),
     start() {
-        if (plugin.patches?.length && !plugin.start && ![...slots.keys()].some(name => plugin[name]))
+        const mounts = declaredMounts(plugin);
+        if (plugin.patches?.length && !plugin.start && !mounts.size)
             throw new Error("No supported native mount for the requested webpack patches");
         if (globalThis.BetterPhoenixMedia) {
             const media = globalThis.BetterPhoenixMedia;
@@ -43,9 +66,8 @@ globalThis.module.exports = {
             disposers.push(() => { delete media.onChange; });
         }
         plugin.start?.();
-        for (const [name, slot] of slots) {
-            if (!plugin[name]) continue;
-            const dispose = mount(React.createElement(plugin[name], { VencordOriginal: originalSlot }));
+        for (const [slot, { component, prop }] of mounts) {
+            const dispose = mount(React.createElement(component, { [prop]: originalSlot }));
             disposers.push(dispose);
             document.body.childNodes.at(-1).slot = slot;
         }

@@ -166,11 +166,11 @@ int main(int argc, char** argv) {
     for (const auto& p : host.scan()) if (p.id == L"oneko-js") stoppedClean = !p.running;
     if (!stoppedClean) { std::printf("FAIL: cleanup (still running after stop)\n"); return 1; }
 
-    if (argc == 3) {
+    for (int arg=2; arg<argc; ++arg) {
         try {
-            const auto id = host.installScript(bp::fs::path(argv[2]));
+            const auto id = host.installScript(bp::fs::path(argv[arg]));
             host.scan();
-            if (id != L"oneko") throw std::runtime_error("Unexpected wrapper ID");
+            if (id != (arg==2 ? L"oneko" : L"OnekoPlugin")) throw std::runtime_error("Unexpected wrapper ID");
             for (int pass = 0; pass < 3; ++pass) {
                 if (!host.setEnabled(id, true)) {
                     std::printf("FAIL wrapper start: %ls\n", host.status(id).c_str()); return 1;
@@ -183,12 +183,25 @@ int main(int argc, char** argv) {
                 if (!wrapped->overlayVisible() || !wrapped->framesRendered() ||
                     wrapped->debugRun("document.getElementById('oneko')?.style.backgroundImage.includes('14bab15a755d0e35cd4ae19c931d96d306f99f42')") != "true")
                     throw std::runtime_error("Original wrapper did not show the pinned image");
+                std::vector<uint8_t> spritePixels;
+                int width{}, height{};
+                if (!wrapped->paintCompositorSurface(spritePixels,width,height) || width!=32 || height!=32 ||
+                    spritePixels.size()!=4096) throw std::runtime_error("No sprite surface");
+                int visible = 0;
+                for (size_t offset=3; offset<spritePixels.size(); offset+=4) if (spritePixels[offset]) ++visible;
+                if (!visible || visible==1024) throw std::runtime_error("Expected transparent sprite pixels");
+                if (arg==3 && wrapped->debugRun("typeof document.commitEvent + ':' + document.getElementById('oneko').style.zIndex")
+                    != "undefined:9999") throw std::runtime_error("Expected the BetterDiscord wrapper without React");
                 if (!wrapped->invokeLifecycle("stop") ||
                     wrapped->debugRun("document.getElementById('oneko') === null") != "true")
                     throw std::runtime_error("Wrapper left a connected sprite");
+                wrapped->tick();
+                if (wrapped->overlayVisible() || wrapped->paintCompositorSurface(spritePixels,width,height))
+                    throw std::runtime_error("Detached sprite remained visible");
                 if (!host.setEnabled(id, false)) throw std::runtime_error("Wrapper did not disable");
             }
-            std::puts("PASS oneko-original-wrapper offline-fetch sprite stop reload");
+            std::puts(arg==2 ? "PASS oneko-original-wrapper offline-fetch sprite stop reload"
+                              : "PASS betterdiscord-oneko unmodified offline-fetch pixels lazy-react stop reload");
         } catch (const std::exception& e) {
             std::printf("FAIL source wrapper: %s\n", e.what());
             return 1;

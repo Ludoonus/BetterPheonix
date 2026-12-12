@@ -134,9 +134,16 @@ struct JsCompatRuntime::Impl {
     std::vector<Frame> frames;
     JSValue mouseCallback = JS_UNDEFINED;
     std::vector<std::pair<std::string, JSValue>> windowListeners;
-    JSValue element = JS_UNDEFINED;
-    JSValue style = JS_UNDEFINED;
-    bool connected = false;
+    JSValue tree = JS_UNDEFINED;
+    panel::Value spriteStyle() {
+        budget(10);
+        JSValue style = JS_GetPropertyStr(context, tree, "spriteStyle");
+        if (JS_IsException(style)) {
+            JS_FreeValue(context, JS_GetException(context));
+            return {context, JS_UNDEFINED};
+        }
+        return {context, style};
+    }
     std::filesystem::path surfaceDir;
     std::string surfaceName = "plugin-surface";
     std::vector<uint8_t> lastSurfaceBuf;
@@ -404,6 +411,7 @@ struct JsCompatRuntime::Impl {
     // BD lifecycle: module.exports captured when it is an object with
     // function-typed start/stop members; retained beyond the eval scope.
     JSValue panelLayout = JS_UNDEFINED;
+    JSValue cleanup = JS_UNDEFINED;
     JSValue lifecycle = JS_UNDEFINED;
     bool hasLifecycle = false;
 };
@@ -418,7 +426,8 @@ unsigned long long JsCompatRuntime::tickCount() const { return impl_->ticks; }
 unsigned long long JsCompatRuntime::framesRendered() const { return impl_->framesRendered; }
 
 std::wstring JsCompatRuntime::styleValue(const char* key) const {
-    return readStyleString(impl_->context, impl_->style, key);
+    if (!impl_->context || !JS_IsObject(impl_->tree)) return {};
+    return readStyleString(impl_->context, impl_->spriteStyle().v, key);
 }
 
 bool JsCompatRuntime::overlayVisible() const {
@@ -480,175 +489,7 @@ static JSValue bpAddEventListener(JSContext* ctx, JSValueConst, int argc, JSValu
 }
 
 // ---------------------------------------------------------------------------
-// Mini-DOM: enough of the Element tree for React's reconciler to mount
-// unmodified plugin bundles. Elements are plain JS objects with nodeType=1,
-// a childNodes array and a parentNode back-reference; tree mutations go
-// through the C functions below. This is the shared adapter surface every
-// Vencord/BD plugin gets from the runtime — no per-plugin rewrites.
-// ---------------------------------------------------------------------------
-
-static JSValue bpElementAppendChild(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst* argv) {
-    if (argc < 1 || !JS_IsObject(argv[0])) return JS_ThrowTypeError(ctx, "appendChild expects a node");
-    JSValue child = JS_DupValue(ctx, argv[0]); // consumed by the childNodes array
-    JS_SetPropertyStr(ctx, child, "parentNode", JS_DupValue(ctx, thisVal));
-    JS_SetPropertyStr(ctx, child, "isConnected", JS_TRUE);
-    JSValue result = JS_DupValue(ctx, argv[0]); // fresh ref returned to the script
-    JSValue kids = JS_GetPropertyStr(ctx, thisVal, "childNodes");
-    JSValue lenVal = JS_GetPropertyStr(ctx, kids, "length");
-    uint32_t len = 0;
-    if (JS_ToUint32(ctx, &len, lenVal) == 0) JS_SetPropertyUint32(ctx, kids, len, child);
-    JS_FreeValue(ctx, lenVal);
-    JS_FreeValue(ctx, kids);
-    return result;
-}
-
-static JSValue bpElementInsertBefore(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst* argv) {
-    if (argc < 1 || !JS_IsObject(argv[0])) return JS_ThrowTypeError(ctx, "insertBefore expects a node");
-    JSValue child = JS_DupValue(ctx, argv[0]); // consumed by the childNodes array
-    JS_SetPropertyStr(ctx, child, "parentNode", JS_DupValue(ctx, thisVal));
-    JSValue result = JS_DupValue(ctx, argv[0]); // fresh ref returned to the script
-    JSValue kids = JS_GetPropertyStr(ctx, thisVal, "childNodes");
-    JSValue lenVal = JS_GetPropertyStr(ctx, kids, "length");
-    uint32_t len = 0;
-    JS_ToUint32(ctx, &len, lenVal);
-    JS_FreeValue(ctx, lenVal);
-    if (len >= 2048) {
-        JS_FreeValue(ctx, kids); JS_FreeValue(ctx, child); JS_FreeValue(ctx, result);
-        return JS_ThrowRangeError(ctx, "Too many children");
-    }
-    uint32_t idx = len;
-    if (argc >= 2 && JS_IsObject(argv[1])) {
-        for (uint32_t n = 0; n < len; ++n) {
-            JSValue cur = JS_GetPropertyUint32(ctx, kids, n);
-            const bool match = JS_VALUE_GET_TAG(cur) == JS_TAG_OBJECT &&
-                               JS_VALUE_GET_PTR(cur) == JS_VALUE_GET_PTR(argv[1]);
-            JS_FreeValue(ctx, cur);
-            if (match) { idx = n; break; }
-        }
-    }
-    // Shift before writing the new child so the existing sibling survives.
-    for (uint32_t n = len; n > idx; --n) {
-        JSValue moved = JS_GetPropertyUint32(ctx, kids, n - 1);
-        JS_SetPropertyUint32(ctx, kids, n, moved);
-    }
-    JS_SetPropertyUint32(ctx, kids, idx, child);
-    JS_FreeValue(ctx, kids);
-    return result;
-}
-
-static JSValue bpElementRemoveChild(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst* argv) {
-    if (argc < 1 || !JS_IsObject(argv[0])) return JS_ThrowTypeError(ctx, "removeChild expects a node");
-    JSValue child = JS_DupValue(ctx, argv[0]);
-    JSValue kids = JS_GetPropertyStr(ctx, thisVal, "childNodes");
-    JSValue lenVal = JS_GetPropertyStr(ctx, kids, "length");
-    uint32_t len = 0;
-    JS_ToUint32(ctx, &len, lenVal);
-    JS_FreeValue(ctx, lenVal);
-    if (len > 2048) {
-        JS_FreeValue(ctx, kids); JS_FreeValue(ctx, child);
-        return JS_ThrowRangeError(ctx, "Too many children");
-    }
-    for (uint32_t n = 0; n < len; ++n) {
-        JSValue cur = JS_GetPropertyUint32(ctx, kids, n);
-        const bool match = JS_VALUE_GET_TAG(cur) == JS_TAG_OBJECT &&
-                           JS_VALUE_GET_PTR(cur) == JS_VALUE_GET_PTR(argv[0]);
-        JS_FreeValue(ctx, cur);
-        if (match) {
-            for (uint32_t m = n; m + 1 < len; ++m) {
-                JSValue next = JS_GetPropertyUint32(ctx, kids, m + 1);
-                JS_SetPropertyUint32(ctx, kids, m, next);
-            }
-            JS_SetPropertyStr(ctx, kids, "length", JS_NewUint32(ctx, len - 1));
-            break;
-        }
-    }
-    JS_FreeValue(ctx, kids);
-    JS_SetPropertyStr(ctx, child, "parentNode", JS_NULL);
-    JS_SetPropertyStr(ctx, child, "isConnected", JS_FALSE);
-    JS_FreeValue(ctx, child);
-    return JS_DupValue(ctx, argv[0]);
-}
-
-static JSValue bpElementRemove(JSContext* ctx, JSValueConst node, int, JSValueConst*) {
-    auto parent = JS_GetPropertyStr(ctx, node, "parentNode");
-    if (JS_IsObject(parent)) {
-        JSValue arg = node;
-        auto removed = bpElementRemoveChild(ctx, parent, 1, &arg);
-        JS_FreeValue(ctx, parent);
-        if (JS_IsException(removed)) return removed;
-        JS_FreeValue(ctx, removed);
-    } else JS_FreeValue(ctx, parent);
-    return JS_UNDEFINED;
-}
-
-static JSValue bpElementSetAttribute(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst* argv) {
-    if (argc < 2) return JS_ThrowTypeError(ctx, "setAttribute expects (name, value)");
-    const char* name = JS_ToCString(ctx, argv[0]);
-    if (!name) return JS_EXCEPTION;
-    JS_SetPropertyStr(ctx, thisVal, name, JS_DupValue(ctx, argv[1]));
-    JS_FreeCString(ctx, name);
-    return JS_UNDEFINED;
-}
-
-static JSValue bpElementGetAttribute(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst* argv) {
-    if (argc < 1) return JS_NewString(ctx, "");
-    const char* name = JS_ToCString(ctx, argv[0]);
-    if (!name) return JS_EXCEPTION;
-    JSValue value = JS_GetPropertyStr(ctx, thisVal, name);
-    JS_FreeCString(ctx, name);
-    if (JS_IsUndefined(value)) {
-        JS_FreeValue(ctx, value);
-        return JS_NewString(ctx, "");
-    }
-    return value;
-}
-
-static JSValue bpElementAddEventListener(JSContext*, JSValueConst, int, JSValueConst*) { return JS_UNDEFINED; }
-static JSValue bpElementRemoveEventListener(JSContext*, JSValueConst, int, JSValueConst*) { return JS_UNDEFINED; }
-
-static JSValue bpElementContains(JSContext*, JSValueConst, int, JSValueConst*) { return JS_FALSE; }
-
-static JSValue bpClassListAdd(JSContext* c, JSValueConst self, int argc, JSValueConst* argv) {
-    // add() on a classList object: append tokens to the owner's class attribute.
-    auto* rt = JsCompatRuntime::fromContext(c);
-    if (!rt) return JS_ThrowInternalError(c, "classList: unknown runtime context");
-    JSValue owner = JS_GetPropertyStr(c, self, "__owner");
-    if (!JS_IsObject(owner)) {
-        JS_FreeValue(c, owner);
-        return JS_ThrowTypeError(c, "classList has no owner");
-    }
-    for (int n = 0; n < argc; ++n) {
-        const char* token = JS_ToCString(c, argv[n]);
-        if (token) {
-            JSValue cur = JS_GetPropertyStr(c, owner, "class");
-            std::string merged = token;
-            if (JS_IsString(cur)) {
-                const char* curStr = JS_ToCString(c, cur);
-                if (curStr && *curStr) merged = std::string(curStr) + " " + token;
-                if (curStr) JS_FreeCString(c, curStr);
-            }
-            JS_SetPropertyStr(c, owner, "class", JS_NewString(c, merged.c_str()));
-            JS_FreeValue(c, cur);
-            JS_FreeCString(c, token);
-        }
-    }
-    JS_FreeValue(c, owner);
-    return JS_UNDEFINED;
-}
-
-static JSValue bpClassListNoop(JSContext*, JSValueConst, int, JSValueConst*) { return JS_UNDEFINED; }
-static JSValue bpClassListContains(JSContext*, JSValueConst, int, JSValueConst*) { return JS_FALSE; }
-
-static JSValue bpMakeClassList(JSContext* ctx, JSValueConst owner) {
-    JSValue list = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, list, "add", JS_NewCFunction(ctx, bpClassListAdd, "add", 0));
-    JS_SetPropertyStr(ctx, list, "remove", JS_NewCFunction(ctx, bpClassListNoop, "remove", 0));
-    JS_SetPropertyStr(ctx, list, "contains", JS_NewCFunction(ctx, bpClassListContains, "contains", 0));
-    JS_SetPropertyStr(ctx, list, "toggle", JS_NewCFunction(ctx, bpClassListNoop, "toggle", 0));
-    // Keep ownership inside QuickJS so detached subtrees can be collected.
-    JS_DefinePropertyValueStr(ctx, list, "__owner", JS_DupValue(ctx, owner), 0);
-    return list;
-}
+// The shared JS prototype in addon_dom.inc implements tree mutations.
 
 static JSValue bpCreateRealElement(JSContext* ctx, JSValueConst doc, const char* tag) {
     JSValue element = JS_NewObject(ctx);
@@ -656,21 +497,10 @@ static JSValue bpCreateRealElement(JSContext* ctx, JSValueConst doc, const char*
     JS_SetPropertyStr(ctx, element, "tagName", JS_NewString(ctx, tag));
     JS_SetPropertyStr(ctx, element, "nodeName", JS_NewString(ctx, tag));
     JS_SetPropertyStr(ctx, element, "style", JS_NewObject(ctx));
-    JS_SetPropertyStr(ctx, element, "classList", bpMakeClassList(ctx, element));
     JS_SetPropertyStr(ctx, element, "dataset", JS_NewObject(ctx));
     JS_SetPropertyStr(ctx, element, "childNodes", JS_NewArray(ctx));
     JS_SetPropertyStr(ctx, element, "parentNode", JS_NULL);
-    JS_SetPropertyStr(ctx, element, "isConnected", JS_NewBool(ctx, true));
     JS_SetPropertyStr(ctx, element, "ownerDocument", JS_DupValue(ctx, doc));
-    JS_SetPropertyStr(ctx, element, "appendChild", JS_NewCFunction(ctx, bpElementAppendChild, "appendChild", 0));
-    JS_SetPropertyStr(ctx, element, "insertBefore", JS_NewCFunction(ctx, bpElementInsertBefore, "insertBefore", 0));
-    JS_SetPropertyStr(ctx, element, "remove", JS_NewCFunction(ctx, bpElementRemove, "remove", 0));
-    JS_SetPropertyStr(ctx, element, "removeChild", JS_NewCFunction(ctx, bpElementRemoveChild, "removeChild", 0));
-    JS_SetPropertyStr(ctx, element, "setAttribute", JS_NewCFunction(ctx, bpElementSetAttribute, "setAttribute", 0));
-    JS_SetPropertyStr(ctx, element, "getAttribute", JS_NewCFunction(ctx, bpElementGetAttribute, "getAttribute", 0));
-    JS_SetPropertyStr(ctx, element, "addEventListener", JS_NewCFunction(ctx, bpElementAddEventListener, "addEventListener", 0));
-    JS_SetPropertyStr(ctx, element, "removeEventListener", JS_NewCFunction(ctx, bpElementRemoveEventListener, "removeEventListener", 0));
-    JS_SetPropertyStr(ctx, element, "contains", JS_NewCFunction(ctx, bpElementContains, "contains", 0));
     return element;
 }
 
@@ -687,14 +517,6 @@ static JSValue bpCreateElementV2(JSContext* ctx, JSValueConst, int argc, JSValue
     JSValue doc = JS_GetPropertyStr(ctx, self->impl()->global, "document");
     JSValue element = bpCreateRealElement(ctx, doc, tag.c_str());
     JS_FreeValue(ctx, doc);
-    // Keep the oneko single-element render path working: the first element
-    // created stays the overlay render target when no tree is in play.
-    if (!JS_IsObject(self->impl()->element)) {
-        self->impl()->element = JS_DupValue(ctx, element);
-        // JS_GetPropertyStr already returns an owned reference.
-        self->impl()->style = JS_GetPropertyStr(ctx, element, "style");
-        self->impl()->connected = true;
-    }
     return element;
 }
 
@@ -920,9 +742,28 @@ static JSValue desktopAction(JSContext* ctx, JSValueConst, int argc, JSValueCons
     return JS_NewBool(ctx,copied);
 }
 
-static bool installPluginApi(JSContext* ctx) {
+static JSValue loadReactHost(JSContext* ctx, JSValueConst, int, JSValueConst*) {
+    const auto source = vencord::hostCode() + "(false)";
+    return JS_Eval(ctx, source.c_str(), source.size(), "<shared-react-host>", JS_EVAL_TYPE_GLOBAL);
+}
+
+static JSValue localResource(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    if (argc != 1 || !JS_IsString(argv[0])) return JS_UNDEFINED;
+    std::string url;
+    if (!readString(ctx, argv[0], url)) return JS_EXCEPTION;
+    const auto data = vencord::cachedText(url);
+    return data.empty() ? JS_UNDEFINED : JS_NewStringLen(ctx, data.data(), data.size());
+}
+
+static bool installPluginApi(JSContext* ctx, JSValue& cleanup, JSValue& pluginTree) {
+    static const char tree[] =
+#include "addon_dom.inc"
+    ;
+    JSValue dom = JS_Eval(ctx, tree, sizeof(tree)-1, "<plugin-tree>", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(dom)) return false;
+    pluginTree = JS_DupValue(ctx, dom);
     static const char source[] = R"JS(
-((get, put, keys, toast) => {
+((get, put, keys, toast, dom, loadReact, resource) => {
     const stringify = JSON.stringify, parse = JSON.parse;
     const scoped = (type, name, key) => type + stringify([String(name), String(key)]);
     const local = {
@@ -1003,22 +844,6 @@ static bool installPluginApi(JSContext* ctx) {
         },
         close() { document.popup?.close(); }
     };
-    const create = document.createElement.bind(document);
-    function listen(type, fn) {
-        if ((type !== "click" && type !== "contextmenu") || typeof fn !== "function") return;
-        const list = ((this.listeners ??= {})[type] ??= []);
-        if (!list.includes(fn)) list.push(fn);
-        document.interactive = true;
-    }
-    function unlisten(type, fn) {
-        if (this.listeners?.[type]) this.listeners[type] = this.listeners[type].filter(f => f !== fn);
-    }
-    document.createElement = tag => {
-        const node = create(tag);
-        node.addEventListener = listen;
-        node.removeEventListener = unlisten;
-        return node;
-    };
     const ui = { showToast(message) { toast(String(message)); } };
     function Api(name) {
         if (!new.target || typeof name !== 'string' || !name) throw new TypeError('Use new BdApi(pluginName)');
@@ -1029,31 +854,63 @@ static bool installPluginApi(JSContext* ctx) {
         };
         this.UI = ui;
         this.ContextMenu = menu;
+        this.DOM = dom.scope(name);
     }
     Object.assign(Api, {Data: data, DataStore: legacy, UI: ui, ContextMenu: menu,
         loadData: data.load, saveData: data.save, deleteData: data.delete});
-    for (const name of ['Components','Plugins','Patcher','Alerts','Modal','webpack','Webpack','Logger','Notifier']) {
+    for (const name of ['Components','Plugins','Patcher','Alerts','Modal','webpack','Logger','Notifier']) {
         const descriptor = {get() { throw new Error('unsupported contract: BdApi.' + name + ' is unavailable in native Phoenix'); }};
         Object.defineProperty(Api, name, descriptor);
         Object.defineProperty(Api.prototype, name, descriptor);
     }
+    let renderer;
+    const react = () => renderer ??= loadReact();
+    const byKeys = (...keys) => obj => obj != null && keys.every(key => key in obj);
+    const webpack = {
+        Filters: { byKeys },
+        getModule(filter) { return [react().React, react().ReactDOM].find(m => filter(m)); },
+        getByKeys(...keys) {
+            if (typeof keys.at(-1) === "object") keys.pop();
+            return webpack.getModule(byKeys(...keys));
+        }
+    };
+    window.fetch = globalThis.fetch = async input => {
+        const body = resource(String(input));
+        if (body === undefined) throw TypeError("This resource is unavailable offline.");
+        return { ok: true, status: 200, text: async () => body };
+    };
+    for (const target of [Api, Api.prototype]) {
+        Object.defineProperties(target, {
+            React: {get: () => react().React},
+            ReactDOM: {get: () => react().ReactDOM},
+            Webpack: {value: webpack}
+        });
+    }
+    Api.DOM = dom.scope();
     globalThis.BdApi = window.BdApi = Api;
+    return () => {
+        try { renderer?.dispose(); }
+        finally { dom.dispose(); }
+    };
 })
 )JS";
     JSValue factory = JS_Eval(ctx, source, sizeof(source) - 1, "<plugin-api>", JS_EVAL_TYPE_GLOBAL);
-    if (JS_IsException(factory)) return false;
+    if (JS_IsException(factory)) { JS_FreeValue(ctx, dom); return false; }
     JSValue args[] = {
         JS_NewCFunction(ctx, storageRead, "get", 1),
         JS_NewCFunction(ctx, storageWrite, "put", 2),
         JS_NewCFunction(ctx, storageKeys, "keys", 0),
-        JS_NewCFunction(ctx, notifyHost, "notice", 1)
+        JS_NewCFunction(ctx, notifyHost, "notice", 1),
+        dom,
+        JS_NewCFunction(ctx, loadReactHost, "loadReact", 0),
+        JS_NewCFunction(ctx, localResource, "resource", 1)
     };
-    JSValue result = JS_Call(ctx, factory, JS_UNDEFINED, 4, args);
+    JSValue result = JS_Call(ctx, factory, JS_UNDEFINED, static_cast<int>(std::size(args)), args);
     for (auto& arg : args) JS_FreeValue(ctx, arg);
     JS_FreeValue(ctx, factory);
-    const bool ok = !JS_IsException(result);
+    if (JS_IsFunction(ctx,result)) { cleanup = result; return true; }
     JS_FreeValue(ctx, result);
-    return ok;
+    return false;
 }
 
 // Unsupported contracts fail loudly and actionably instead of faking success.
@@ -1237,8 +1094,7 @@ bool JsCompatRuntime::start() {
 
     JSValue win = JS_NewObject(i->context);
     JSValue doc = JS_NewObject(i->context);
-    JSValue body = JS_NewObject(i->context);
-    JS_SetPropertyStr(i->context, body, "childNodes", JS_NewArray(i->context));
+    JSValue body = bpCreateRealElement(i->context, doc, "BODY");
     JS_SetPropertyStr(i->context, win, "requestAnimationFrame",
         JS_NewCFunction(i->context, bpRequestAnimationFrame, "requestAnimationFrame", 1));
     JS_SetPropertyStr(i->context, win, "cancelAnimationFrame",
@@ -1258,10 +1114,6 @@ bool JsCompatRuntime::start() {
         JS_NewCFunction(i->context, bpCreateElementV2, "createElement", 0));
     JS_SetPropertyStr(i->context, doc, "addEventListener",
         JS_NewCFunction(i->context, bpAddEventListener, "addEventListener", 0));
-    JS_SetPropertyStr(i->context, body, "appendChild",
-        JS_NewCFunction(i->context, bpElementAppendChild, "appendChild", 0));
-    JS_SetPropertyStr(i->context, body, "removeChild", JS_NewCFunction(i->context, bpElementRemoveChild, "removeChild", 1));
-    JS_SetPropertyStr(i->context, body, "insertBefore", JS_NewCFunction(i->context, bpElementInsertBefore, "insertBefore", 2));
     JS_SetPropertyStr(i->context, doc, "body", body);
     JSValue head = bpCreateRealElement(i->context, doc, "HEAD");
     JS_SetPropertyStr(i->context, doc, "head", head);
@@ -1348,7 +1200,7 @@ bool JsCompatRuntime::start() {
     JS_SetPropertyStr(i->context,desktop,"open",
         JS_NewCFunctionMagic(i->context,desktopAction,"open",1,JS_CFUNC_generic_magic,1));
     JS_SetPropertyStr(i->context,i->global,"BetterPhoenixUI",desktop);
-    if (!installPluginApi(i->context)) {
+    if (!installPluginApi(i->context, i->cleanup, i->tree)) {
         error_ = L"Unable to initialize the plugin API.";
         stop();
         return false;
@@ -1543,13 +1395,14 @@ bool JsCompatRuntime::paintCompositorSurface(std::vector<uint8_t>& out, int& wid
     if (!i || !i->context) return false;
     // Sprite plugins (oneko): publish the live 32x32 animation cell at the
     // engine's current position; the compositor places it via meta x/y.
-    if (!i->sheet.empty() && i->connected) {
-        const std::wstring bgText = readStyleString(i->context, i->style, "backgroundPosition");
+    if (!i->sheet.empty()) {
+        const auto style = i->spriteStyle();
+        const std::wstring bgText = readStyleString(i->context, style.v, "backgroundPosition");
         int posX = 0, posY = 0;
         if (!bgText.empty() && i->sheetWidth && i->sheetHeight &&
             swscanf_s(bgText.c_str(), L"%dpx %dpx", &posX, &posY) == 2) {
-            const std::wstring leftText = readStyleString(i->context, i->style, "left");
-            const std::wstring topText = readStyleString(i->context, i->style, "top");
+            const std::wstring leftText = readStyleString(i->context, style.v, "left");
+            const std::wstring topText = readStyleString(i->context, style.v, "top");
             swscanf_s(leftText.c_str(), L"%dpx", &i->left);
             swscanf_s(topText.c_str(), L"%dpx", &i->top);
             const auto sheetX = ((-static_cast<int64_t>(posX)) % static_cast<int>(i->sheetWidth) + static_cast<int>(i->sheetWidth)) % static_cast<int>(i->sheetWidth);
@@ -2007,10 +1860,12 @@ void JsCompatRuntime::tick() {
     publishCompositorSurface();
 
     // Render whatever style the original engine last set.
-    if (!i->overlay || !i->connected || i->sheet.empty()) return;
-    const std::wstring leftText = readStyleString(i->context, i->style, "left");
-    const std::wstring topText = readStyleString(i->context, i->style, "top");
-    const std::wstring bgText = readStyleString(i->context, i->style, "backgroundPosition");
+    if (!i->overlay || i->sheet.empty()) return;
+    const auto style = i->spriteStyle();
+    if (!JS_IsObject(style.v)) { i->hideLayer(); return; }
+    const std::wstring leftText = readStyleString(i->context, style.v, "left");
+    const std::wstring topText = readStyleString(i->context, style.v, "top");
+    const std::wstring bgText = readStyleString(i->context, style.v, "backgroundPosition");
     if (bgText.empty()) return;
     int posX = 0, posY = 0;
     if (swscanf_s(bgText.c_str(), L"%dpx %dpx", &posX, &posY) != 2) return;
@@ -2103,6 +1958,10 @@ bool JsCompatRuntime::invokeLifecycle(const char* which) {
     if (!JS_IsFunction(i->context, fn)) { JS_FreeValue(i->context, fn); return false; }
     JSValue returned = JS_Call(i->context, fn, i->lifecycle, 0, nullptr);
     JS_FreeValue(i->context, fn);
+    if (!JS_IsException(returned) && !strcmp(which, "stop") && JS_IsFunction(i->context,i->cleanup)) {
+        JS_FreeValue(i->context,returned);
+        returned = JS_Call(i->context,i->cleanup,JS_UNDEFINED,0,nullptr);
+    }
     if (JS_IsException(returned)) {
         JSValue exception = JS_GetException(i->context);
         const char* message = JS_ToCString(i->context, exception);
@@ -2136,6 +1995,13 @@ void JsCompatRuntime::stop() {
     if (i->context) {
         {
             i->budget(100);
+            if (!i->interrupted && JS_IsFunction(i->context,i->cleanup)) {
+                panel::Value disposed(i->context,JS_Call(i->context,i->cleanup,JS_UNDEFINED,0,nullptr));
+                if (JS_IsException(disposed.v)) {
+                    panel::Value error(i->context,JS_GetException(i->context));
+                    lastError_ = L"Plugin UI cleanup failed.";
+                }
+            }
             std::vector<JSValue> onUnload;
             for (const auto& listener : i->windowListeners)
                 if (!i->interrupted && listener.first == "beforeunload") onUnload.push_back(JS_DupValue(i->context, listener.second));
@@ -2152,8 +2018,9 @@ void JsCompatRuntime::stop() {
         for (const auto& frame : i->frames) JS_FreeValue(i->context, frame.callback);
         i->frames.clear();
         JS_FreeValue(i->context, i->mouseCallback);
-        JS_FreeValue(i->context, i->element);
-        JS_FreeValue(i->context, i->style);
+        JS_FreeValue(i->context, i->tree);
+        JS_FreeValue(i->context, i->cleanup);
+        i->cleanup = JS_UNDEFINED;
         JS_FreeValue(i->context, i->lifecycle);
         i->anchor.reset();
         i->hitRegions.clear();
@@ -2161,8 +2028,7 @@ void JsCompatRuntime::stop() {
         i->panelLayout = JS_UNDEFINED;
         JS_FreeValue(i->context, i->global);
         i->mouseCallback = JS_UNDEFINED;
-        i->element = JS_UNDEFINED;
-        i->style = JS_UNDEFINED;
+        i->tree = JS_UNDEFINED;
         i->lifecycle = JS_UNDEFINED;
         i->global = JS_UNDEFINED;
         if (!i->interrupted) flushStorage();

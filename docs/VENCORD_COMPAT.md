@@ -8,7 +8,7 @@ For normal use, follow [Install a Vencord plugin](LOCAL_PLUGINS.md#install-a-ven
 
 Supported entries have a literal `definePlugin` name. The importer follows static local TS, TSX, JS, JSX and CSS imports, supports `?managed` CSS and a [limited host module list](../scripts/vencord-aliases.mjs). Limits are 96 modules, 1 MiB per source file, 4 MiB total source and 8 MiB compiled. General network requests, dynamic imports, browser-only plugins and arbitrary Webpack patches are unsupported.
 
-The [resource manifest](../scripts/vencord-tools/assets.json) pins Oneko's original script and sprite by URL and SHA-256. Only registered resources are available offline. The script requested by the wrapper differs from the later built-in JS revision. The original wrapper runs its own startup and teardown logic.
+The [resource manifest](../scripts/vencord-tools/assets.json) pins two script versions and a shared GIF by URL and SHA-256. The original [Vencord Oneko](../tests/fixtures/bd-package/ts-fixture/index.ts) and [BetterDiscord OnekoPlugin](../tests/fixtures/oneko-betterdiscord/) each fetch their requested version from the offline registry. Other URLs fail. Each wrapper runs its own startup and teardown logic.
 
 ### Shared runtime and settings
 
@@ -20,6 +20,14 @@ The [settings API](../native/plugins/compat/vencord/api-Settings.js) reads Venco
 - Top-level store writes notify `settings.use()` subscribers. Deep mutations, custom component editors, multiline input and arbitrary settings panels remain open. Private values persist when assigned at the top level and JSON serializable.
 - Requests and replies must each fit in 65,535 UTF-8 bytes. A timeout or invalid reply reports an unconfirmed change. Reopen settings to check the stored value.
 - The desktop test imports an unrelated plugin that declares its own validation, visibility, defaults and React subscription. The original player tests also exercise its previous-track behavior and managed hover stylesheet. Hover uses the final CSS states without a timed transition.
+
+The [mount adapter](../native/plugins/compat/vencord/mount.js) recognizes one Discord surface, the account panel, by its localization key. It reads the component name and the prop for the original component from a plugin's wrapper replacement. The desktop UI test uses a different method and prop from SpotifyControls and includes an unrelated method that throws if called. The adapter treats the native account row as already present. It cannot supply a React representation of that row, execute arbitrary Webpack replacements or reserve space in the sidebar.
+
+### BetterDiscord rendering
+
+Accessing `BdApi.React` or `BdApi.ReactDOM` starts the [shared renderer](../native/plugins/compat/vencord/betterdiscord.js) in that plugin's worker. The [native test](../native/plugins/compat/bd_package_tests.cpp) mounts a counter, sends a Windows click and checks the new state, CSS pixels, portal, rerender and effect cleanup. It also checks that stopping the plugin releases forgotten roots and styles. This is a test component. Third-party React plugins still need individual checks.
+
+The [plugin tree](../native/plugins/compat/addon_dom.inc) supports basic elements, class lists, simple tag, ID and class queries, child moves and scoped styles. It contains only the plugin's nodes. `Webpack.getModule` and `getByKeys` can resolve React and ReactDOM. Discord's private modules and document are unavailable.
 
 ### Plugin-owned context menus
 

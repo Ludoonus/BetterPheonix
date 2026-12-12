@@ -70,18 +70,27 @@ export function commit(fn) {
     } finally { priority = previous; }
 }
 
-export function mount(element, parent = document.body) {
-    const container = document.createElement("div");
-    parent.appendChild(container);
+export function createPortal(child, container, key = null) {
+    return renderer.createPortal(child, container, null, key);
+}
+
+export function createRendererRoot(container) {
     let failure;
     const error = e => { failure = e; };
     const root = renderer.createContainer(container, 0, null, false, null, "", error, error, error, null);
-    function render(child) {
+    return function render(child) {
+        failure = undefined;
         renderer.updateContainerSync(child, root, null, null);
         renderer.flushSyncWork();
         renderer.flushPassiveEffects();
         if (failure) throw failure;
-    }
+    };
+}
+
+export function mount(element, parent = document.body) {
+    const container = document.createElement("div");
+    parent.appendChild(container);
+    const render = createRendererRoot(container);
     const removeRoot = () => {
         try { render(null); }
         finally { if (container.parentNode) container.parentNode.removeChild(container); }
