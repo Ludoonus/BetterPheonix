@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add trusted `.plugin.js` files from the Plugins page. Search and reload installed plugins, save settings and display manager notices.
+- Add trusted `.plugin.js` files from the Plugins page. Search and reload installed plugins, save settings and display manager notices. Remove a script with a backup and undo the last removal.
 - Run each enabled script in its own worker. Re-enable existing third-party packages once after upgrading.
 
 - Find completed Phoenix installations automatically and start Discord with or without the theme.

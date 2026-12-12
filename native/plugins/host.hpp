@@ -56,6 +56,7 @@ public:
     void isolateScripts(const fs::path& executable);
     std::wstring status(const std::wstring& id) const;
     std::wstring installScript(const fs::path& source);
+    fs::path archiveScript(const std::wstring& id);
     bool reload(const std::wstring& id);
     void stopAll();
     // Resolves the visible native Phoenix window for overlay plugins.

@@ -556,6 +556,35 @@ bool PluginHost::reload(const std::wstring& id) {
     return p && p->available && p->enabled && start(id);
 }
 
+fs::path PluginHost::archiveScript(const std::wstring& id) {
+    auto* p = impl_->byId(id);
+    if (!p || !p->available || !p->singleFile) throw std::runtime_error("Select an installed .plugin.js file.");
+    const auto workspace = fs::canonical(impl_->workspace);
+    const auto file = p->entryFile;
+    const auto attrs = GetFileAttributesW(file.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+        fs::canonical(file) != workspace / L"plugins" / file.filename() || !isScript(file) ||
+        scriptInfo(file).id != id)
+        throw std::runtime_error("The plugin changed. Refresh the list and try again.");
+
+    const auto backup = workspace / L".local" / L"removed-plugins";
+    if (fs::canonical(backup.parent_path()) != backup.parent_path())
+        throw std::runtime_error("Check the portable data folder.");
+    fs::create_directory(backup);
+    if (fs::canonical(backup) != backup)
+        throw std::runtime_error("Choose a normal backup folder.");
+    // Make a fresh directory for each removal. Keep the original filename so
+    // the normal installer can restore it later without changing the ID.
+    const auto dest = backup / (std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(GetCurrentProcessId()));
+    if (!fs::create_directory(dest)) throw std::runtime_error("Could not create a unique backup. Try again.");
+    const auto copy = dest / file.filename();
+    if (!setEnabled(id, false) || !MoveFileW(file.c_str(), copy.c_str())) {
+        RemoveDirectoryW(dest.c_str());
+        throw std::runtime_error("Could not remove the plugin. Check the file and folder permissions.");
+    }
+    return copy;
+}
+
 std::wstring PluginHost::installScript(const fs::path& source) {
     if (!isScript(source) || !fs::is_regular_file(source)) throw std::runtime_error("Choose a .plugin.js file.");
     const auto candidate = scriptInfo(source);

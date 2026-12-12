@@ -97,7 +97,7 @@ Use a standards-aware CSS parser in a native build or install-time component. Co
 
 ### M5 · Custom plugins and Oneko
 
-[Implemented so far](docs/LOCAL_PLUGINS.md) — local single-file install, search, enable, disable, reload, scoped persistence, footer notices and separate JS workers. The [test record](docs/IMPLEMENTATION_STATUS.md) covers manager recovery and live overlays. The remaining requirements below include the settings UI, removal, permission controls and broader porting support.
+[Implemented so far](docs/LOCAL_PLUGINS.md) — local single-file install, search, enable, disable, reload, single-file removal and undo, scoped persistence, footer notices and separate JS workers. The [test record](docs/IMPLEMENTATION_STATUS.md) covers manager recovery and live overlays. The remaining requirements below include the settings UI, folder package management, permission controls and broader porting support.
 
 - Install a local package, dropped BetterDiscord `.plugin.js` or supported prebuilt Vencord bundle. Identify format and unsupported dependencies before activation. Build Vencord TS/TSX in developer tooling or provide optional install-time transformation. Keep build tools out of the client. Preserve source, author, license, version, dependencies, API range, settings migrations and declared permissions. No automatic execution of arbitrary package install scripts.
 - Provide a searchable manager with enable, disable, reload, uninstall, settings, dependency errors, export, backup and recovery. Persist data by stable ID separately from code. Make native DLLs a clearly identified trusted extension path. A worker alone does not sandbox a DLL.

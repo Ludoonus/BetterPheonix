@@ -153,6 +153,12 @@ ULONGLONG launch(OwnedApp& app, const fs::path& executable, const fs::path& work
         throw std::runtime_error(std::string(error.what()) + "; owned PID " + std::to_string(app.pid) + ":" + startupDiagnostics(app));
     }
     wait(app, [&] { return IsWindowEnabled(control(app, 500)) != FALSE; }, "Startup operation did not finish");
+    // Save can be enabled partway through the same refresh that updates
+    // Plugins. Wait for the portable startup page itself before using it.
+    if (workspace.empty()) wait(app, [&] {
+        return IsWindowVisible(control(app, 810)) && IsWindowEnabled(control(app, 811)) &&
+               send(control(app, 810), LB_GETCOUNT) > 0;
+    }, "The portable Plugins page did not become ready");
     return GetTickCount64() - started;
 }
 void close(OwnedApp& app) {
@@ -334,6 +340,7 @@ int wmain(int argc, wchar_t** argv) {
         click(app, 811);
         require(text(control(app, 700)).find(L"Disabled Oneko") == 0, "Disable should stop the packaged plugin");
         require(workers(app, portableExecutable).empty(), "A disabled plugin started a worker");
+        require(!IsWindowEnabled(control(app, 816)) && !IsWindowEnabled(control(app, 817)), "The bundled plugin cannot be removed");
         require(IsWindowVisible(control(app, 812)) && IsWindowVisible(control(app, 813)), "Add and search must be available");
         const auto filter = [&](const wchar_t* value) {
             send(control(app, 813), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(value));
@@ -374,6 +381,21 @@ int wmain(int argc, wchar_t** argv) {
         wait(app, [&] { return text(control(app, 700)).find(L"Start 3") != std::wstring::npos; }, "Worker restart lost stored data");
         click(app, 811);
         require(workers(app, portableExecutable).empty(), "Disable did not retire the last worker");
+        click(app, 811);
+        click(app, 816);
+        const auto installed = portableData / L"plugins/WelcomeBack.plugin.js";
+        require(!fs::exists(installed) && workers(app, portableExecutable).empty(), "Remove must archive the installed script and stop its worker");
+        require(IsWindowEnabled(control(app, 817)) && send(control(app, 810), LB_GETCOUNT) == 0, "Removed script remained in search results");
+        { std::ofstream replacement(installed); replacement << "unrelated"; }
+        click(app, 817);
+        require(fs::file_size(installed) == 9 && IsWindowEnabled(control(app, 817)), "Undo overwrote a replacement file or lost the backup");
+        fs::remove(installed);
+        click(app, 817);
+        require(fs::is_regular_file(installed) && !IsWindowEnabled(control(app, 817)) &&
+                text(control(app, 811)) == L"Enable", "Undo must restore the script disabled");
+        click(app, 811);
+        wait(app, [&] { return text(control(app, 700)).find(L"Start 5") != std::wstring::npos; }, "Undo lost saved settings");
+        click(app, 811);
         click(app, 100);
         wait(app, [&] { return IsWindowEnabled(control(app, 801)) != FALSE; }, "Standalone update settings did not initialize offline");
         require(send(control(app, 800), BM_GETCHECK) == BST_CHECKED, "The session-only offline flag must preserve the default automatic-update preference");

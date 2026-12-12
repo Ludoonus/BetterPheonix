@@ -7,13 +7,14 @@ Use the [Windows source build](GETTING_STARTED.md) for these steps. Install only
 1. Save [WelcomeBack.plugin.js](../examples/WelcomeBack.plugin.js) with its full filename.
 2. Open **Plugins → Add plugin...** and select it, or drop the file on the manager. Installation copies the file into **Open folder** and leaves it off.
 3. Search for **WelcomeBack** and choose **Enable**. Look for the start count at the bottom of the manager. A connected, visible Phoenix window also gets a short greeting.
-4. Choose **Reload**. The count should increase. Choose **Disable** to stop it. To uninstall, disable it, choose **Open folder** and remove the installed copy. Saved settings remain in the portable profile.
+4. Choose **Reload**. The count should increase. Choose **Disable** to stop it. Choose **Remove** to stop the script and move the installed copy to a backup. Saved settings stay in your profile.
+5. **Undo remove** restores the last script removed in this session, with its switch off. If the filename is taken, the manager leaves the existing file alone. For an older removal, use **Add plugin...** and select the backup under `data/.local/removed-plugins/`. Each removal keeps a separate copy.
 
 A single file needs a `/** ... */` metadata comment with `@name` in its first 8 KiB. Keep the name stable and unique. Include `@author` and `@version` for the list. Export an object or a class with `start()` and `stop()` using `module.exports`. See the example above for cleanup and a saved setting. Importing a file does not guarantee compatibility. Plugins that require Node, React, webpack, Discord modules, network access or TypeScript compilation need porting.
 
 ## Try a folder
 
-Open **Plugins → Open folder**. Copy [local-clock](../examples/local-clock/) there with `plugin.json` and `index.js` directly inside `local-clock/`. Switch pages and return to **Plugins**, search for **Local clock** and choose **Enable**. Edit the installed copy and use **Reload** to test changes.
+Open **Plugins → Open folder**. Copy [local-clock](../examples/local-clock/) there with `plugin.json` and `index.js` directly inside `local-clock/`. Switch pages and return to **Plugins**, search for **Local clock** and choose **Enable**. Edit the installed copy and use **Reload** to test changes. To uninstall a folder package, disable it and move its folder out of **Open folder**. The **Remove** button applies only to single files.
 
 `Running` means the script started. Local clock and Oneko draw click-through layers over the visible client. They cannot add interactive Discord controls. Multiple text panels can overlap. If a package interferes with startup, close the manager and move that package out of the plugins folder.
 

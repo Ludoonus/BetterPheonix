@@ -83,6 +83,7 @@ constexpr int kUpdateStatus = 803;
 constexpr int kPluginList = 810;
 constexpr int kPluginToggle = 811;
 constexpr int kPluginAdd = 812, kPluginSearch = 813, kPluginReload = 814, kPluginFolder = 815;
+constexpr int kPluginRemove = 816, kPluginUndo = 817;
 constexpr int kCss = 820, kImportCss = 821, kClearCss = 822;
 constexpr std::array<const wchar_t*, 8> kColorNames = {
     L"Server rail", L"Sidebar", L"Chat", L"Cards", L"Accent", L"Borders", L"Text", L"Muted text"
@@ -396,6 +397,7 @@ private:
     bp::updates::Manager updates_;
     bp::PluginHost plugins_;
     std::vector<bp::PluginInfo> pluginList_;
+    bp::fs::path removedScript_;
     Options options_;
     bp::Theme theme_;
     bp::ImageInfo image_;
@@ -516,6 +518,8 @@ private:
         button(L"Add plugin...", kPluginAdd);
         button(L"Open folder", kPluginFolder);
         button(L"Reload", kPluginReload);
+        button(L"Remove", kPluginRemove);
+        button(L"Undo remove", kPluginUndo);
         add(L"LISTBOX", L"Installed plugins", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL, kPluginList, WS_EX_CLIENTEDGE);
         button(L"Enable / Disable", kPluginToggle);
         SendMessageW(control(kAutomaticUpdates), BM_SETCHECK, BST_CHECKED, 0);
@@ -593,6 +597,8 @@ private:
         move(kPluginAdd, left + content - 280, 122, 135, 36); show(kPluginAdd, page_ == 2);
         move(kPluginFolder, left + content - 135, 122, 135, 36); show(kPluginFolder, page_ == 2);
         move(kPluginReload, left + 182, 490, 110, 38); show(kPluginReload, page_ == 2);
+        move(kPluginRemove, left + 304, 490, 116, 38); show(kPluginRemove, page_ == 2);
+        move(kPluginUndo, left + 432, 490, 150, 38); show(kPluginUndo, page_ == 2);
         move(kPluginList, left, 174, content, 296); show(kPluginList, page_ == 2);
         move(kPluginToggle, left, 490, 170, 38); show(kPluginToggle, page_ == 2);
         refreshEnabled(); invalidate();
@@ -609,9 +615,11 @@ private:
             if (id == kAutomaticUpdates || id == kCheckUpdates) enabled = !updateBusy_ && updatesLoaded_;
             if (id == kApplyUpdate) enabled = !updateBusy_ && !busy_ && updatesLoaded_ && pendingUpdate_.has_value() && !dirty_;
             if (id == kUpdateStatus) enabled = true;
-            if (id == kPluginToggle || id == kPluginReload) {
+            if (id == kPluginUndo) enabled = enabled && !removedScript_.empty();
+            if (id == kPluginToggle || id == kPluginReload || id == kPluginRemove) {
                 const auto* plugin = selectedPlugin();
                 enabled = enabled && plugin && plugin->available && (id != kPluginReload || plugin->enabled);
+                if (id == kPluginRemove) enabled = enabled && plugin && plugin->singleFile;
                 if (id == kPluginToggle) SetWindowTextW(child, plugin && plugin->enabled ? L"Disable" : L"Enable");
             }
             if (updateRestarting_ && !permanent && id != kUpdateStatus) enabled = false;
@@ -1071,6 +1079,15 @@ private:
         else setMessage(plugins_.status(id), true);
         refreshPlugins(id);
     }
+    void removeScript() {
+        const auto* plugin = selectedPlugin();
+        if (!plugin || !plugin->available || !plugin->singleFile) return;
+        try {
+            removedScript_ = plugins_.archiveScript(plugin->id);
+            setMessage(L"Removed " + plugin->name + L". A backup and your settings were kept.");
+        } catch (const std::exception& error) { setMessage(bp::wide(error.what()), true); }
+        refreshPlugins();
+    }
     void installScript(bp::fs::path source = {}) {
         if (source.empty()) {
             wchar_t filename[32768]{};
@@ -1087,6 +1104,7 @@ private:
         }
         try {
             const auto id = plugins_.installScript(source);
+            if (source == removedScript_) removedScript_.clear();
             page_ = 2;
             layout();
             SetWindowTextW(control(kPluginSearch), L"");
@@ -1214,6 +1232,8 @@ private:
             break;
         }
         case kPluginReload: togglePlugin(true); break;
+        case kPluginRemove: removeScript(); break;
+        case kPluginUndo: if (!removedScript_.empty()) installScript(removedScript_); break;
         case kPluginToggle: togglePlugin(); break;
         }
     }
@@ -1340,9 +1360,9 @@ private:
             label(dc, L"Panel opacity", left, 546, content - 85, 24, true, kText);
             label(dc, std::to_wstring(static_cast<int>(std::lround(theme_.panelOpacity * 100))) + L"%", left + content - 73, 575, 73, 22, true, kAccent);
         } else if (page_ == 2) {
-            if (SendMessageW(control(kPluginList), LB_GETCOUNT, 0, 0) == 0)
-                label(dc, L"No matching plugins", left + 310, 497, content - 310, 24);
-            label(dc, L"Drop a .plugin.js file here. Enable only plugins you trust.", left, 542, content, 24);
+            const bool empty = SendMessageW(control(kPluginList), LB_GETCOUNT, 0, 0) == 0;
+            label(dc, empty ? L"No matches. Clear the search or add a .plugin.js file."
+                            : L"Drop a .plugin.js file here. Enable only plugins you trust.", left, 542, content, 24);
             label(dc, L"Keep BetterPhoenix open while using plugins. Native DLLs have full app access.", left, 570, content, 24);
         } else if (page_ == 3) {
             roundedRect(dc, rect(left, 118, content, 178), kCard, kBorder, scale(14));
