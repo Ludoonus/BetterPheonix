@@ -316,21 +316,32 @@ int main(int argc, char** argv) {
     const auto hoverFrame = [&] {
         runtime->tick();
         HWND layer = bp::test::panelFor(client);
-        RECT collapsed{}, expanded{}, restored{};
-        if (!layer || !GetWindowRect(layer, &collapsed) || collapsed.bottom - collapsed.top != 123)
-            return false;
-        POINT point{270, 64};
-        if (!ClientToScreen(layer, &point) ||
-            SendMessageW(layer, WM_NCHITTEST, 0, MAKELPARAM(point.x, point.y)) != HTCLIENT) return false;
-        SendMessageW(layer, WM_MOUSEMOVE, 0, MAKELPARAM(270, 64));
+        const auto heightOf = [&] {
+            RECT rect{};
+            return GetWindowRect(layer,&rect) ? rect.bottom-rect.top : 0L;
+        };
+        if (!layer || heightOf()!=123) return false;
+        POINT point{270,64};
+        if (!ClientToScreen(layer,&point) ||
+            SendMessageW(layer,WM_NCHITTEST,0,MAKELPARAM(point.x,point.y))!=HTCLIENT) return false;
+        const auto before=runtime->framesRendered();
+        SendMessageW(layer,WM_MOUSEMOVE,0,MAKELPARAM(270,64));
         runtime->tick();
+        const bool animate=bp::test::motionEnabled();
+        if (heightOf()!=(animate ? 123 : 155)) return false;
+        if (!bp::test::pumpPanel(*runtime,75)) return false;
+        const auto middle=heightOf();
+        if (animate && !(middle>123 && middle<155)) return false;
+        if (!bp::test::pumpPanel(*runtime,200) || layer!=bp::test::panelFor(client) ||
+            heightOf()!=155 || !bp::test::checkPlayerFrame(*runtime,false)) return false;
+        const auto frames=runtime->framesRendered()-before;
+        if (animate && frames<3) return false;
+        SendMessageW(layer,WM_MOUSELEAVE,0,0);
         runtime->tick();
-        if (layer != bp::test::panelFor(client) || !GetWindowRect(layer, &expanded) ||
-            expanded.bottom - expanded.top != 155 || !bp::test::checkPlayerFrame(*runtime, false)) return false;
-        SendMessageW(layer, WM_MOUSELEAVE, 0, 0);
-        runtime->tick();
-        return layer == bp::test::panelFor(client) && GetWindowRect(layer, &restored) &&
-            restored.bottom - restored.top == 123;
+        if (!bp::test::pumpPanel(*runtime,275) || layer!=bp::test::panelFor(client) || heightOf()!=123) return false;
+        std::printf("PASS original CSS timed reveal reduced=%d heights=123,%ld,155,123 frames=%llu\n",
+                    animate ? 0 : 1, middle, frames);
+        return true;
     };
     // Drive the same settings entry point as the desktop worker. No player
     // behavior is simulated here: the upstream callback chooses the route.
@@ -371,6 +382,10 @@ int main(int argc, char** argv) {
         };
         if (pixelCount(16,155,76,84,0x1db954)!=0) return "unexpected resting fill";
         SendMessageW(layer,WM_MOUSEMOVE,0,MAKELPARAM(86,80));
+        runtime->tick();
+        // Finish the hover fade before starting a continuous drag. Waiting
+        // during the drag would intentionally fire the plugin debounce.
+        if (!bp::test::pumpPanel(*runtime,155)) return "hover timer";
         SendMessageW(layer,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(86,80));
         for (int x=90;x<=160;x++)
             SendMessageW(layer,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(x,80));
@@ -465,7 +480,10 @@ int main(int argc, char** argv) {
         runtime->tick();
         Sleep(130);
         runtime->tick();
-        if (runtime->debugRun("JSON.stringify(fixture.actions)")!="[[\"pause\",0]]") return "canceled drag";
+        if (const auto remaining=runtime->debugRun("JSON.stringify(fixture.actions)"); remaining!="[[\"pause\",0]]") {
+            std::printf("FAIL unexpected actions: %.160s\n", remaining.c_str());
+            return "canceled drag";
+        }
         SendMessageW(popup,WM_KEYDOWN,VK_ESCAPE,0);
         runtime->tick();
         if (IsWindow(popup) || runtime->debugRun("typeof document.popup") != "undefined") return "cancel";

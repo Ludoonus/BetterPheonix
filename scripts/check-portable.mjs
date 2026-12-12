@@ -84,6 +84,7 @@ try {
     const live = await execute(probe, ['--live', player, observer, listener],
       { cwd: temporary, env: environment, windowsHide: true, timeout: 45000, maxBuffer: 65536 });
     if (!live.stdout.includes('PASS Flux live Windows play pause retirement denied-control both formats') ||
+        !live.stdout.includes('PASS original cover filter brightness hover and restoration') ||
         !live.stdout.includes('PASS music-live original-component owned-silent-session'))
       throw Error('Incomplete live media and listener results.');
     console.log(live.stdout.trim());

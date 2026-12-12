@@ -12,7 +12,7 @@ the DOM painter contract, and the verification gates.
 | Contract | Binding | Notes |
 | --- | --- | --- |
 | `window.requestAnimationFrame` | message-queue timer, 100ms | multiple one-shot, cancellable requests |
-| `window.matchMedia` | returns `matches:false` | reduced motion not yet wired to system setting |
+| `window.matchMedia` | Evaluates simple `prefers-reduced-motion` queries against the Windows animation setting | Snapshot only. No change events or general media queries. |
 | `window.innerWidth/innerHeight` | client window rect | refreshed each tick |
 | `document.createElement` | host element record | `style`, `isConnected`, `tagName` |
 | `element.style.{left,top,backgroundPosition}` | sprite surface from the original GIF sheet | 32px cells, CSS background-position semantics |
@@ -48,7 +48,7 @@ The native editor reads local UTF-8 CSS and applies a subset of opaque root-leve
 - Arbitrary browser selectors, layout, stylesheet URL imports and file watching.
 - Dynamic imports, arbitrary node_modules dependencies, out-of-folder dependencies and general TypeScript project configuration.
 - Complete browser DOM and network access. The source host serves a small offline cache of pinned resources.
-- reduced-motion honoring via the system animation setting.
+- Live media query listeners and CSS `@media` rules. [Panel transitions](VENCORD_COMPAT.md#panel-motion-and-visual-effects) honor the Windows animation setting directly.
 
 ## Oneko
 

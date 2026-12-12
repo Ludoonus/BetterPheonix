@@ -168,6 +168,7 @@ R"panel((() => {
         return parseInt((hex.slice(6)||"ff")+hex.slice(0,6),16);
     }
 )panel"
+#include "panel_motion.inc"
 R"panel(    function tree(node, parent, depth, budget) {
         if (depth>48 || --budget.nodes<0) throw Error("Panel tree limit");
         if (node.hidden) return;
@@ -191,7 +192,9 @@ R"panel(    function tree(node, parent, depth, budget) {
             fs:Math.max(1,Math.min(128,pixels(style["font-size"],base,base,base))),
             fg:color(style.color) || parent?.fg || color(defaults["--text-default"]),
             weight:Number(style["font-weight"])||parent?.weight||400,
-            mono:style["font-family"]==="monospace"||parent?.mono};
+            mono:style["font-family"]==="monospace"||parent?.mono,
+            underline:style["text-decoration"]==="underline"||parent?.underline};
+        applyMotion(item);
         for (const child of node.childNodes||[]) {
             const c=tree(child,item,depth+1,budget);
             if (c) item.children.push(c);
@@ -260,7 +263,8 @@ R"panel(    function tree(node, parent, depth, budget) {
     }
     function draw(item,left,top,ops,ancestors) {
         const {node,tag,style:s,props,fs,fg,children,text,w,h}=item;
-        if (!(w>0&&h>0) || Number(s.opacity)===0) return;
+        if (!(w>0&&h>0)) return;
+        const group=item.opacity<1 ? ops.length : -1;
         const x=left+item.x,y=top+item.y;
         const rect=[x,y,w,h], path=[node,...ancestors];
         const background=color(s["background-color"]||s.background);
@@ -293,7 +297,7 @@ R"panel(    function tree(node, parent, depth, budget) {
                 if(fill!=="none") ops.push([2,...rect,color(fill)||fg,c.props.d,...vb]);
             }
         } else if (tag==="IMG") {
-            if(props.src==="betterphoenix:media/cover") ops.push([3,...rect,0,radius]);
+            if(props.src==="betterphoenix:media/cover") ops.push([3,...rect,0,radius,item.brightness]);
         } else if (item.range && s.appearance!=="none") {
             const min=Number(props.min??0),max=Number(props.max??100);
             const fraction=Math.min(1,Math.max(0,(Number(props.value??min)-min)/(max-min||1)));
@@ -305,12 +309,26 @@ R"panel(    function tree(node, parent, depth, budget) {
                 ops.push([0,x+pos,bar-5,10,13,color("#ffffff"),4]);
             }
         } else {
-            if(text) ops.push([1,...rect,fg,text,fs,item.weight,item.mono?1:0,item.align||0]);
+            if(text) ops.push([1,...rect,fg,text,fs,item.weight,item.mono?1:0,item.align||0,item.underline?1:0]);
             for(const c of children) draw(c,x,y,ops,path);
+        }
+        // Opacity alone does not remove an element from pointer hit testing.
+        if(item.opacity===0) ops.length=group;
+        else if(group>=0 && ops.length>group) {
+            const first=ops[group];
+            if(ops.length===group+1 && first[0]<=2) {
+                first[5]=(first[5]&0xffffff)+Math.round((first[5]>>>24)*item.opacity)*16777216;
+            } else {
+                ops.splice(group,0,[4,Math.round(item.opacity*255)]);
+                ops.push([5]);
+            }
         }
         if(ops.length>4096) throw Error("Panel paint limit");
     }
-    function paint(width, popup = false, overrides = "") {
+    function paint(width, popup = false, overrides = "", now = 0, reduced = false) {
+        frameTime=now;
+        moving=false;
+        reduceMotion=reduced || popup;
         hits=[];
         if(popup && popupRoot!==document.popup) { popupRoot=document.popup; hover=undefined; }
         const css=(popup?menuCss:"")+document.head.childNodes.filter(n=>n.tagName==="STYLE").map(n=>n.textContent).join("\n");
@@ -342,7 +360,7 @@ R"panel(    function tree(node, parent, depth, budget) {
             }
         }
         return [Math.ceil(root.outerH),ops,hits.map(r=>[r.x,r.y,r.x+r.w,r.y+r.h,r.range,
-            r.id,r.label,r.role,r.value,focused===r.node?1:0])];
+            r.id,r.label,r.role,r.value,focused===r.node?1:0]),moving?1:0];
     }
 )panel"
 R"panel(    function send(node,prop,value) {

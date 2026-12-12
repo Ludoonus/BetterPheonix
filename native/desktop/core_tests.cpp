@@ -150,6 +150,20 @@ void testQuickCss(const fs::path& root) {
         plugin.panelCss.find("var(--absent,var(--ink,#0c2238))!important")!=std::string::npos &&
         plugin.panelCss.find("#aabbccdd")!=std::string::npos && plugin.panelCss.find("https")==std::string::npos &&
         plugin.panelCss.find(".other")==std::string::npos,"Plugin CSS targets, nested fallback or diagnostics");
+    const auto motion=quick_css::compile(base,R"CSS(
+        .card { opacity: 35%; transition: opacity .2s ease-out, height 400ms linear -40ms; }
+        .card:hover { opacity: 1; text-decoration: underline; }
+        img:hover { filter: brightness(1.25); transition-property: filter; transition-duration: 150ms; }
+    )CSS");
+    require(motion.panelSelectors==3 && !motion.skipped && motion.theme.colors==base.colors &&
+            motion.panelCss.find("brightness(1.25)")!=std::string::npos &&
+            motion.panelCss.find("height 400ms linear -40ms")!=std::string::npos &&
+            motion.panelCss.find("text-decoration:underline")!=std::string::npos,"Plugin transition compilation");
+    for (auto bad : {"opacity:2", "transition:height 11s", "transition-duration:-1ms", "filter:url(bad)",
+                     "transition:color 1s", "transition:height .5s,", "filter:brightness(900%)",
+                     "transition-timing-function:invalid", "transition-property:opacity,whatever"}) {
+        rejects([&]{quick_css::compile(base,std::string(".card{")+bad+"}");},"Invalid panel effect");
+    }
     std::string many;
     for (int i=0;i<129;++i) many+="button{color:#123;}";
     rejects([&]{quick_css::compile(base,many);},"Plugin selector budget");

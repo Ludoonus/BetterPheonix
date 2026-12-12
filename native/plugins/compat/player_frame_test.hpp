@@ -4,6 +4,29 @@
 #include <cstdio>
 
 namespace bp::test {
+// Only dispatch the selected worker's messages. Keep the real desktop
+// cursor out of synthetic hover tests on the offscreen window.
+inline bool pumpPanel(compat::JsCompatRuntime& runtime, unsigned milliseconds) {
+    HWND worker = nullptr;
+    while ((worker = FindWindowExW(HWND_MESSAGE,worker,L"BetterPhoenixJsCompat",nullptr))) {
+        if (GetWindowThreadProcessId(worker,nullptr) == GetCurrentThreadId() &&
+            GetWindowLongPtrW(worker,GWLP_USERDATA) == reinterpret_cast<LONG_PTR>(&runtime)) break;
+    }
+    if (!worker) return false;
+    const auto start = GetTickCount64();
+    while (GetTickCount64()-start < milliseconds) {
+        MSG msg{};
+        if (PeekMessageW(&msg,worker,0,0,PM_REMOVE)) DispatchMessageW(&msg);
+        else Sleep(2);
+    }
+    return true;
+}
+
+inline bool motionEnabled() {
+    BOOL enabled = TRUE;
+    return !SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&enabled,0) || enabled;
+}
+
 // Probe the actual BGRA surface. A nonempty tree or a text-only render
 // must never pass the original component's visual smoke test.
 inline bool checkPlayerFrame(compat::JsCompatRuntime& runtime, bool withCover) {

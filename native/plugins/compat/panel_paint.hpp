@@ -2,6 +2,7 @@
 #pragma once
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <gdiplus.h>
 #include "js_compat.hpp"
@@ -123,12 +124,11 @@ inline void rounded(Gdiplus::GraphicsPath& shape, Gdiplus::RectF r, float radius
     shape.CloseFigure();
 }
 
-inline void draw(Gdiplus::Graphics& g, const Value& op, const music::Cover* cover) {
+inline void draw(Gdiplus::Graphics& g, const Value& op, const music::Cover* cover, uint32_t kind) {
     using namespace Gdiplus;
     const RectF rect(op.number(1), op.number(2), op.number(3), op.number(4));
     if (!(rect.Width > 0 && rect.Height > 0)) return;
     SolidBrush brush(Color(op.at(5).u32()));
-    const auto kind = op.at(0).u32();
     if (kind == 0) {
         GraphicsPath path;
         rounded(path, rect, op.number(6));
@@ -141,7 +141,7 @@ inline void draw(Gdiplus::Graphics& g, const Value& op, const music::Cover* cove
         MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), text.data(), count);
         const bool bold = op.number(8) >= 600;
         const auto family = op.number(9) ? L"Consolas" : (bold ? L"Segoe UI Semibold" : L"Segoe UI");
-        Font font(family, std::clamp(op.number(7), 1.f, 128.f), FontStyleRegular, UnitPixel);
+        Font font(family, std::clamp(op.number(7), 1.f, 128.f), op.at(11).u32() ? FontStyleUnderline : FontStyleRegular, UnitPixel);
         StringFormat format(StringFormat::GenericTypographic());
         format.SetFormatFlags(StringFormatFlagsNoWrap);
         format.SetLineAlignment(StringAlignmentCenter);
@@ -171,6 +171,12 @@ inline void draw(Gdiplus::Graphics& g, const Value& op, const music::Cover* cove
             reinterpret_cast<BYTE*>(const_cast<uint32_t*>(cover->pixels.data())));
         ImageAttributes attr;
         attr.SetWrapMode(WrapModeTileFlipXY);
+        const float brightness = std::clamp(op.number(7), 0.f, 8.f);
+        if (brightness != 1.f) {
+            ColorMatrix matrix{};
+            for (int i=0; i<5; ++i) matrix.m[i][i] = i<3 ? brightness : 1.f;
+            attr.SetColorMatrix(&matrix);
+        }
         g.DrawImage(&image, rect, 0.f, 0.f, static_cast<float>(size), static_cast<float>(size), UnitPixel, &attr);
         g.Restore(state);
     }
@@ -193,11 +199,18 @@ inline std::wstring controlText(const Value& field) {
     return out;
 }
 
+inline bool reducedMotion() {
+    BOOL enabled = TRUE;
+    return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0) && !enabled;
+}
+
 inline bool paint(JSContext* ctx, JSValue renderer, int available, const music::Cover* cover,
-                  std::vector<uint8_t>& out, int& width, int& height, std::vector<HitArea>& regions, JSValue userCss, bool popup = false) {
+                  std::vector<uint8_t>& out, int& width, int& height, std::vector<HitArea>& regions, JSValue userCss, bool popup = false, bool* animating = nullptr) {
     Value paintFn(ctx, JS_GetPropertyStr(ctx, renderer, "paint"));
-    JSValue args[]{JS_NewInt32(ctx, available), JS_NewBool(ctx, popup), userCss};
-    Value frame(ctx, JS_Call(ctx, paintFn.v, renderer, 3, args));
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    JSValue args[]{JS_NewInt32(ctx, available), JS_NewBool(ctx, popup), userCss,
+        JS_NewFloat64(ctx, std::chrono::duration<double, std::milli>(now).count()), JS_NewBool(ctx, reducedMotion())};
+    Value frame(ctx, JS_Call(ctx, paintFn.v, renderer, 5, args));
     if (JS_IsException(frame.v)) return false;
     const int h = static_cast<int>(frame.number(0));
     if (h < 1 || h > 2048) return false;
@@ -216,7 +229,30 @@ inline bool paint(JSContext* ctx, JSValue renderer, int available, const music::
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
     g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-    for (uint32_t i = 0; i < count; i++) draw(g, ops.at(i), cover);
+    // Opacity applies once to the composited subtree. Interpolating from
+    // its saved backdrop preserves overlaps and premultiplied edge alpha.
+    struct Group { unsigned alpha; std::vector<uint8_t> backdrop; };
+    std::vector<Group> groups;
+    size_t budget = 16 * 1024 * 1024;
+    for (uint32_t i = 0; i < count; i++) {
+        const auto op = ops.at(i);
+        const auto kind = op.at(0).u32();
+        if (kind == 4) {
+            if (out.size() > budget || groups.size() >= 16) return false;
+            budget -= out.size();
+            g.Flush(Gdiplus::FlushIntentionSync);
+            groups.push_back({std::min(op.at(1).u32(), 255u), out});
+        } else if (kind == 5) {
+            if (groups.empty()) return false;
+            g.Flush(Gdiplus::FlushIntentionSync);
+            const auto& group = groups.back();
+            for (size_t j = 0; j < out.size(); ++j)
+                out[j] = static_cast<uint8_t>((group.backdrop[j]*(255-group.alpha) + out[j]*group.alpha + 127)/255);
+            groups.pop_back();
+        } else draw(g, op, cover, kind);
+    }
+    if (!groups.empty()) return false;
+    if (animating) *animating = frame.at(3).u32() != 0;
     const auto bounds = frame.at(2);
     const auto areas = bounds.get("length").u32();
     if (areas > 2048) return false;

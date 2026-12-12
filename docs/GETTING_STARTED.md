@@ -69,6 +69,13 @@ Pause typing for a quarter of a second to preview a valid edit. **Save and apply
 
 Rules can target any [supported plugin panel or menu](VENCORD_COMPAT.md#quick-css-on-plugin-panels). Use a plugin-specific class or ID to limit the scope. The editor counts selectors sent to plugins. A selector can match zero elements on the current screen.
 
+To reveal the buttons only when the pointer is over the player, go to **Plugins → SpotifyControls → Settings** and enable **Show controls on hover**. This is the plugin’s own setting. To brighten the cover on hover, add these optional rules.
+
+```css
+#vc-spotify-album-image { transition: filter 160ms ease-out; }
+#vc-spotify-album-image:hover { filter: brightness(135%); }
+```
+
 ### Start a plugin
 
 Open **Plugins**, select **Oneko** and choose **Enable**. Bring Phoenix to the foreground and move the pointer inside the window. The cat follows without intercepting clicks. You can minimize the manager. Closing it stops plugins. Built-in code is restored from the executable under `data/.local/bundled/`. For [multi-file JavaScript plugins](LOCAL_PLUGINS.md#try-a-folder), drop the folder containing `plugin.json` or `manifest.json` onto BetterPhoenix. To install a trusted `.plugin.js` file, choose **Add plugin...** or drop the file onto the manager. Choose **Enable** when you are ready. Try [WelcomeBack and Local clock](LOCAL_PLUGINS.md). Each enabled JS plugin has its own worker. Workers run under your account. Native DLLs run inside the manager.

@@ -19,7 +19,7 @@ The [settings API](../native/plugins/compat/vencord/api-Settings.js) reads Venco
 - The editor supports switches, single-line strings, numbers, decimal integers including BigInt, and selects. Sliders currently use numeric input with bounds and marker validation.
 - Top-level store writes notify `settings.use()` subscribers. Deep mutations, custom component editors, multiline input and arbitrary settings panels remain open. Private values persist when assigned at the top level and JSON serializable.
 - Requests and replies must each fit in 65,535 UTF-8 bytes. A timeout or invalid reply reports an unconfirmed change. Reopen settings to check the stored value.
-- The desktop test imports an unrelated plugin that declares its own validation, visibility, defaults and React subscription. The original player tests also exercise its previous-track behavior and managed hover stylesheet. Hover uses the final CSS states without a timed transition.
+- The desktop test imports an unrelated plugin that declares its own validation, visibility, defaults and React subscription. The original player tests also exercise its previous-track behavior and managed hover stylesheet. The plugin supplies the settings, hover rules, timing and callbacks. The shared renderer interpolates the CSS values.
 
 The [mount adapter](../native/plugins/compat/vencord/mount.js) recognizes one Discord surface, the account panel, by its localization key. It reads the component name and the prop for the original component from a plugin's wrapper replacement. The desktop UI test uses a different method and prop from SpotifyControls and includes an unrelated method that throws if called. The adapter treats the native account row as already present. It cannot supply a React representation of that row, execute arbitrary Webpack replacements or reserve space in the sidebar.
 
@@ -46,6 +46,21 @@ The [desktop compiler](../native/desktop/quick_css.hpp) produces a native palett
 The renderer supports text and background colors, font size, numeric weights from 100 to 900, dimensions, margins, padding, gap and corner radius. Use hex, RGB or HSL colors and lengths in px, em, rem or percent. Simple variables can use nested fallbacks. Priority, specificity, source order and inline styles affect which declaration wins. The editor accepts up to 128 plugin selectors and 32 KiB of compiled plugin rules per sheet. Complex selectors, arbitrary images, remote imports, full CSS variable semantics and layout changes to Discord itself remain outside this path.
 
 Each worker receives the current sheet on startup. Rapid edits can replace unread previews. The worker holds the sheet outside the plugin DOM, reparses styles when they change and invalidates the panel and any open menu. Clearing the editor removes the override. The standalone palette validator continues to flag selectors that have no native palette mapping.
+
+### Panel motion and visual effects
+
+The [shared transition code](../native/plugins/compat/panel_motion.inc) animates numeric heights, opacity and artwork brightness in plugin panels. Use `transition` or the property, duration, delay and timing function longhands. Supported timing functions are `linear`, `ease`, `ease-in`, `ease-out` and `ease-in-out`. Quick CSS accepts up to 16 transitions per list and time values up to 10 seconds. The painter also supports underlined text. Opacity applies to a group so overlapping children fade together. The painter limits temporary group storage to 16 MiB and nesting to 16 levels.
+
+While a transition runs, the worker schedules frames at roughly 16 ms intervals. It uses elapsed time and releases the timer when the panel settles or hides. Turning Windows animation effects off applies the end values immediately. This covers a subset of panel CSS. Popup animations, general filters, keyframes and CSS media queries remain unsupported.
+
+Run `node --test tests/panel-motion.test.mjs` to check intermediate frames, reversal and reduced motion. To capture the bundled original player after a desktop test build, use a fresh empty directory in PowerShell.
+
+```powershell
+New-Item -ItemType Directory -Path .\build\desktop\frames
+.\build\desktop\music-tests.exe --live .\plugins\spotify-controls-js\bundle\spotify-controls-js-bundle.js --capture .\build\desktop\frames
+```
+
+The probe renders the component in a separate native test window using a muted Windows media session it owns. It records the cover before, during and after hover and the panel as it expands and collapses. It skips the intermediate frame when Windows animations are off. These captures cannot establish pixel parity with Vencord inside Discord.
 
 ### Sliders and input timing
 

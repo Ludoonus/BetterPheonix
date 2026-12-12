@@ -3,6 +3,7 @@
 #include "../plugins/compat/js_compat.hpp"
 #include "../plugins/compat/player_frame_test.hpp"
 #include <shobjidl.h>
+#include <gdiplus.h>
 #include <winrt/base.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Media.h>
@@ -111,7 +112,8 @@ void hoverSamples(bp::compat::JsCompatRuntime& runtime, HWND window) {
         times[49],times[94],times[98],times.back());
 }
 
-void live(const std::filesystem::path& bundle, const std::vector<std::filesystem::path>& observerFiles) {
+void live(const std::filesystem::path& bundle, const std::vector<std::filesystem::path>& observerFiles,
+          const std::filesystem::path& capture = {}) {
     using namespace Media::Playback;
     using Playback = MediaPlaybackState;
     const auto id = L"BetterPhoenix.Test.Playback." + std::to_wstring(GetCurrentProcessId());
@@ -190,6 +192,57 @@ void live(const std::filesystem::path& bundle, const std::vector<std::filesystem
             nodes().some(n => n.props?.src === "betterphoenix:media/cover")
     )JS") == "true", "Original component metadata and pause");
     check(bp::test::checkPlayerFrame(runtime, true), "Native cover, text, track and SVG pixels");
+    const auto surface = [&](const wchar_t* name, int minimum=155, int maximum=155) {
+        std::vector<uint8_t> pixels;
+        int width{},height{};
+        check(runtime.paintCompositorSurface(pixels,width,height) && width==320 && height>=minimum && height<=maximum, "Player size");
+        if (!capture.empty()) {
+            const auto file=capture/name;
+            check(!std::filesystem::exists(file), "Capture already exists");
+            CLSID encoder{};
+            winrt::check_hresult(CLSIDFromString(L"{557CF406-1A04-11D3-9A73-0000F81EF32E}",&encoder));
+            Gdiplus::Bitmap image(width,height,width*4,PixelFormat32bppPARGB,pixels.data());
+            check(image.Save(file.c_str(),&encoder,nullptr)==Gdiplus::Ok,"Saving native player capture");
+        }
+        const auto* p=&pixels[4*(width*30+30)];
+        return RGB(p[2],p[1],p[0]);
+    };
+    const HWND player=bp::test::panelFor(window);
+    check(player && surface(L"rest.png")==RGB(242,87,31),"Resting cover color");
+    SendMessageW(player,WM_MOUSEMOVE,0,MAKELPARAM(30,30));
+    runtime.tick();
+    check(bp::test::pumpPanel(runtime,250),"Cover transition timer");
+    const auto bright=surface(L"hover.png");
+    check(GetRValue(bright)==255 && GetGValue(bright)>=103 && GetGValue(bright)<=105 &&
+          GetBValue(bright)>=36 && GetBValue(bright)<=38, "Original cover brightness on hover");
+    SendMessageW(player,WM_MOUSELEAVE,0,0);
+    runtime.tick();
+    check(bp::test::pumpPanel(runtime,250) && surface(L"restored.png")==RGB(242,87,31),"Restored cover color");
+    std::puts("PASS original cover filter brightness hover and restoration");
+    if (!capture.empty()) {
+        const auto hoverControls = [&](bool value) {
+            const auto request = value ? R"({"key":"hoverControls","input":"true"})" :
+                                         R"({"key":"hoverControls","input":"false"})";
+            check(runtime.editSettings(request).find("\"error\":\"\"")!=std::string::npos,
+                  "Changing the original hover preference");
+            runtime.tick();
+        };
+        hoverControls(true);
+        surface(L"collapsed.png",123,123);
+        SendMessageW(player,WM_MOUSEMOVE,0,MAKELPARAM(270,64));
+        runtime.tick();
+        if (bp::test::motionEnabled()) {
+            check(bp::test::pumpPanel(runtime,70),"Reveal timer");
+            surface(L"revealing.png",124,154);
+        }
+        check(bp::test::pumpPanel(runtime,250),"Reveal completion");
+        surface(L"expanded.png");
+        SendMessageW(player,WM_MOUSELEAVE,0,0);
+        runtime.tick();
+        check(bp::test::pumpPanel(runtime,250),"Collapse completion");
+        surface(L"collapsed-again.png",123,123);
+        hoverControls(false);
+    }
     const auto menu = bp::test::openMenu(runtime, window, 27, 26);
     check(menu != nullptr, "Album menu for the owned session");
     bp::test::chooseMenuItem(runtime, menu, 80, 58);
@@ -257,6 +310,8 @@ int wmain(int argc, wchar_t** argv) {
     try {
         offline();
         if (argc == 3 && std::wstring(argv[1]) == L"--live") live(argv[2], {});
+        else if (argc == 5 && std::wstring(argv[1]) == L"--live" && std::wstring(argv[3]) == L"--capture")
+            live(argv[2], {}, std::filesystem::canonical(argv[4]));
         else if (argc == 5 && std::wstring(argv[1]) == L"--live") live(argv[2], {argv[3], argv[4]});
         else if (argc != 1) return 2;
         return 0;

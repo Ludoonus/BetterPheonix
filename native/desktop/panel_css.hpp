@@ -94,8 +94,61 @@ inline std::string color(std::string v) {
     return result;
 }
 
+inline bool decimal(std::string_view text, double maximum) {
+    if (text.empty() || text.find_first_not_of("0123456789.")!=text.npos || text.back()=='.') return false;
+    double value{};
+    const auto end=text.data()+text.size();
+    const auto parsed=std::from_chars(text.data(),end,value);
+    return parsed.ec==std::errc{} && parsed.ptr==end && value<=maximum;
+}
+
+inline bool ratio(std::string_view text, double maximum) {
+    return text.ends_with('%') ? decimal(text.substr(0,text.size()-1),maximum*100) : decimal(text,maximum);
+}
+
+// Mirror the bounded numeric subset in panel_motion.inc. Reject the whole
+// declaration if a list entry would be silently widened to another property.
+inline bool transition(const std::string& key, std::string_view text) {
+    if (text=="none") return key=="transition" || key=="transition-property";
+    for (unsigned i=0; i<16; ++i) {
+        const auto comma=text.find(',');
+        std::istringstream list{std::string(text.substr(0,comma))};
+        bool property=false, easing=false;
+        unsigned times=0;
+        std::string word;
+        while (list>>word) {
+            if (word=="height" || word=="opacity" || word=="filter" || word=="all") {
+                if (property || (key!="transition" && key!="transition-property")) return false;
+                property=true;
+            } else if (word=="linear" || word=="ease" || word=="ease-in" || word=="ease-out" || word=="ease-in-out") {
+                if (easing || (key!="transition" && key!="transition-timing-function")) return false;
+                easing=true;
+            } else {
+                if (key!="transition" && key!="transition-duration" && key!="transition-delay") return false;
+                std::string_view time(word);
+                if (time.starts_with('-') && (key=="transition-delay" || times==1)) time.remove_prefix(1);
+                const bool ms=time.ends_with("ms");
+                if (!time.ends_with('s') || !decimal(time.substr(0,time.size()-(ms?2:1)),ms?10000:10)) return false;
+                if (++times>(key=="transition"?2u:1u)) return false;
+            }
+        }
+        if (!property && !easing && !times) return false;
+        if (comma==text.npos) return true;
+        text.remove_prefix(comma+1);
+    }
+    return false;
+}
+
 inline std::string value(const std::string& key,const std::string& text,unsigned depth=0) {
     if (text.empty() || text.size()>512 || depth>12) return {};
+    if (key=="opacity") return ratio(text,1) ? text : "";
+    if (key=="text-decoration") return text=="none" || text=="underline" ? text : "";
+    if (key=="filter") {
+        if (text=="none") return text;
+        return text.starts_with("brightness(") && text.ends_with(')') &&
+            ratio(std::string_view(text).substr(11,text.size()-12),8) ? text : "";
+    }
+    if (key=="transition" || key.starts_with("transition-")) return transition(key,text) ? text : "";
     const bool custom=variable(key);
     const bool ink=key=="color" || key=="background" || key=="background-color";
     const bool spacing=key=="margin" || key=="padding";

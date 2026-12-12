@@ -722,6 +722,73 @@ int main(int argc, char** argv) {
         std::puts("PASS betterdiscord-react native-click state CSS portal rerender effect-cleanup");
     }
 
+    // An unrelated BetterDiscord plugin animates nested, overlapping
+    // backgrounds. The outer fade must apply once across the group.
+    {
+        const auto source=workspace / L"Motion.plugin.js";
+        std::ofstream(source) << R"JS(/** @name Motion */
+            module.exports = {
+                start() {
+                    const {DOM} = new BdApi("Motion");
+                    DOM.addStyle(
+                        "#motion {height:30px;background:#ff0000;opacity:0.25;transition:height 300ms linear,opacity 300ms linear}" +
+                        "#motion:hover {height:90px;opacity:1}" +
+                        "#motion span {height:20px;background:#0000ff;width:80px}"
+                    );
+                    const group=DOM.createElement("div",{id:"motion"});
+                    group.appendChild(DOM.createElement("span"));
+                    document.body.appendChild(group);
+                }, stop() {}
+            };
+        )JS";
+        ShowWindow(client, SW_SHOWNOACTIVATE);
+        bp::compat::JsCompatRuntime probe(client, {}, source);
+        probe.enableNativePanel();
+        if (!probe.start() || !probe.invokeLifecycle("start")) return 1;
+        probe.tick();
+        const bool animate=bp::test::motionEnabled();
+        const auto preferences=probe.debugRun(R"JS([
+            matchMedia("(prefers-reduced-motion: reduce)").matches,
+            window.matchMedia("(prefers-reduced-motion: no-preference)").matches,
+            matchMedia("(unsupported)").matches
+        ].join())JS");
+        const HWND panel=bp::test::panelFor(client);
+        const auto size=[&] {
+            RECT rect{};
+            return GetWindowRect(panel,&rect) ? rect.bottom-rect.top : 0L;
+        };
+        const auto pixels=[&](int alpha) {
+            std::vector<uint8_t> image;
+            int w{}, h{};
+            if (!probe.paintCompositorSurface(image,w,h) || w!=320 || h<30) return false;
+            const auto* blue=&image[4*(320*8+10)];
+            const auto* red=&image[4*(320*8+250)];
+            return blue[3]==alpha && red[3]==alpha && blue[0]==alpha && red[2]==alpha && !blue[2] && !red[0];
+        };
+        if (!panel || size()!=30 || !pixels(64) || preferences!=(animate?"false,true,false":"true,false,false")) {
+            std::printf("FAIL CSS initial group or motion preferences %ld %s\n",size(),preferences.c_str()); return 1;
+        }
+        SendMessageW(panel,WM_MOUSEMOVE,0,MAKELPARAM(10,8));
+        probe.tick();
+        if (!bp::test::pumpPanel(probe,110)) return 1;
+        const long partial=size();
+        if (animate && (partial<=30 || partial>=90)) { std::printf("FAIL CSS intermediate %ld\n",partial); return 1; }
+        SendMessageW(panel,WM_MOUSELEAVE,0,0);
+        probe.tick();
+        if (animate && (size()<=30 || size()>=90)) { std::puts("FAIL CSS reverse"); return 1; }
+        if (!bp::test::pumpPanel(probe,360) || size()!=30 || !pixels(64)) return 1;
+        SendMessageW(panel,WM_MOUSEMOVE,0,MAKELPARAM(10,8));
+        probe.tick();
+        if (!bp::test::pumpPanel(probe,360) || size()!=90 || !pixels(255)) return 1;
+        const auto idle=probe.framesRendered(), ticks=probe.tickCount();
+        if (!bp::test::pumpPanel(probe,320) || probe.framesRendered()!=idle || probe.tickCount()-ticks>5) {
+            std::puts("FAIL CSS animation did not return to idle"); return 1;
+        }
+        probe.stop();
+        ShowWindow(client,SW_HIDE);
+        std::puts("PASS BetterDiscord CSS grouped opacity reversal preferences idle timer cleanup");
+    }
+
     // A separate BetterDiscord script supplies its own bindings. In particular
     // Enter must not click when the plugin cancels the keydown event.
     {

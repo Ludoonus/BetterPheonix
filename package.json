@@ -29,7 +29,7 @@
     "studio": "node scripts/cli.mjs studio",
     "inspect": "node scripts/cli.mjs inspect",
     "export": "node scripts/cli.mjs export",
-    "test": "node --test tests/theme.test.mjs tests/integration.test.mjs tests/native-status.test.mjs tests/theme-contract.test.mjs",
+    "test": "node --test tests/theme.test.mjs tests/integration.test.mjs tests/native-status.test.mjs tests/theme-contract.test.mjs tests/panel-motion.test.mjs",
     "check": "node scripts/check.mjs",
     "docs:check": "node scripts/check-docs.mjs",
     "build:native": "node scripts/build-native.mjs --test",

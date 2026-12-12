@@ -46,6 +46,7 @@ RuntimeRegistry& registry() {
 
 constexpr UINT_PTR kTickTimer = 101;
 constexpr UINT_PTR kInputTimer = 102;
+constexpr UINT_PTR kMotionTimer = 103;
 constexpr UINT kInputFrame = WM_APP + 1;
 constexpr int kCell = 32;
 
@@ -186,6 +187,15 @@ struct JsCompatRuntime::Impl {
 
     int layerWidth = 0, layerHeight = 0;
     bool panelDirty = true;
+    bool animating = false, motionTimer = false;
+    void setMotionTimer(bool active) {
+        if (!tickHwnd || active == motionTimer) return;
+        if (active) motionTimer = SetTimer(tickHwnd,kMotionTimer,16,nullptr) != 0;
+        else {
+            KillTimer(tickHwnd,kMotionTimer);
+            motionTimer = false;
+        }
+    }
     std::unique_ptr<panel::AccountAnchor> anchor;
     int availableWidth = 320;
     int viewportWidth = 0, viewportHeight = 0;
@@ -431,6 +441,7 @@ struct JsCompatRuntime::Impl {
     }
 
     void clearLayer() {
+        setMotionTimer(false);
         returnToClient();
         endFocus();
         controls.reset();
@@ -458,6 +469,8 @@ struct JsCompatRuntime::Impl {
     }
 
     void hideLayer() {
+        setMotionTimer(false);
+        if (animating) panelDirty = true;
         if (context) popup.close(context,global);
         if (overlay && IsWindowVisible(overlay)) { endFocus(); resetPointer(); ShowWindow(overlay, SW_HIDE); }
     }
@@ -612,9 +625,26 @@ static JSValue bpCancelAnimationFrame(JSContext* ctx, JSValueConst, int argc, JS
     return JS_UNDEFINED;
 }
 
-static JSValue bpMatchMedia(JSContext* ctx, JSValueConst, int, JSValueConst*) {
+static JSValue bpMatchMedia(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    size_t length{};
+    const char* raw = argc ? JS_ToCStringLen(ctx, &length, argv[0]) : nullptr;
+    if (argc && !raw) return JS_EXCEPTION;
+    std::string query;
+    if (raw && length <= 512) {
+        for (size_t n = 0; n < length; ++n) {
+            const char c = raw[n];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f') continue;
+            query += c >= 'A' && c <= 'Z' ? static_cast<char>(c + 'a' - 'A') : c;
+        }
+    }
+    JSValue media = JS_NewStringLen(ctx, raw ? raw : "", length);
+    if (raw) JS_FreeCString(ctx, raw);
+    const bool reduced = panel::reducedMotion();
+    const bool matches = query == "(prefers-reduced-motion:no-preference)" ? !reduced :
+        reduced && (query == "(prefers-reduced-motion:reduce)" || query == "(prefers-reduced-motion)");
     JSValue result = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, result, "matches", JS_NewBool(ctx, false));
+    JS_SetPropertyStr(ctx, result, "media", media);
+    JS_SetPropertyStr(ctx, result, "matches", JS_NewBool(ctx, matches));
     return result;
 }
 
@@ -1148,12 +1178,16 @@ std::wstring JsCompatRuntime::takeNotice() {
 }
 
 LRESULT CALLBACK tickWindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
-    if (message == kInputFrame || (message == WM_TIMER && (wparam == kTickTimer || wparam == kInputTimer))) {
+    if (message == kInputFrame || (message == WM_TIMER && (wparam == kTickTimer || wparam == kInputTimer || wparam == kMotionTimer))) {
         auto* self = reinterpret_cast<JsCompatRuntime*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         if (self) {
             auto* state = self->impl();
             if (message == kInputFrame && !state->inputPending) return 0;
             if (message == WM_TIMER && wparam == kInputTimer && !state->dragTimer) return 0;
+            if (message == WM_TIMER && wparam == kMotionTimer) {
+                if (!state->motionTimer) return 0;
+                state->panelDirty = true;
+            }
             self->tick();
             const auto now = GetTickCount64();
             if (state->dirty && !state->interrupted && now >= state->nextFlush) {
@@ -1317,7 +1351,8 @@ bool JsCompatRuntime::start() {
     JS_SetPropertyStr(i->context, win, "cancelAnimationFrame",
         JS_NewCFunction(i->context, bpCancelAnimationFrame, "cancelAnimationFrame", 1));
     JS_SetPropertyStr(i->context, win, "matchMedia",
-        JS_NewCFunction(i->context, bpMatchMedia, "matchMedia", 0));
+        JS_NewCFunction(i->context, bpMatchMedia, "matchMedia", 1));
+    JS_SetPropertyStr(i->context, i->global, "matchMedia", JS_GetPropertyStr(i->context, win, "matchMedia"));
     JS_SetPropertyStr(i->context, win, "addEventListener",
         JS_NewCFunction(i->context, bpWindowAddEventListener, "addEventListener", 0));
     JS_SetPropertyStr(i->context, win, "removeEventListener",
@@ -1652,7 +1687,7 @@ bool JsCompatRuntime::paintCompositorSurface(std::vector<uint8_t>& out, int& wid
                 "<panel-layout>", JS_EVAL_TYPE_GLOBAL);
         }
         const bool painted = JS_IsObject(i->panelLayout) &&
-            panel::paint(i->context, i->panelLayout, i->availableWidth, i->snapshot.cover.get(), out, width, height, i->hitRegions, i->userCss);
+            panel::paint(i->context, i->panelLayout, i->availableWidth, i->snapshot.cover.get(), out, width, height, i->hitRegions, i->userCss, false, &i->animating);
         if (JS_HasException(i->context)) {
             panel::Value error(i->context, JS_GetException(i->context));
             const char* message = JS_ToCString(i->context, error.v);
@@ -2049,6 +2084,7 @@ void JsCompatRuntime::tick() {
             int w = 0, h = 0;
             if (!paintCompositorSurface(next, w, h) || w <= 0 || h <= 0 || w > width || h > height ||
                 next.size() != static_cast<size_t>(w) * h * 4) {
+                i->setMotionTimer(false);
                 i->clearLayer();
                 i->lastSurfaceBuf.clear();
                 return;
@@ -2073,6 +2109,7 @@ void JsCompatRuntime::tick() {
                 }
                 changed = true;
             }
+            i->setMotionTimer(i->animating);
             if (i->controls) i->controls->update(i->hitRegions);
             if (changed || next != i->lastSurfaceBuf) {
                 // The layered window expects premultiplied BGRA.
@@ -2235,6 +2272,7 @@ void JsCompatRuntime::stop() {
         i->lastSurfaceBuf.clear();
     }
     if (i->tickHwnd) {
+        i->setMotionTimer(false);
         KillTimer(i->tickHwnd,kTickTimer);
         KillTimer(i->tickHwnd,kInputTimer);
         i->inputPending = i->dragTimer = false;
