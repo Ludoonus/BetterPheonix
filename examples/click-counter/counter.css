@@ -1,0 +1,12 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+.example-counter {
+    height: 38px;
+    padding: 9px 14px;
+    border-radius: 8px;
+    background-color: #263c4b;
+    color: #e3f5f8;
+    font-size: 14px;
+    font-weight: 600;
+}
+.example-counter:hover { background-color: #355568; }
+.example-counter:focus-visible { background-color: #385774; }

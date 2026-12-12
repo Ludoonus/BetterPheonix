@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "js_compat.hpp"
 #include "../plugin_store.hpp"
+#include "../package_files.hpp"
 #include "../music.hpp"
 #include "../../../vendor/quickjs-ng/quickjs.h"
 #include <algorithm>
@@ -1215,6 +1216,35 @@ void JsCompatRuntime::deliverMedia() {
     JS_FreeValue(ctx, api);
 }
 
+static JSValue evaluatePackage(JSContext* ctx,JSValue global,const std::filesystem::path& root,
+                               const std::filesystem::path& entry) {
+    static constexpr char loader[] =
+#include "commonjs.inc"
+    ;
+    panel::Value run(ctx,JS_Eval(ctx,loader,sizeof(loader)-1,"<folder loader>",JS_EVAL_TYPE_GLOBAL));
+    if (JS_IsException(run.v)) return JS_EXCEPTION;
+    panel::Value files(ctx,JS_NewObjectProto(ctx,JS_NULL));
+    if (JS_IsException(files.v)) return JS_EXCEPTION;
+    const auto relative=entry.lexically_relative(root);
+    bool found=false;
+    try {
+        for (const auto& file : package::snapshot(root,true)) {
+            const auto path=wideToNarrow(file.name.generic_wstring());
+            if (file.name==relative) found=true;
+            auto value=JS_NewStringLen(ctx,file.bytes.data(),file.bytes.size());
+            if (JS_IsException(value) || JS_SetPropertyStr(ctx,files.v,path.c_str(),value)<0) return JS_EXCEPTION;
+        }
+    } catch (const std::exception& error) {
+        return JS_ThrowTypeError(ctx,"%s",error.what());
+    }
+    if (!found) return JS_ThrowTypeError(ctx,"The plugin entry is missing from the folder.");
+    panel::Value name(ctx,JS_NewString(ctx,wideToNarrow(relative.generic_wstring()).c_str()));
+    panel::Value main(ctx,JS_GetPropertyStr(ctx,global,"module"));
+    if (JS_IsException(name.v) || JS_IsException(main.v)) return JS_EXCEPTION;
+    JSValue args[]{name.v,files.v,main.v};
+    return JS_Call(ctx,run.v,JS_UNDEFINED,3,args);
+}
+
 bool JsCompatRuntime::start() {
     auto* i = impl_;
     if (i->started) return true;
@@ -1373,22 +1403,28 @@ bool JsCompatRuntime::start() {
         JS_FreeAtom(i->context, key);
     }
 
-    // Evaluate the ORIGINAL plugin source, unmodified.
-    std::ifstream source(i->sourceFile, std::ios::binary | std::ios::ate);
-    if (!source) { error_ = L"Original plugin source is missing"; stop(); return false; }
-    const auto length = static_cast<std::streamoff>(source.tellg());
-    if (length < 0 || length > 8 * 1024 * 1024) { error_ = L"Plugin source exceeds 8 MiB."; stop(); return false; }
-    std::string text(static_cast<size_t>(length), 0);
-    source.seekg(0);
-    if (!source.read(text.data(), length)) { error_ = L"Could not read plugin source."; stop(); return false; }
-    if (i->sourceFile.filename().wstring().ends_with(L".vencord.js") && !vencord::attachHost(text)) {
-        error_ = L"This plugin needs a different BetterPhoenix host version. Update the app or import the source again.";
-        stop();
-        return false;
-    }
+    JSValue result;
+    if (!packageRoot_.empty()) {
+        i->budget(500);
+        result=evaluatePackage(i->context,i->global,packageRoot_,i->sourceFile);
+    } else {
+        // Evaluate the ORIGINAL plugin source, unmodified.
+        std::ifstream source(i->sourceFile, std::ios::binary | std::ios::ate);
+        if (!source) { error_ = L"Original plugin source is missing"; stop(); return false; }
+        const auto length = static_cast<std::streamoff>(source.tellg());
+        if (length < 0 || length > 8 * 1024 * 1024) { error_ = L"Plugin source exceeds 8 MiB."; stop(); return false; }
+        std::string text(static_cast<size_t>(length), 0);
+        source.seekg(0);
+        if (!source.read(text.data(), length)) { error_ = L"Could not read plugin source."; stop(); return false; }
+        if (i->sourceFile.filename().wstring().ends_with(L".vencord.js") && !vencord::attachHost(text)) {
+            error_ = L"This plugin needs a different BetterPhoenix host version. Update the app or import the source again.";
+            stop();
+            return false;
+        }
 
-    i->budget(500);
-    JSValue result = JS_Eval(i->context, text.c_str(), text.size(), "<plugin>", JS_EVAL_TYPE_GLOBAL);
+        i->budget(500);
+        result = JS_Eval(i->context, text.c_str(), text.size(), "<plugin>", JS_EVAL_TYPE_GLOBAL);
+    }
     if (JS_IsException(result)) {
         JSValue exception = JS_GetException(i->context);
         const char* message = JS_ToCString(i->context, exception);

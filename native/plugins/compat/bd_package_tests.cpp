@@ -162,6 +162,150 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (argc>=4) {
+        // Exercise the SDK example verbatim, including the styles it requires
+        // from disk. Read a native background pixel and send a window click.
+        bp::PluginHost counter(workspace,client);
+        ShowWindow(client,SW_SHOWNOACTIVATE);
+        counter.setClientWindowResolver([client]{return client;});
+        const auto id=counter.installScript(bp::fs::path(argv[3]));
+        counter.scan();
+        if (!counter.setEnabled(id,true)) {
+            std::printf("FAIL counter start %ls\n",counter.status(id).c_str()); return 1;
+        }
+        const auto script=[&]() -> bp::compat::JsCompatRuntime* {
+            for (const auto& p : counter.scan())
+                if (p.id==id && p.running) return static_cast<bp::compat::JsCompatRuntime*>(p.jsRuntime);
+            return nullptr;
+        };
+        auto* runtime=script();
+        if (!runtime) return 1;
+        runtime->tick();
+        std::vector<uint8_t> frame;
+        int width{},height{};
+        if (!runtime->paintCompositorSurface(frame,width,height) || width!=320 || height!=38 ||
+            frame[4*(320*15+270)]!=0x4b ||
+            runtime->debugRun("document.body.firstChild.textContent")!="0 clicks" ||
+            !bp::test::clickPanel(*runtime,client,36,19) ||
+            runtime->debugRun("document.body.firstChild.textContent")!="1 click" ||
+            counter.takeNotice().find(L"1 click")==std::wstring::npos) {
+            std::printf("FAIL folder example view or click %dx%d %ls\n",width,height,runtime->lastError().c_str());
+            return 1;
+        }
+        if (!counter.reload(id) || !(runtime=script()) ||
+            runtime->debugRun("document.body.firstChild.textContent")!="1 click" ||
+            !counter.setEnabled(id,false) || bp::test::panelFor(client)) {
+            std::puts("FAIL folder example reload or stop"); return 1;
+        }
+        ShowWindow(client,SW_HIDE);
+        std::puts("PASS folder example original CSS pixels click notice persisted count cleanup");
+    }
+
+    // A real directory with a nested cycle, multiple aliases for the same
+    // module, a JSON dependency and a CSS import. No source transformation.
+    {
+        namespace fs=bp::fs;
+        const auto root=workspace / L"folder source";
+        const auto installed=workspace / L"plugins" / root.filename();
+        fs::create_directories(root / L"lib");
+        std::ofstream(root/L"manifest.json") << R"({"meta":{"name":"nested"},"name":"FolderTest","version":"2","author":"Fixture"})";
+        std::ofstream(root/L"index.js") << R"JS(
+            const api=require("./lib");
+            const css=require("./ui.css");
+            if (api!==require("./lib/index.js") || api.flag!==42 || !api.cycle ||
+                require.resolve("./lib/info")!=="lib/info.json" || css.trim()!==".test{color:#bee}")
+                throw Error("module resolution or caching failed");
+            for (const request of ["../other","./lib/../../other","node:fs","./missing","./.hidden","./node_modules/test"]) {
+                let rejected=false;
+                try { require(request); } catch { rejected=true; }
+                if (!rejected) throw Error("unexpected module "+request);
+            }
+            module.exports=class {
+                start() {
+                    const n=Number(localStorage.getItem("runs")||0)+1;
+                    localStorage.setItem("runs",String(n));
+                    BdApi.UI.showToast("module run "+n);
+                }
+                stop() {}
+            };
+        )JS";
+        std::ofstream(root/L"lib/index.js") << R"JS(
+            exports.first=true;
+            exports.cycle=require("../cycle").seen;
+            exports.flag=require("./info").answer;
+        )JS";
+        std::ofstream(root/L"cycle.cjs") << "exports.seen=require('./lib').first;";
+        std::ofstream(root/L"lib/info.json") << R"({"answer":42})";
+        std::ofstream(root/L"ui.css") << ".test{color:#bee}";
+        std::ofstream(root/L".hidden.js") << "module.exports=1";
+        std::ofstream(root/L"LICENSE") << "Test license";
+        fs::create_directories(root/L"node_modules");
+        std::ofstream(root/L"node_modules/test.js") << "module.exports=1";
+        bp::PluginHost app(workspace,client);
+        const auto id=app.installScript(root/L"manifest.json");
+        auto disabled=[&] {
+            for (const auto& p : app.scan()) if (p.id==id)
+                return p.removable() && p.folderPackage && p.version==L"2" && p.author==L"Fixture" && !p.enabled && !p.running;
+            return false;
+        };
+        const auto rejected=[&](const fs::path& source) {
+            try { app.installScript(source); } catch (const std::exception&) { return true; }
+            return false;
+        };
+        if (id!=L"FolderTest" || !disabled() || !rejected(root/L"index.js") || fs::exists(installed/L".hidden.js") ||
+            fs::exists(installed/L"node_modules") || !fs::is_regular_file(installed/L"LICENSE")) {
+            std::puts("FAIL folder installation or duplicate"); return 1;
+        }
+        std::ofstream(root/L"lib/index.js") << "throw Error('read external copy')";
+        if (!app.setEnabled(id,true) || app.takeNotice().find(L"module run 1")==std::wstring::npos ||
+            !app.reload(id) || app.takeNotice().find(L"module run 2")==std::wstring::npos) {
+            std::printf("FAIL folder activation or reload %ls\n",app.status(id).c_str()); return 1;
+        }
+        std::ofstream(installed/L".workbench") << "private edit";
+        const auto backup=app.archiveScript(id);
+        if (fs::exists(installed) || !fs::is_regular_file(backup/L"lib/info.json")) return 1;
+        fs::create_directory(installed);
+        std::ofstream(installed/L"keep.txt") << "untouched";
+        bool refused=false;
+        try { app.installScript(backup,true); } catch (const std::exception&) { refused=true; }
+        if (!refused || !fs::exists(backup) || fs::file_size(installed/L"keep.txt")!=9) return 1;
+        fs::rename(installed,workspace/L"other folder");
+        if (app.installScript(backup,true)!=id || fs::exists(backup) || fs::file_size(installed/L".workbench")!=12 ||
+            !disabled() || !app.setEnabled(id,true) ||
+            app.takeNotice().find(L"module run 3")==std::wstring::npos || !app.setEnabled(id,false)) {
+            std::puts("FAIL folder restore or settings"); return 1;
+        }
+        const auto invalid=workspace/L"bad folder";
+        fs::create_directory(invalid);
+        std::ofstream(invalid/L"index.js") << "throw Error('never execute during import')";
+        for (const char* json : {"{",R"({"id":"Test","runtime":"js","entry":"../other.js"})",
+                R"({"id":"Test","runtime":"js","entry":"index.js","api":88})",
+                R"({"id":"Test","runtime":"dll","entry":"index.js"})",
+                R"({"id":"Test","runtime":"js","entry":"index.js","capabilities":999})"}) {
+            std::ofstream(invalid/L"plugin.json") << json;
+            if (!rejected(invalid) || fs::exists(workspace/L"plugins"/invalid.filename())) {
+                std::puts("FAIL invalid package was installed"); return 1;
+            }
+        }
+        std::ofstream(invalid/L"plugin.json") << R"({"id":"syntax","runtime":"js","entry":"index.js"})";
+        std::ofstream(invalid/L"index.js") << "module.exports = {";
+        if (!rejected(invalid) || fs::exists(workspace/L"plugins"/invalid.filename())) return 1;
+        std::ofstream(invalid/L"index.js") << "throw Error('only on enable')";
+        std::ofstream(invalid/L"oversize.js") << " ";
+        fs::resize_file(invalid/L"oversize.js",8u*1024*1024+1);
+        if (!rejected(invalid) || fs::exists(workspace/L"plugins"/invalid.filename())) return 1;
+        fs::rename(invalid/L"oversize.js",workspace/L"oversize.js");
+        std::ofstream(invalid/L"unsupported.exe") << "plain text";
+        if (!rejected(invalid) || fs::exists(workspace/L"plugins"/invalid.filename())) return 1;
+        fs::rename(invalid/L"unsupported.exe",workspace/L"invalid-file.txt");
+        const auto pending=app.installScript(invalid/L"plugin.json");
+        app.scan();
+        if (pending!=L"syntax" || app.setEnabled(pending,true) ||
+            app.status(pending).find(L"only on enable")==std::wstring::npos) return 1;
+        app.archiveScript(pending);
+        std::puts("PASS folder modules cache cycles JSON CSS disabled local copy limits reload archive undo");
+    }
+
     // Import a package unrelated to any built-in. Its top-level code would
     // throw if the installer tried to evaluate it in the compiler realm.
     {

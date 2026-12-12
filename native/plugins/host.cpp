@@ -2,6 +2,7 @@
 #include "host.hpp"
 #include "music.hpp"
 #include "plugin_store.hpp"
+#include "folder_package.hpp"
 #include "worker.hpp"
 #include <memory>
 #include "compat/js_compat.hpp"
@@ -9,8 +10,6 @@
 #include <fstream>
 #include <list>
 #include <algorithm>
-#include <charconv>
-#include <sstream>
 #include <cctype>
 #include <iterator>
 
@@ -19,10 +18,6 @@
 namespace bp {
 
 namespace {
-
-constexpr uint32_t kKnownCapabilities =
-    BPH_CAP_SETTINGS | BPH_CAP_CLIENT_WINDOW | BPH_CAP_OVERLAY |
-    BPH_CAP_MEDIA_READ | BPH_CAP_MEDIA_CONTROL;
 
 std::wstring narrowToWide(const std::string& text) {
     if (text.empty()) return {};
@@ -54,35 +49,6 @@ void copyWide(wchar_t* dst, size_t dstChars, const wchar_t* src) {
     size_t i = 0;
     for (; i + 1 < dstChars && src[i]; ++i) dst[i] = src[i];
     dst[i] = L'\0';
-}
-
-// Minimal JSON string extractor: finds "key": "value" pairs.
-std::string jsonGetString(const std::string& json, const std::string& key) {
-    const std::string needle = "\"" + key + "\"";
-    size_t pos = json.find(needle);
-    if (pos == std::string::npos) return {};
-    pos = json.find(':', pos + needle.size());
-    if (pos == std::string::npos) return {};
-    pos = json.find('"', pos + 1);
-    if (pos == std::string::npos) return {};
-    size_t end = json.find('"', pos + 1);
-    if (end == std::string::npos) return {};
-    std::string raw = json.substr(pos + 1, end - pos - 1);
-    // Unescape common sequences.
-    std::string out;
-    out.reserve(raw.size());
-    for (size_t i = 0; i < raw.size(); ++i) {
-        if (raw[i] == '\\' && i + 1 < raw.size()) {
-            char c = raw[++i];
-            switch (c) {
-            case 'n': out.push_back('\n'); break;
-            case 't': out.push_back('\t'); break;
-            case 'r': out.push_back('\r'); break;
-            default: out.push_back(c);
-            }
-        } else out.push_back(raw[i]);
-    }
-    return out;
 }
 
 bool isScript(const fs::path& file) {
@@ -152,17 +118,6 @@ std::wstring switchOwner(const PluginInfo& p, const fs::path& workspace) {
         L":" + p.id + L":" + p.runtime + L":" + file;
 }
 
-bool containedFile(const fs::path& root, const fs::path& file) {
-    std::error_code ec;
-    if (!fs::is_regular_file(file, ec)) return false;
-    const auto actual = fs::canonical(file, ec);
-    if (ec) return false;
-    const auto base = fs::canonical(root, ec);
-    if (ec) return false;
-    const auto relative = actual.lexically_relative(base);
-    return !relative.empty() && !relative.is_absolute() && *relative.begin() != L"..";
-}
-
 } // namespace
 
 struct PluginHost::Impl {
@@ -211,81 +166,17 @@ std::vector<PluginInfo> PluginHost::scan() {
             if (isScript(entry.path()) && entry.is_regular_file(ec)) discovered.push_back(scriptInfo(entry.path()));
             continue;
         }
-        auto manifestPath = entry.path() / L"plugin.json";
-        std::ifstream in(manifestPath);
-        // BetterDiscord/Vencord-style package: manifest.json + index.js entry.
-        // Discovered generically; the shared JS runtime owns the contract.
-        if (!in) {
-            auto bdManifest = entry.path() / L"manifest.json";
-            auto bdEntry = entry.path() / L"index.js";
-            if (fs::exists(bdManifest) && fs::exists(bdEntry)) {
-                PluginInfo info;
-                info.directory = entry.path();
-                std::ifstream bdIn(bdManifest);
-                std::stringstream bdBuf;
-                bdBuf << bdIn.rdbuf();
-                const auto bdJson = bdBuf.str();
-                info.id = narrowToWide(jsonGetString(bdJson, "name"));
-                if (info.id.empty()) info.id = entry.path().filename().wstring();
-                info.name = info.id;
-                info.version = narrowToWide(jsonGetString(bdJson, "version"));
-                info.author = narrowToWide(jsonGetString(bdJson, "author"));
-                info.available = containedFile(entry.path(), bdEntry);
-                info.runtime = L"js";
-                info.entryFile = bdEntry;
-                info.capabilities = BPH_CAP_OVERLAY;
-                info.status = info.enabled ? L"Ready to start" : L"Disabled";
-                discovered.push_back(std::move(info));
-                continue;
-            }
-        }
         PluginInfo info;
-        info.directory = entry.path();
-        if (!in) {
-            info.name = entry.path().filename().wstring();
-            info.status = L"No plugin.json manifest; skipped";
-            discovered.push_back(std::move(info));
-            continue;
-        }
-        std::stringstream buf;
-        buf << in.rdbuf();
-        const auto json = buf.str();
-        info.id = narrowToWide(jsonGetString(json, "id"));
-        if (entry.path() == builtin && std::any_of(discovered.begin(), discovered.end(), [&](const auto& p) {
-                return _wcsicmp(p.id.c_str(), info.id.c_str()) == 0;
+        try {
+            info=package::describe(entry.path());
+            if (entry.path()==builtin && std::any_of(discovered.begin(),discovered.end(),[&](const auto& p) {
+                return _wcsicmp(p.id.c_str(),info.id.c_str())==0;
             })) continue;
-        info.name = narrowToWide(jsonGetString(json, "name"));
-        info.version = narrowToWide(jsonGetString(json, "version"));
-        info.author = narrowToWide(jsonGetString(json, "author"));
-        std::string entryName = jsonGetString(json, "entry");
-        info.runtime = narrowToWide(jsonGetString(json, "runtime"));
-        std::string spriteName = jsonGetString(json, "sprite");
-        if (!spriteName.empty()) info.spriteFile = entry.path() / spriteName;
-        info.entryFile = entry.path() / (entryName.empty()
-            ? (info.runtime == L"js" ? std::string(info.id.empty() ? "plugin" : wideToNarrow(info.id)) + ".js"
-                                     : wideToNarrow(info.id) + ".dll")
-            : entryName);
-        // Capability bits are decimal integers in the manifest.
-        uint32_t caps = 0;
-        if (const auto capPos = json.find("\"capabilities\""); capPos != std::string::npos) {
-            const auto colon = json.find(':', capPos);
-            const auto start = colon == std::string::npos ? colon : json.find_first_not_of(" \t\r\n", colon + 1);
-            if (start == std::string::npos ||
-                std::from_chars(json.data() + start, json.data() + json.size(), caps).ec != std::errc{})
-                caps = ~kKnownCapabilities;
-        }
-        info.capabilities = caps;
-        std::wstring problem;
-        if (info.id.empty()) problem = L"Manifest is missing an id";
-        else if (caps & ~kKnownCapabilities) problem = L"Manifest requests unknown capabilities";
-        else if (!containedFile(entry.path(), info.entryFile)) problem = L"Missing entry file inside the plugin folder";
-        else if (!info.spriteFile.empty() && !containedFile(entry.path(), info.spriteFile)) problem = L"Missing sprite inside the plugin folder";
-        else if (!info.runtime.empty() && info.runtime != L"js" && info.runtime != L"native" && info.runtime != L"dll") problem = L"Unsupported plugin runtime";
-        info.available = problem.empty();
-        if (!problem.empty()) {
-            info.status = problem;
-        } else {
-            info.status = info.enabled ? L"Ready to start" : L"Disabled";
+            info.folderPackage=entry.path()!=builtin && info.runtime==L"js";
+        } catch (const std::exception& error) {
+            info.directory=entry.path();
+            info.name=entry.path().filename().wstring();
+            info.status=narrowToWide(error.what());
         }
         discovered.push_back(std::move(info));
     }
@@ -394,6 +285,8 @@ bool PluginHost::start(const std::wstring& id) {
             return true;
         }
         auto* runtime = new bp::compat::JsCompatRuntime(clientWindow(), p->spriteFile, p->entryFile);
+        if (p->folderPackage && p->spriteFile.empty() && !vencord::generated(p->entryFile))
+            runtime->setPackageRoot(p->directory);
         runtime->setClientWindowResolver([this] { return clientWindow(); });
         // Use one passive, in-memory layer per visual JS package. Discord's
         // partial redraws cannot reliably retire a stale text row or sprite.
@@ -620,13 +513,18 @@ bool PluginHost::reload(const std::wstring& id) {
 
 fs::path PluginHost::archiveScript(const std::wstring& id) {
     auto* p = impl_->byId(id);
-    if (!p || !p->available || !p->singleFile) throw std::runtime_error("Select an installed script.");
-    const auto workspace = fs::canonical(impl_->workspace);
-    const auto file = p->entryFile;
-    const auto attrs = GetFileAttributesW(file.c_str());
-    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
-        fs::canonical(file) != workspace / L"plugins" / file.filename() || !isScript(file) ||
-        scriptInfo(file).id != id)
+    if (!p || !p->removable()) throw std::runtime_error("Select an installed JavaScript plugin.");
+    const auto workspace=fs::canonical(impl_->workspace);
+    const auto file=p->folderPackage ? p->directory : p->entryFile;
+    package::ordinary(file);
+    if (file!=workspace/L"plugins"/file.filename())
+        throw std::runtime_error("Choose a plugin directly inside your plugins folder.");
+    if (p->folderPackage) {
+        const auto current=package::describe(file);
+        if (current.id!=id || current.runtime!=L"js" || current.entryFile!=p->entryFile ||
+            current.capabilities!=p->capabilities || current.version!=p->version)
+            throw std::runtime_error("The plugin changed. Refresh the list and try again.");
+    } else if (!fs::is_regular_file(file) || !isScript(file) || scriptInfo(file).id!=id)
         throw std::runtime_error("The plugin changed. Refresh the list and try again.");
 
     const auto backup = workspace / L".local" / L"removed-plugins";
@@ -647,11 +545,20 @@ fs::path PluginHost::archiveScript(const std::wstring& id) {
     return copy;
 }
 
-std::wstring PluginHost::installScript(const fs::path& source) {
+std::wstring PluginHost::installScript(const fs::path& source, bool undoRemoval) {
     vencord::Output compiled;
     PluginInfo candidate;
     auto filename = source.filename();
-    if (fs::is_directory(source) || vencord::entry(source)) {
+    const auto folder=package::selectedRoot(source);
+    if (!folder.empty()) {
+        candidate=package::describe(folder);
+        if (candidate.runtime!=L"js")
+            throw std::runtime_error("Add plugin accepts JavaScript packages. Native DLLs require manual installation.");
+        filename=folder.filename();
+        if (filename.empty() || filename.native().front()==L'.')
+            throw std::runtime_error("Select the named folder containing the plugin.");
+        candidate.folderPackage=true;
+    } else if (fs::is_directory(source) || vencord::entry(source)) {
         compiled = vencord::compile(source);
         candidate.runtime = L"js";
         candidate.capabilities = BPH_CAP_OVERLAY | BPH_CAP_SETTINGS;
@@ -669,13 +576,34 @@ std::wstring PluginHost::installScript(const fs::path& source) {
     const auto root = impl_->root();
     fs::create_directories(root);
     if (fs::canonical(root) != fs::canonical(impl_->workspace) / L"plugins") throw std::runtime_error("Choose a normal plugins folder.");
+    if (fs::exists(root/filename))
+        throw std::runtime_error("A plugin with this file or folder name already exists.");
     auto installed = candidate;
-    installed.entryFile = root / filename;
+    std::vector<package::File> files;
+    if (candidate.folderPackage) {
+        if (undoRemoval) {
+            const auto backup=fs::canonical(impl_->workspace)/L".local"/L"removed-plugins";
+            if (source!=folder || folder.parent_path().parent_path()!=backup)
+                throw std::runtime_error("Select the original backup to undo a removal.");
+        } else {
+            files=package::snapshot(folder,false);
+            package::checkEntry(files,candidate.entryFile.lexically_relative(folder));
+        }
+        installed.directory=root/filename;
+        installed.entryFile=installed.directory/candidate.entryFile.lexically_relative(folder);
+    } else installed.entryFile=root/filename;
     addon::Store db(impl_->workspace);
     const auto key = switchOwner(installed, impl_->workspace);
     if (!db.save(key, db.load(key), {{"enabled", "0"}})) throw std::runtime_error("Could not save plugin preferences.");
     std::error_code ec;
-    if (!compiled.script.empty()) vencord::publish(installed.entryFile, compiled.script);
+    if (candidate.folderPackage && undoRemoval) {
+        // A user may have edited the installed copy. Restore it intact,
+        // including files that the importer would not copy from a download.
+        if (!MoveFileW(folder.c_str(),installed.directory.c_str()))
+            throw std::runtime_error("Could not restore the folder. Your backup was kept.");
+        RemoveDirectoryW(folder.parent_path().c_str()); // Only succeeds when empty.
+    } else if (candidate.folderPackage) package::publish(impl_->workspace,installed,files);
+    else if (!compiled.script.empty()) vencord::publish(installed.entryFile, compiled.script);
     else if (!fs::copy_file(source, installed.entryFile, fs::copy_options::none, ec))
         throw std::runtime_error("Could not copy the plugin. Check for an existing file with that name.");
     return installed.id;

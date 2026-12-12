@@ -1,0 +1,10 @@
+{
+  "id": "click-counter",
+  "name": "Click counter",
+  "version": "1.0.0",
+  "author": "BetterPhoenix",
+  "api": 1,
+  "runtime": "js",
+  "entry": "src/index.cjs",
+  "capabilities": 5
+}

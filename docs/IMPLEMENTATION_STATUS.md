@@ -7,7 +7,7 @@ The goal is plug-and-play support for original BetterDiscord and Vencord addons 
 - The Win32 manager detects completed native installations and prefers a running client. Advanced selection remains available. No browser runtime is bundled.
 - Appearance and Quick CSS produce one native palette. The editor and developer tools use the same compiler. Eight color slots, root variables, aliases and fallbacks are available. [Plugin panels and menus](VENCORD_COMPAT.md#quick-css-on-plugin-panels) accept a separate subset of selectors and declarations. Arbitrary Phoenix selectors, layout changes to Discord and remote imports remain unsupported.
 - The Background page accepts files and pasted images. It normalizes images on a worker and can undo the last replacement or removal. Fill, Fit, drag, keyboard nudging and 100–400% zoom use the same placement math as the renderer. Old themes default to centered Fill.
-- Oneko ships inside the manager, including its license. User packages take precedence over bundled IDs. Use **Plugins → Add plugin...** for a [single-file script](LOCAL_PLUGINS.md). Each enabled script uses a separate worker. Only install trusted packages. Native DLLs share the manager process.
+- Oneko ships inside the manager, including its license. User packages take precedence over bundled IDs. Use **Plugins → Add plugin...** for a [single-file script](LOCAL_PLUGINS.md) or a [folder package](LOCAL_PLUGINS.md#try-a-folder). Each enabled script uses a separate worker. Only install trusted packages. Native DLLs share the manager process.
 - Isolated tests exercise overlapping independent probes, stale output rejection, JS timers and lifecycle, package reloads, GPU readback, file transactions, native desktop controls and updater rollback. A green run establishes those behaviors only.
 
 ## Live observations on 12 December 2026
@@ -37,6 +37,8 @@ The first file-based clock test required a manual redraw to appear and left 52 s
 [Source import](LOCAL_PLUGINS.md#install-a-vencord-plugin) accepts a local Vencord entry or folder, compiles the static module graph offline, and stores a disabled copy. The portable UI test imports the original SpotifyControls TSX and verifies activation, [plugin-defined settings](VENCORD_COMPAT.md#shared-runtime-and-settings), worker reload, restart, removal and undo. A second test loads an independent plugin with a nested module and checks that changing the source after installation cannot change the installed copy.
 
 In a separate development run, the installed SpotifyControls script from the extracted ZIP rendered over the Phoenix account group. Windows mouse messages reached pause, seek and play against a test-owned silent player. No actual Spotify session was used.
+
+The [folder package tests](../native/plugins/compat/bd_package_tests.cpp) cover cached and circular CommonJS imports, JSON and CSS files, isolated copies, duplicates, settings, removal and recovery. The portable UI test starts a worker with a nested entry, checks its notice, removes it and restores the disabled folder with a user-added file. Dependencies resolve when requested. Importing source alone gives no compatibility credit.
 
 ## Original plugin evidence
 

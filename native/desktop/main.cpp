@@ -674,7 +674,7 @@ private:
             if (id == kPluginToggle || id == kPluginReload || id == kPluginRemove) {
                 const auto* plugin = selectedPlugin();
                 enabled = enabled && plugin && plugin->available && (id != kPluginReload || plugin->enabled);
-                if (id == kPluginRemove) enabled = enabled && plugin && plugin->singleFile;
+                if (id == kPluginRemove) enabled = enabled && plugin && plugin->removable();
                 if (id == kPluginToggle) SetWindowTextW(child, plugin && plugin->enabled ? L"Disable" : L"Enable");
             }
             if (updateRestarting_ && !permanent && id != kUpdateStatus) enabled = false;
@@ -1227,7 +1227,7 @@ private:
             if (filter[0] && FindStringOrdinal(FIND_FROMSTART, fields.c_str(), -1, filter, -1, TRUE) < 0) continue;
             const auto type = plugin.singleFile && plugin.entryFile.filename().wstring().ends_with(L".vencord.js")
                 ? ((plugin.capabilities & BPH_CAP_MEDIA_CONTROL) ? L"Vencord · media controls" : L"Vencord")
-                : plugin.runtime == L"js" ? L"JS" : L"Native DLL";
+                : plugin.folderPackage ? L"JS folder" : plugin.runtime == L"js" ? L"JS" : plugin.runtime.empty() && !plugin.available ? L"Folder" : L"Native DLL";
             const auto version = plugin.version.empty() ? L"" : L"   v" + plugin.version;
             const std::wstring line = L"  " + item + version + L"   ·   " + type + L"   ·   " +
                 (plugin.running ? L"Running" : plugin.status);
@@ -1251,7 +1251,7 @@ private:
     }
     void removeScript() {
         const auto* plugin = selectedPlugin();
-        if (!plugin || !plugin->available || !plugin->singleFile) return;
+        if (!plugin || !plugin->removable()) return;
         try {
             removedScript_ = plugins_.archiveScript(plugin->id);
             setMessage(L"Removed " + plugin->name + L". A backup and your settings were kept.");
@@ -1264,7 +1264,7 @@ private:
             OPENFILENAMEW picker{};
             picker.lStructSize = sizeof(picker);
             picker.hwndOwner = hwnd_;
-            picker.lpstrFilter = L"Plugins (*.plugin.js, index.ts, index.tsx)\0*.plugin.js;index.ts;index.tsx;index.js;index.jsx\0BetterDiscord plugins\0*.plugin.js\0Vencord entry points\0index.ts;index.tsx;index.jsx;index.js\0\0";
+            picker.lpstrFilter = L"Plugin files\0*.plugin.js;index.ts;index.tsx;index.js;index.jsx;manifest.json;plugin.json\0Folder manifests\0manifest.json;plugin.json\0BetterDiscord plugins\0*.plugin.js\0Vencord entry points\0index.ts;index.tsx;index.jsx;index.js\0\0";
             picker.lpstrFile = filename;
             picker.nMaxFile = static_cast<DWORD>(std::size(filename));
             picker.lpstrTitle = L"Add a local plugin";
@@ -1273,7 +1273,7 @@ private:
             source = filename;
         }
         try {
-            const auto id = plugins_.installScript(source);
+            const auto id = plugins_.installScript(source, source == removedScript_);
             if (source == removedScript_) removedScript_.clear();
             page_ = 2;
             layout();
@@ -1558,7 +1558,7 @@ private:
         } else if (page_ == 2) {
             const bool empty = SendMessageW(control(kPluginList), LB_GETCOUNT, 0, 0) == 0;
             label(dc, empty ? L"No matches. Clear the search or add a plugin."
-                            : L"Drop a Vencord folder or BetterDiscord .plugin.js file here.", left, 542, content - 164, 24);
+                            : L"Drop a plugin folder or .plugin.js file here.", left, 542, content - 164, 24);
             label(dc, L"Keep BetterPhoenix open while using plugins. Native DLLs have full app access.", left, 570, content, 24);
         } else if (page_ == 3) {
             roundedRect(dc, rect(left, 118, content, 178), kCard, kBorder, scale(14));
@@ -1683,7 +1683,7 @@ private:
                 std::error_code ec;
                 if ((droppedName.size() >= 10 && !_wcsicmp(filename + droppedName.size() - 10, L".plugin.js")) ||
                     bp::fs::is_directory(file, ec) || base == L"index.ts" || base == L"index.tsx" ||
-                    base == L"index.js" || base == L"index.jsx") installScript(file);
+                    base == L"index.js" || base == L"index.jsx" || base == L"manifest.json" || base == L"plugin.json") installScript(file);
                 else if (_wcsicmp(bp::fs::path(filename).extension().c_str(), L".css") == 0) loadCss(filename);
                 else { page_ = 1; layout(); importImage(filename); }
             }

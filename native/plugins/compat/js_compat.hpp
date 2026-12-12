@@ -71,6 +71,7 @@ public:
     // set when the callback threw; the runtime stays usable.
     bool invokeLifecycle(const char* which);
     // Native text or styled panels for packages granted the overlay capability.
+    void setPackageRoot(const std::filesystem::path& root) { packageRoot_ = root; }
     void enableNativePanel() { nativePanel_ = true; }
     // D3D11 compositor channel: when set, every tick publishes the plugin
     // DOM tree as raw BGRA (plugin-surface.bgra) + metadata
@@ -109,6 +110,7 @@ private:
     void deliverMedia();
     Impl* impl_ = nullptr;
     bool nativePanel_ = false;
+    std::filesystem::path packageRoot_;
     std::wstring error_;
     std::wstring lastError_;
     std::function<HWND()> resolver_;

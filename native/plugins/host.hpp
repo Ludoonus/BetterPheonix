@@ -19,6 +19,8 @@ struct PluginInfo {
     std::wstring name;
     std::wstring version, author;
     bool singleFile = false;
+    bool folderPackage = false;
+    bool removable() const { return available && (singleFile || folderPackage); }
     uint32_t capabilities = 0;
     fs::path directory;      // <workspace>/plugins/<id>
     fs::path entryFile;      // DLL or original JS source
@@ -61,7 +63,7 @@ public:
     void setPanelCss(const std::string& css);
     void isolateScripts(const fs::path& executable);
     std::wstring status(const std::wstring& id) const;
-    std::wstring installScript(const fs::path& source);
+    std::wstring installScript(const fs::path& source, bool undoRemoval = false);
     fs::path archiveScript(const std::wstring& id);
     bool reload(const std::wstring& id);
     void stopAll();

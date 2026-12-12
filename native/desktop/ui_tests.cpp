@@ -466,6 +466,31 @@ int wmain(int argc, wchar_t** argv) {
                 "Restored source should remain disabled");
         close(app);
 
+        const auto packageFolder=workspace/L"Folder UI";
+        fs::create_directories(packageFolder/L"lib");
+        std::ofstream(packageFolder/L"plugin.json") << R"({"id":"folder-ui","name":"Folder UI","api":1,"runtime":"js","entry":"lib/main.cjs","capabilities":4})";
+        std::ofstream(packageFolder/L"message.json") << R"({"text":"Folder loaded"})";
+        std::ofstream(packageFolder/L"lib/main.cjs") << "const message=require('../message.json').text;"
+            "module.exports={start(){BdApi.UI.showToast(message)},stop(){}};";
+        launch(app,portableExecutable,{}, {},packageFolder);
+        filter(L"Folder UI");
+        const auto folderCopy=portableData/L"plugins/Folder UI";
+        require(fs::is_regular_file(folderCopy/L"lib/main.cjs") && workers(app,portableExecutable).empty() &&
+                text(control(app,811))==L"Enable" && IsWindowEnabled(control(app,816)), "Folder did not install disabled");
+        std::ofstream(packageFolder/L"message.json") << "{}";
+        click(app,811);
+        wait(app,[&]{return text(control(app,700)).find(L"Folder loaded")!=std::wstring::npos;},
+             "The original module did not run from its installed copy");
+        require(workers(app,portableExecutable).size()==1, "Folder did not start in its own worker");
+        std::ofstream(folderCopy/L".my-edits") << "saved";
+        click(app,816);
+        require(!fs::exists(folderCopy) && workers(app,portableExecutable).empty(), "Folder removal leaked its worker");
+        click(app,817);
+        require(fs::is_regular_file(folderCopy/L"message.json") && fs::file_size(folderCopy/L".my-edits")==5 &&
+                text(control(app,811))==L"Enable" &&
+                workers(app,portableExecutable).empty(), "Restored folder lost files or started automatically");
+        close(app);
+
         // A second, unrelated source tree makes hardcoded player options fail.
         // Its own checks and onChange control the available settings.
         const auto probe = workspace / L"settings probe" / L"index.ts";

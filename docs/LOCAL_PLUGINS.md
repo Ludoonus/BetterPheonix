@@ -57,7 +57,12 @@ To try an unchanged BetterDiscord plugin, disable the other Oneko copies first. 
 
 ## Try a folder
 
-Open **Plugins → Open folder**. Copy [local-clock](../examples/local-clock/) there with `plugin.json` and `index.js` directly inside `local-clock/`. Switch pages and return to **Plugins**, search for **Local clock** and choose **Enable**. Edit the installed copy and use **Reload** to test changes. To uninstall a folder package, disable it and move its folder out of **Open folder**. The **Remove** button applies only to single files.
+1. Extract the plugin if it arrived in a ZIP. Pick the individual folder that contains `plugin.json` or `manifest.json`. For a working example, try [Click counter](../examples/click-counter/) or [Local clock](../examples/local-clock/).
+2. Drop that folder onto BetterPhoenix. You can also choose **Plugins → Add plugin...** and select the manifest. The app checks the entry syntax, copies the package to **Open folder** and leaves it disabled.
+3. Select **Enable** when you trust the plugin. For Click counter, connect Phoenix and click the button to increase the count. Select **Reload** to reread the installed files. The count persists.
+4. **Remove** stops the worker and moves the installed folder to `data/.local/removed-plugins/`. **Undo remove** moves it back intact with its switch off. A replacement at the original path prevents restoration and leaves the backup alone. You can also add an archived folder manually after reopening the manager.
+
+The source you selected stays untouched. Editing the source outside BetterPhoenix has no effect on an installed copy. To replace an installed version, remove it and add the revised folder. Keep the plugin ID stable to retain settings.
 
 `Running` means the script started. Local clock and Oneko draw click-through layers over the visible client. They cannot add interactive Discord controls. Multiple text panels can overlap. If a package interferes with startup, close the manager and move that package out of the plugins folder.
 
@@ -65,7 +70,16 @@ Open **Plugins → Open folder**. Copy [local-clock](../examples/local-clock/) t
 
 Copy the [manifest](../examples/local-clock/plugin.json). Give the folder and `id` a new, unique lowercase name using letters, numbers and hyphens. Set a display name and version. Keep `runtime` set to `js`, `api` at 1 and `capabilities` at 4 for this visual example.
 
-The entry script exports an object with `start()` and `stop()`. Both methods receive that object as `this`. Create UI in start, retain references to it and your timer IDs, then remove the UI and clear your timers in stop. Use a self-contained script without external modules.
+The entry script exports an object with `start()` and `stop()`. Both methods receive that object as `this`. Create UI in start, retain references to it and your timer IDs, then remove the UI and clear your timers in stop. Use [the modular example](../examples/click-counter/src/index.cjs) to split a plugin across files.
+
+### Local modules
+
+A `plugin.json` package declares its own relative JavaScript entry. A `manifest.json` package uses `name` for its ID and `index.js` for its entry. Built-in Oneko and native DLLs have separate loading paths. To import a Vencord TypeScript source tree that also has a manifest, select its `index.ts` or `index.tsx` directly.
+
+- Use `require("./lib")` for local JavaScript and `require("../labels.json")` for data. The resolver tries exact paths, then `.js`, `.cjs`, `.json` and directory index files. Write paths with forward slashes and matching case. A CSS import with an explicit `.css` extension returns text for `BdApi.DOM.addStyle`.
+- A worker loads a private snapshot on activation. Repeated requests for a module share its exports. Circular dependencies can see partial exports. The host resolves dependencies when the plugin requests them, so a missing dependency can fail on enable or later.
+- The importer accepts up to 256 entries including folders, 12 levels of nesting, 8 MiB per file, 16 MiB total and a 64 KiB manifest. It copies JavaScript, JSON, CSS, common images, documentation, licenses and source maps. Dot-prefixed paths and `node_modules` are skipped. Linked files and unsupported file types can prevent import.
+- Use a built CommonJS package. Node.js system modules, npm dependency installation, external paths and remote module downloads are unavailable. Installing a folder runs no package scripts. Native DLLs require manual installation and have the full privileges of the manager.
 
 | API | Current behavior |
 | --- | --- |
