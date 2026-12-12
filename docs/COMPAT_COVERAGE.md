@@ -31,7 +31,8 @@ the DOM painter contract, and the verification gates.
 | `BdApi.Data` and bound `new BdApi(name).Data` | save, load and delete JSON values | scoped to the plugin ID |
 | `BdApi.UI.showToast` | manager footer notice | one pending message per worker |
 | `module.exports` object or class | host invokes start after eval and stop before teardown; a throwing start fails the plugin with the original error | observed in the package gate (`bd-lifecycle`) |
-| other `BdApi` members (Components, Patcher, Alerts, Modal, webpack, Logger, Notifier) | getter reports an unsupported contract | explicit rejection, never silent no-op |
+| [`BdApi.Patcher`](VENCORD_COMPAT.md#betterdiscord-method-patches) | Static and bound methods in one worker | Prototype, dispatcher and React callbacks. Native methods and other workers are inaccessible. |
+| other `BdApi` members (Components, Alerts, Modal, webpack, Logger, Notifier) | getter reports an unsupported contract | explicit rejection, never silent no-op |
 | `Vencord`, `require` | getter throws actionable TypeError | explicit rejection, never silent no-op |
 | [Plugin events](LOCAL_PLUGINS.md#plugin-events) | Vencord `flux` declarations and dispatcher lookup in both APIs | Ordered local delivery and Windows media updates. No Discord channel, message or voice provider. |
 | [Linked plugins](LOCAL_PLUGINS.md#linked-plugins) | Literal Vencord dependencies and JavaScript folder manifests | Worker tests cover transitive order, missing IDs, cycles, restart and rollback. The desktop test accepts and declines linked changes. |

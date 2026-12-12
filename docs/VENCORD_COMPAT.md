@@ -29,6 +29,16 @@ Accessing `BdApi.React` or `BdApi.ReactDOM` starts the [shared renderer](../nati
 
 The [plugin tree](../native/plugins/compat/addon_dom.inc) supports basic elements, class lists, simple tag, ID and class queries, child moves and scoped styles. It contains only the plugin's nodes. `Webpack.getModule` and `getByKeys` can resolve the [Flux dispatcher](LOCAL_PLUGINS.md#plugin-events), React and ReactDOM. Looking up the dispatcher by its keys alone does not load the BetterDiscord React renderer. Discord's private modules and document are unavailable.
 
+### BetterDiscord method patches
+
+Use `BdApi.Patcher.before(caller, object, method, callback)` or `new BdApi(caller).Patcher.before(object, method, callback)`. Both forms support `before`, `instead`, `after`, `getPatchesByCaller` and `unpatchAll`. Each successful registration returns a function that removes just that callback. The [fixture](../tests/fixtures/bd-package/bd-probe/patcher.js) shows both forms on prototype methods and the local dispatcher.
+
+A `before` callback can change the argument array. An `instead` callback can call the next handler with `next.apply(receiver, args)`. An `after` callback can replace the result by returning a value other than `undefined`. Call `unpatchAll()` on the bound API in `stop()` to release the caller's callbacks. The host clears remaining registrations during teardown.
+
+The [worker implementation](../native/plugins/compat/patcher.inc) handles up to 4,096 registrations on local JavaScript objects, including the React module and dispatcher returned by supported Webpack lookups. It returns `null` for read-only methods and non-callable data properties. A missing lifecycle method on an extensible object may be supplied temporarily. A plugin must still check whether its target module exists. Other workers, private Discord modules and native Phoenix methods are outside this scope.
+
+The Windows tests check startup, reload, method restoration and independent runtimes. A React test changes button text and CSS class through `createElement`, measures the rendered pixels and checks that removing the patch preserves component state. For an optional comparison, run `node scripts/compare-bd-patcher.mjs` with Node 22.13 or newer and internet access. The script verifies hashes for the [BetterDiscord API](https://github.com/BetterDiscord/BetterDiscord/blob/8ee45aefd439a83264c0c1884bf4c55a88ee0375/src/betterdiscord/api/patcher.ts) and [implementation](https://github.com/BetterDiscord/BetterDiscord/blob/8ee45aefd439a83264c0c1884bf4c55a88ee0375/src/betterdiscord/modules/patcher.ts), supplies a local dispatcher, and compares the fixture and 128 callback combinations in Node. This comparison covers JavaScript semantics only.
+
 ### Quick CSS on plugin panels
 
 The [desktop compiler](../native/desktop/quick_css.hpp) produces a native palette and a bounded stylesheet for interactive plugin documents. The [panel compiler](../native/desktop/panel_css.hpp) accepts a subset of class, ID, element, exact attribute, substring attribute, descendant, child, hover and focus selectors. Use `:root` for inherited variables. See the [working example](GETTING_STARTED.md#style-a-plugin-panel).

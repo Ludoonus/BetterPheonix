@@ -570,6 +570,55 @@ int main(int argc, char** argv) {
         std::puts("PASS isolated BetterDiscord and Vencord registry startup rollback toggles restart removal");
     }
 
+    if (argc >= 3) {
+        const auto source = workspace / L"PatcherProbe.plugin.js";
+        bp::fs::copy_file(workspace / L"plugins/bd-probe/patcher.js", source);
+        bp::PluginHost hostWithPatches(workspace, client);
+        hostWithPatches.isolateScripts(bp::fs::path(argv[2]));
+        const auto id = hostWithPatches.installScript(source);
+        hostWithPatches.scan();
+        const auto passed = [&] {
+            for (int i = 0; i < 80; ++i) {
+                pumpFor(std::chrono::milliseconds(40));
+                if (hostWithPatches.takeNotice().find(L"PatcherProbe passed") != std::wstring::npos) return true;
+            }
+            return false;
+        };
+        if (id.empty() || !hostWithPatches.setEnabled(id, true) || !passed() ||
+            !hostWithPatches.reload(id) || !passed()) {
+            std::printf("FAIL worker patcher: %ls\n", hostWithPatches.status(id).c_str());
+            return 1;
+        }
+        bp::compat::JsCompatRuntime first(client, {}, source), second(client, {}, source);
+        if (!first.start() || !second.start() || !first.invokeLifecycle("start") ||
+            first.debugRun("BdApi.Webpack.getByKeys('dispatch').isDispatching()") != "true" ||
+            second.debugRun("BdApi.Webpack.getByKeys('dispatch').isDispatching()") != "false" ||
+            second.debugRun(R"JS((() => {
+                const p = new BdApi("Boundary").Patcher;
+                const base = { read() { return 3; } };
+                const child = Object.create(base);
+                const revert = p.after(child, "read", () => 4);
+                if (child.read() !== 4 || base.read() !== 3) return false;
+                revert();
+                if (Object.hasOwn(child, "read")) return false;
+                p.after(child, "read", () => 5);
+                child.read = () => 6;
+                p.unpatchAll();
+                if (child.read() !== 6 || p.after(Object.freeze(base), "read", () => 0) !== null) return false;
+                const undo = p.after(child, "componentDidMount", () => 1);
+                if (child.componentDidMount() !== 1) return false;
+                undo();
+                return !("componentDidMount" in child);
+            })())JS") != "true") {
+            std::puts("FAIL Patcher isolation or method restoration"); return 1;
+        }
+        first.stop();
+        second.stop();
+        if (!hostWithPatches.setEnabled(id, false) || !hostWithPatches.stopTimedOut().empty()) return 1;
+        hostWithPatches.archiveScript(id);
+        std::puts("PASS BetterDiscord Patcher bound static ordering dispatcher cleanup isolation reload");
+    }
+
     // Exercise BetterDiscord without importing any Vencord plugin or media.
     {
         const auto source = workspace / L"Counter.plugin.js";
@@ -600,7 +649,7 @@ int main(int argc, char** argv) {
                 DOM.addStyle(".counter{height:38px;background:#123456}.active{background:#aabbcc}.portal{height:22px;background:#334455}");
                 BdApi.DOM.addStyle("temporary", ".counter{display:none}");
                 BdApi.DOM.removeStyle("temporary");
-                const h = React.createElement;
+                const h = (...args) => React.createElement(...args);
                 globalThis.cleanups = 0;
                 function Counter({label}) {
                     const [n, set] = React.useState(0);
@@ -641,9 +690,27 @@ int main(int argc, char** argv) {
             state()!="Count 1|1|1|0|undefined|true" || !pixels(0xcc)) {
             std::printf("FAIL React input or CSS: %s\n",state().c_str()); return 1;
         }
+        if (probe.debugRun(R"JS((() => {
+            const react = BdApi.Webpack.getByKeys("createElement", "useState");
+            if (react !== BdApi.React || react.default !== react) return false;
+            const cancel = new BdApi("Label").Patcher.before(react, "createElement", (_, args) => {
+                if (args[0] !== "button") return;
+                args[1].className = "counter";
+                args[2] = "Changed " + args[2];
+            });
+            if (!cancel) return false;
+            rerender("Value ");
+            cancel();
+            return true;
+        })())JS")!="true" || state()!="Changed Value 1|1|1|0|undefined|true" || !pixels(0x56)) {
+            std::printf("FAIL React patched render: %s\n",state().c_str()); return 1;
+        }
         probe.debugRun("rerender('Value ')");
-        if (state()!="Value 1|1|1|0|undefined|true" ||
-            probe.debugRun("unmount();unmount();cleanups")!="1" ||
+        if (state()!="Value 1|1|1|0|undefined|true" || !pixels(0xcc)) {
+            std::puts("FAIL React patch restoration"); return 1;
+        }
+        std::puts("PASS BetterDiscord React Patcher button text pixels state restoration");
+        if (probe.debugRun("unmount();unmount();cleanups")!="1" ||
             probe.debugRun("document.querySelector('.portal') === null")!="true" ||
             !probe.invokeLifecycle("stop") || !probe.invokeLifecycle("start") ||
             !probe.invokeLifecycle("stop") ||

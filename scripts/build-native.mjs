@@ -458,11 +458,13 @@ async function build(config) {
             !bd.stdout.includes('PASS elapsed timer independent of input frames') ||
             !bd.stdout.includes('PASS BetterDiscord key cancellation focus CSS range accessibility replacement cleanup') ||
             !bd.stdout.includes('PASS Flux declarations shared lookup order mutation isolation errors cleanup restart read-only media') ||
+            !bd.stdout.includes('PASS BetterDiscord Patcher bound static ordering dispatcher cleanup isolation reload') ||
             !bd.stdout.includes('PASS linked plugins metadata missing cycle approval rollback restart reverse shutdown removal') ||
             !bd.stdout.includes('PASS isolated BetterDiscord and Vencord registry startup rollback toggles restart removal') ||
             !bd.stdout.includes('PASS isolated Quick CSS startup coalesced preview removal same window') ||
             !bd.stdout.includes('PASS isolated keyboard worker callback visibility and shutdown') ||
             !bd.stdout.includes('PASS DOM ranges input change step coalescing clamp cancellation replacement') ||
+            !bd.stdout.includes('PASS BetterDiscord React Patcher button text pixels state restoration') ||
             !bd.stdout.includes('PASS betterdiscord-react native-click state CSS portal rerender effect-cleanup') ||
             !bd.stdout.includes('PASS independent BetterDiscord menu group disabled toggle callbacks hide stop') ||
             !bd.stdout.includes('PASS bd-package-discovery')) throw new Error('Incomplete package checks.');

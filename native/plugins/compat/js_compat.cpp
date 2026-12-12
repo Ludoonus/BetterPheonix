@@ -1006,6 +1006,9 @@ static bool installPluginApi(JSContext* ctx, JSValue& cleanup, JSValue& pluginTr
     };
     const ui = { showToast(message) { toast(String(message)); } };
     const plugins = Object.freeze({isEnabled});
+)JS"
+#include "patcher.inc"
+R"JS(
     function Api(name) {
         if (!new.target || typeof name !== 'string' || !name) throw new TypeError('Use new BdApi(pluginName)');
         this.Data = {
@@ -1015,18 +1018,32 @@ static bool installPluginApi(JSContext* ctx, JSValue& cleanup, JSValue& pluginTr
         };
         this.UI = ui;
         this.Plugins = plugins;
+        this.Patcher = patches.scope(name);
         this.ContextMenu = menu;
         this.DOM = dom.scope(name);
     }
-    Object.assign(Api, {Plugins: plugins, Data: data, DataStore: legacy, UI: ui, ContextMenu: menu,
+    Object.assign(Api, {Plugins: plugins, Patcher: patches.scope(), Data: data, DataStore: legacy, UI: ui, ContextMenu: menu,
         loadData: data.load, saveData: data.save, deleteData: data.delete});
-    for (const name of ['Components','Patcher','Alerts','Modal','webpack','Logger','Notifier']) {
+    for (const name of ['Components','Alerts','Modal','webpack','Logger','Notifier']) {
         const descriptor = {get() { throw new Error('unsupported contract: BdApi.' + name + ' is unavailable in native Phoenix'); }};
         Object.defineProperty(Api, name, descriptor);
         Object.defineProperty(Api.prototype, name, descriptor);
     }
     let renderer;
-    const react = () => renderer ??= loadReact();
+    const react = () => {
+        if (!renderer) {
+            renderer = loadReact();
+            // The bundler's namespace contains read-only getters. Expose
+            // the actual worker-local module to Patcher and Webpack lookups.
+            const exports = renderer.React.default;
+            if (exports && exports.createElement === renderer.React.createElement) {
+                if (!("default" in exports))
+                    Object.defineProperty(exports, "default", {value: exports, configurable: true});
+                renderer.React = exports;
+            }
+        }
+        return renderer;
+    };
 )JS"
 #include "flux.inc"
 R"JS(
@@ -1058,7 +1075,7 @@ R"JS(
     globalThis.BdApi = window.BdApi = Api;
     const dispose = () => {
         try { renderer?.dispose(); }
-        finally { flux.clear(); dom.dispose(); }
+        finally { patches.clear(); flux.clear(); dom.dispose(); }
     };
     dispose.media = flux.media;
     return dispose;
