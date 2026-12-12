@@ -141,6 +141,8 @@ inline Output compile(fs::path selected) {
     package.name = output.get("name").string();
     package.media = JS_ToBool(ctx, output.get("media").v) == 1;
     package.script = "/**\n * @name " + package.name + "\n * @source Vencord\n";
+    const auto dependencies = output.get("dependencies").string();
+    if (!dependencies.empty()) package.script += " * @dependencies " + dependencies + "\n";
     const auto sprite = output.get("sprite").string();
     if (!sprite.empty()) package.script += " * @sprite " + sprite + "\n";
     if (package.media) package.script += " * @media playback\n";

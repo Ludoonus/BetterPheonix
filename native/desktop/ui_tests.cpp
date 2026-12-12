@@ -400,6 +400,49 @@ int wmain(int argc, wchar_t** argv) {
         click(app, 811);
         wait(app, [&] { return text(control(app, 700)).find(L"Start 5") != std::wstring::npos; }, "Undo lost saved settings");
         click(app, 811);
+        // A dependency prompt belongs to this disposable manager. Never
+        // send input to a dialog found by title alone.
+        const auto folder = portableData / L"plugins/linked-example";
+        fs::create_directory(folder);
+        std::ofstream(folder / L"plugin.json") <<
+            R"({"id":"linked-example","name":"Linked example","runtime":"js","entry":"index.js","dependencies":["WelcomeBack"]})";
+        std::ofstream(folder / L"index.js") <<
+            "module.exports={start(){if(!BdApi.Plugins.isEnabled('WelcomeBack')) throw Error('missing')},stop(){}};";
+        click(app, 100); click(app, 102);
+        filter(L"linked-example");
+        const auto respond = [&](const wchar_t* title, const wchar_t* peer, int answer) {
+            require(PostMessageW(control(app, 811), BM_CLICK, 0, 0) != FALSE, "Could not request linked activation");
+            HWND dialog{};
+            wait(app, [&] {
+                HWND candidate = nullptr;
+                while ((candidate = FindWindowExW(nullptr, candidate, L"#32770", title))) {
+                    DWORD pid{};
+                    GetWindowThreadProcessId(candidate, &pid);
+                    if (pid == app.pid && GetWindow(candidate, GW_OWNER) == app.window &&
+                        IsWindowVisible(candidate) && GetDlgItem(candidate, answer)) {
+                        dialog = candidate; return true;
+                    }
+                }
+                return false;
+            }, "Linked plugin confirmation did not appear");
+            bool named = false;
+            HWND label = nullptr;
+            while ((label = FindWindowExW(dialog, label, L"Static", nullptr)))
+                if (text(label).find(peer) != std::wstring::npos) named = true;
+            require(named && LOWORD(send(dialog, DM_GETDEFID)) == IDNO, "Prompt must list affected plugin and default to No");
+            send(GetDlgItem(dialog, answer), BM_CLICK);
+            wait(app, [&] { return !IsWindow(dialog) && IsWindowEnabled(app.window); }, "Confirmation did not close");
+        };
+        respond(L"Enable linked plugins?", L"WelcomeBack", IDNO);
+        require(workers(app, portableExecutable).empty() && text(control(app,811)) == L"Enable",
+                "Cancelling the dependency prompt started a plugin");
+        respond(L"Enable linked plugins?", L"WelcomeBack", IDYES);
+        wait(app, [&] { return text(control(app,811)) == L"Disable" && workers(app, portableExecutable).size() == 2; },
+            "Approved dependency and its consumer did not start");
+        filter(L"welcome");
+        respond(L"Disable linked plugins?", L"linked-example", IDYES);
+        wait(app, [&] { return text(control(app,811)) == L"Enable" && workers(app, portableExecutable).empty(); },
+            "Dependent worker survived linked shutdown");
         click(app, 100);
         wait(app, [&] { return IsWindowEnabled(control(app, 801)) != FALSE; }, "Standalone update settings did not initialize offline");
         require(send(control(app, 800), BM_GETCHECK) == BST_CHECKED, "The session-only offline flag must preserve the default automatic-update preference");

@@ -95,6 +95,21 @@ PluginInfo scriptInfo(const fs::path& file) {
     info.id = field("@name ");
     info.version = field("@version ");
     info.author = field("@author ");
+    if (vencord::generated(file)) {
+        const auto names = field("@dependencies ");
+        for (size_t first = 0; first < names.size();) {
+            const auto comma = names.find(L',', first);
+            const auto name = names.substr(first, comma - first);
+            if (name.empty() || name.size() > 80 || info.dependencies.size() >= 32 ||
+                name.find_first_not_of(L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.- ") != name.npos) {
+                info.status = L"Invalid dependency list. Import the original source again.";
+                return info;
+            }
+            info.dependencies.push_back(name);
+            if (comma == names.npos) break;
+            first = comma + 1;
+        }
+    }
     if (vencord::generated(file) && field("@media ") == L"playback")
         info.capabilities |= BPH_CAP_MEDIA_READ | BPH_CAP_MEDIA_CONTROL;
     if (info.id.empty() || info.id.size() > 128) {
@@ -263,7 +278,7 @@ std::vector<PluginInfo> PluginHost::scan() {
         if (!old.running) continue;
         auto match = std::find_if(discovered.begin(), discovered.end(), [&](const auto& p) {
             return p.available && p.id == old.id && p.entryFile == old.entryFile &&
-                p.runtime == old.runtime && p.version == old.version &&
+                p.runtime == old.runtime && p.version == old.version && p.dependencies == old.dependencies &&
                 p.spriteFile == old.spriteFile && p.capabilities == old.capabilities;
         });
         if (match == discovered.end()) stop(old.id);
@@ -282,6 +297,27 @@ std::vector<PluginInfo> PluginHost::scan() {
         }
     }
     impl_->plugins.swap(next);
+    // A package can disappear or change while its consumers are running.
+    // Never leave a live consumer pointing at a retired prerequisite.
+    if (!impl_->workerRegistry) {
+        for (auto& p : impl_->plugins) {
+            if (!p.available || p.dependencies.empty()) continue;
+            if (!p.running) {
+                const auto issue = plan(p.id, true).error;
+                if (!issue.empty()) p.status = issue;
+                continue;
+            }
+            for (const auto& key : p.dependencies) {
+                const auto* required = impl_->byId(key);
+                if (required && required->running && required->enabled) continue;
+                const auto inactive = plan(p.id, false);
+                if (!setEnabled(p.id, false, inactive.also))
+                    for (const auto& consumer : inactive.order) stop(consumer);
+                p.status = L"Stopped because " + key + L" is unavailable.";
+                break;
+            }
+        }
+    }
     impl_->refreshRegistry();
     return {impl_->plugins.begin(), impl_->plugins.end()};
 }
@@ -461,13 +497,13 @@ std::wstring PluginHost::stopTimedOut() {
     for (auto& plugin : impl_->plugins) {
         if (const auto it = impl_->workers.find(plugin.id); it != impl_->workers.end()) {
             if (it->second->healthy(client)) continue;
-            const bool saved = setEnabled(plugin.id, false);
+            const bool saved = setEnabled(plugin.id, false, plan(plugin.id, false).also);
             if (!saved) stop(plugin.id);
             return plugin.name + (saved ? L" stopped responding and was disabled." : L" stopped responding. Check the data folder.");
         }
         const auto* runtime = static_cast<bp::compat::JsCompatRuntime*>(plugin.jsRuntime);
         if (!runtime || !runtime->timedOut()) continue;
-        const bool saved = setEnabled(plugin.id, false);
+        const bool saved = setEnabled(plugin.id, false, plan(plugin.id, false).also);
         if (!saved) stop(plugin.id);
         return plugin.name + (saved ? L" took too long and was disabled." : L" timed out. Stopped for this session only.");
     }
@@ -476,49 +512,123 @@ std::wstring PluginHost::stopTimedOut() {
 
 void PluginHost::startEnabled() {
     for (auto& p : impl_->plugins) {
-        if (!p.enabled || start(p.id)) continue;
+        if (!p.enabled || p.running || setEnabled(p.id, true)) continue;
         const auto reason = p.status;
-        setEnabled(p.id, false);
+        setEnabled(p.id, false, plan(p.id, false).also);
         p.status = reason;
     }
 }
 
 void PluginHost::stopAll() {
-    for (const auto& p : impl_->plugins) stop(p.id);
+    for (const auto& p : impl_->plugins) {
+        if (!p.running) continue;
+        for (const auto& key : plan(p.id, false).order) stop(key);
+    }
 }
 
-bool PluginHost::setEnabled(const std::wstring& id, bool enabled) {
-    auto* p = impl_->byId(id);
-    if (!p || !p->available) return false;
-    const bool wasRunning = p->running;
-    const bool wasEnabled = p->enabled;
-    if (enabled) {
-        // The activating script must see itself during module evaluation.
-        // Other workers see the change only after storage commits.
-        p->enabled = true;
-        impl_->refreshRegistry(false);
-        const bool tooLarge = impl_->packedKeys.size() > sizeof(addon::Channel::registry);
-        if (tooLarge || !start(id)) {
-            if (tooLarge) p->status = L"Enabled plugin names exceed the 64 KiB worker limit.";
-            p->enabled = wasEnabled;
-            impl_->refreshRegistry();
+PluginPlan PluginHost::plan(const std::wstring& id, bool enable) const {
+    PluginPlan result;
+    auto* root = impl_->byId(id);
+    if (!root || !root->available) {
+        result.error = L"Refresh the plugin list and try again.";
+        return result;
+    }
+    std::set<std::wstring> visiting, done;
+    const auto visit = [&](auto&& self, PluginInfo& p) -> bool {
+        if (done.contains(p.id)) return true;
+        if (!visiting.insert(p.id).second) {
+            if (!enable) return true; // A broken graph can still be turned off.
+            result.error = L"Dependency cycle at " + p.id + L". Check the plugin requirements.";
             return false;
+        }
+        if (enable) {
+            if (visiting.size() > 64 || visiting.size() + done.size() > 128) {
+                result.error = L"Too many linked plugins to start together.";
+                return false;
+            }
+            for (const auto& name : p.dependencies) {
+                auto* required = impl_->byId(name);
+                if (!required || !required->available) {
+                    result.error = p.id + L" needs " + name + L". Install it or check its plugin ID.";
+                    return false;
+                }
+                if (required->runtime != L"js") {
+                    result.error = p.id + L" needs " + name + L". A script cannot activate a native DLL.";
+                    return false;
+                }
+                if (!self(self, *required)) return false;
+            }
+        } else {
+            for (auto& peer : impl_->plugins) {
+                if (!peer.available || (!peer.running && !peer.enabled)) continue;
+                const auto& deps = peer.dependencies;
+                if (std::find(deps.begin(), deps.end(), p.id) != deps.end() && !self(self, peer)) return false;
+            }
+        }
+        visiting.erase(p.id);
+        done.insert(p.id);
+        result.order.push_back(p.id);
+        if (p.id != id && p.enabled != enable) result.also.push_back(p.id);
+        return true;
+    };
+    visit(visit, *root);
+    return result;
+}
+
+bool PluginHost::setEnabled(const std::wstring& id, bool enabled, const std::vector<std::wstring>& approved) {
+    auto* root = impl_->byId(id);
+    if (!root || !root->available) return false;
+    const auto changes = plan(id, enabled);
+    if (!changes.error.empty() || changes.also != approved) {
+        if (!changes.error.empty()) root->status = changes.error;
+        else if (!changes.also.empty()) root->status = (enabled ? L"Enable " : L"Disable ") + changes.also.front() + L" first.";
+        else root->status = L"Plugin requirements changed. Try again.";
+        return false;
+    }
+
+    std::vector<PluginInfo*> changed, started;
+    std::vector<std::wstring> owners;
+    for (const auto& key : changes.order) {
+        auto* p = impl_->byId(key);
+        if (p->enabled == enabled) continue;
+        changed.push_back(p);
+        owners.push_back(switchOwner(*p, impl_->workspace));
+    }
+    // Give new workers the same configuration at module initialization.
+    // Existing workers receive it only after every start and the DB commit.
+    const auto rollback = [&](std::wstring reason) {
+        for (auto it = started.rbegin(); it != started.rend(); ++it) stop((*it)->id);
+        for (auto* p : changed) p->enabled = !enabled;
+        impl_->refreshRegistry();
+        root->status = std::move(reason);
+        return false;
+    };
+    if (enabled) {
+        for (auto* p : changed) p->enabled = true;
+        impl_->refreshRegistry(false);
+        if (impl_->packedKeys.size() > sizeof(addon::Channel::registry))
+            return rollback(L"Enabled plugin names exceed the 64 KiB worker limit.");
+        for (const auto& key : changes.order) {
+            auto* p = impl_->byId(key);
+            if (p->running) continue;
+            try {
+                if (!start(key)) return rollback(p == root ? p->status : L"Could not start " + key + L". " + p->status);
+            } catch (const std::exception&) {
+                stop(key);
+                return rollback(L"Could not start " + key + L". Check its installed files.");
+            }
+            started.push_back(p);
         }
     }
     try {
-        addon::Store db(impl_->workspace);
-        const auto key = switchOwner(*p, impl_->workspace);
-        if (!db.save(key, db.load(key), {{"enabled", enabled ? "1" : "0"}}))
-            throw std::runtime_error("Plugin activation was not saved");
+        if (!owners.empty()) addon::Store(impl_->workspace).setSwitches(owners, enabled);
     } catch (...) {
-        if (!wasRunning && enabled) stop(id);
-        p->enabled = wasEnabled;
-        impl_->refreshRegistry();
-        p->status = L"Could not save changes in the portable data folder.";
-        return false;
+        return rollback(L"Could not save changes in the portable data folder.");
     }
-    if (!enabled) stop(id);
-    p->enabled = enabled;
+    if (!enabled) {
+        for (const auto& key : changes.order) stop(key);
+        for (auto* p : changed) p->enabled = false;
+    }
     impl_->refreshRegistry();
     return true;
 }
@@ -568,15 +678,19 @@ std::wstring PluginHost::status(const std::wstring& id) const {
 bool PluginHost::reload(const std::wstring& id) {
     auto* p = impl_->byId(id);
     if (!p || !p->enabled || !p->available) return false;
+    const auto dependents = plan(id, false).also;
+    if (!dependents.empty()) { p->status = L"Disable " + dependents.front() + L" before reloading " + id + L"."; return false; }
     stop(id);
     scan();
     p = impl_->byId(id);
-    return p && p->available && p->enabled && start(id);
+    return p && p->available && p->enabled && setEnabled(id, true);
 }
 
 fs::path PluginHost::archiveScript(const std::wstring& id) {
     auto* p = impl_->byId(id);
     if (!p || !p->removable()) throw std::runtime_error("Select an installed JavaScript plugin.");
+    const auto dependents = plan(id, false).also;
+    if (!dependents.empty()) throw std::runtime_error("Disable " + wideToNarrow(dependents.front()) + " before removing this plugin.");
     const auto workspace=fs::canonical(impl_->workspace);
     const auto file=p->folderPackage ? p->directory : p->entryFile;
     package::ordinary(file);

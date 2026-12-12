@@ -46,6 +46,10 @@ host.event = (node, prop, value) => {
 globalThis.module.exports = {
     editSettings: editor(plugin.settings, commit),
     start() {
+        for (const id of plugin.dependencies ?? []) {
+            if (!host.isPluginEnabled(id))
+                throw Error("Enable " + id + " first or import this plugin again to resolve dependencies.");
+        }
         const mounts = declaredMounts(plugin);
         if (plugin.patches?.length && !plugin.start && !mounts.size)
             throw new Error("No supported native mount for the requested webpack patches");

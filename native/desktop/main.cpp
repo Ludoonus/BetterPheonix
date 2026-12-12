@@ -1244,8 +1244,26 @@ private:
         if (!plugin || !plugin->available) { setMessage(L"Select an available plugin first.", true); return; }
         const bool enable = !plugin->enabled;
         const auto id = plugin->id;
-        const bool ok = reload ? plugins_.reload(id) : plugins_.setEnabled(id, enable);
-        if (ok) setMessage((reload ? L"Reloaded " : enable ? L"Enabled " : L"Disabled ") + plugin->name + L".");
+        const auto name = plugin->name;
+        const auto changes = reload ? bp::PluginPlan{} : plugins_.plan(id, enable);
+        if (!changes.error.empty()) { setMessage(changes.error, true); return; }
+        if (!changes.also.empty()) {
+            const std::wstring action = enable ? L"Enable" : L"Disable";
+            std::wstring message = name + (enable ? L" needs these plugins." : L" is used by these plugins.");
+            for (const auto& key : changes.also) {
+                const auto peer = std::find_if(pluginList_.begin(), pluginList_.end(),
+                    [&](const auto& item) { return item.id == key; });
+                if (peer == pluginList_.end()) { refreshPlugins(id); return; }
+                message += L"\n\n•  " + key;
+                if (peer->capabilities & BPH_CAP_MEDIA_CONTROL) message += L"  (media controls)";
+                else if (peer->capabilities & BPH_CAP_MEDIA_READ) message += L"  (media information)";
+            }
+            message += L"\n\n" + action + L" them together?";
+            if (MessageBoxW(hwnd_, message.c_str(), (action + L" linked plugins?").c_str(),
+                    MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES) return;
+        }
+        const bool ok = reload ? plugins_.reload(id) : plugins_.setEnabled(id, enable, changes.also);
+        if (ok) setMessage((reload ? L"Reloaded " : enable ? L"Enabled " : L"Disabled ") + name + L".");
         else setMessage(plugins_.status(id), true);
         refreshPlugins(id);
     }

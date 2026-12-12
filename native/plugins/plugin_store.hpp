@@ -5,6 +5,7 @@
 #include <winsqlite/winsqlite3.h>
 #include <filesystem>
 #include <map>
+#include <vector>
 #include <stdexcept>
 #include <string>
 #pragma comment(lib, "winsqlite3.lib")
@@ -90,6 +91,25 @@ public:
             out.emplace(std::move(key), std::move(value));
         }
         return out;
+    }
+
+    // A failed group activation must never persist only part of the graph.
+    void setSwitches(const std::vector<std::wstring>& owners, bool enabled) {
+        if (owners.empty()) return;
+        exec("BEGIN IMMEDIATE");
+        try {
+            Statement put(db_, "INSERT OR REPLACE INTO plugin_values_v1(owner,k,v) VALUES(?1,?2,?3)");
+            put.bind(2, "enabled");
+            put.bind(3, enabled ? "1" : "0");
+            for (const auto& owner : owners) {
+                put.owner(owner);
+                put.run();
+            }
+            exec("COMMIT");
+        } catch (...) {
+            sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
+            throw;
+        }
     }
 
     // Only dirty keys are written. Concurrent changes to unrelated keys survive.

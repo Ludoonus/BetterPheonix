@@ -33,6 +33,7 @@ the DOM painter contract, and the verification gates.
 | `module.exports` object or class | host invokes start after eval and stop before teardown; a throwing start fails the plugin with the original error | observed in the package gate (`bd-lifecycle`) |
 | other `BdApi` members (Components, Patcher, Alerts, Modal, webpack, Logger, Notifier) | getter reports an unsupported contract | explicit rejection, never silent no-op |
 | `Vencord`, `require` | getter throws actionable TypeError | explicit rejection, never silent no-op |
+| [Linked plugins](LOCAL_PLUGINS.md#linked-plugins) | Literal Vencord dependencies and JavaScript folder manifests | Worker tests cover transitive order, missing IDs, cycles, restart and rollback. The desktop test accepts and declines linked changes. |
 | Vencord source import | Local TS, TSX, JS, JSX and CSS with static dependencies | Original Oneko and SpotifyControls entry points run in native tests. Raw TS files still require import. |
 
 ## Native Quick CSS

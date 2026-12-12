@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Compiler-only realm. No plugin code or module initializers run here.
 import { transform } from "sucrase";
+import { parse as parseSyntax } from "sucrase/dist/esm/parser/index.js";
 import { parse } from "es-module-lexer/js";
 
 const allowed = new Set(BP_IMPORTS);
@@ -25,10 +26,60 @@ function local(from, request) {
         .map(ext => path + ext);
 }
 
+// Read only the exported definition. The pinned Sucrase parser labels
+// object keys with their owning brace, even inside TSX, strings and comments.
+function definition(source, file) {
+    const { tokens } = parseSyntax(source, false, false, false);
+    const text = i => tokens[i] ? source.slice(tokens[i].start, tokens[i].end) : "";
+    const calls = [];
+    for (let i = 0; i < tokens.length; ++i)
+        if (text(i) === "definePlugin" && text(i+1) === "(" && text(i+2) === "{") calls.push(i);
+    const start = calls.find(i => text(i-2) === "export" && text(i-1) === "default") ??
+        (calls.length === 1 ? calls[0] : -1);
+    const fail = message => { throw Error(message + " in " + file + "."); };
+    if (start < 0) fail("Expected export default definePlugin");
+    const owner = tokens[start+2].contextId;
+    const literal = i => {
+        const match = /^(["'])([A-Za-z0-9][\w .-]{0,79})\1$/.exec(text(i));
+        if (!match || /[. ]$/.test(match[2])) fail("Expected a literal plugin ID");
+        return match[2];
+    };
+    const endValue = i => {
+        if (![",", "}"].includes(text(i))) fail("Use literal plugin metadata");
+    };
+    let name, dependencies;
+    for (let i = start + 3; i < tokens.length; ++i) {
+        if (tokens[i].contextId !== owner) continue;
+        if (text(i) === "}") break;
+        const key = text(i).replace(/^['"]|['"]$/g, "");
+        if (key !== "name" && key !== "dependencies") continue;
+        if (text(i+1) !== ":") fail("Expected a literal " + key);
+        if (key === "name") {
+            if (name) fail("Duplicate plugin name");
+            name = literal(i+2);
+            endValue(i+3);
+            continue;
+        }
+        if (dependencies || text(i+2) !== "[") fail("Expected one literal dependencies array");
+        dependencies = [];
+        let j = i + 3;
+        while (text(j) !== "]") {
+            const id = literal(j++);
+            if (!dependencies.includes(id)) dependencies.push(id);
+            if (dependencies.length > 32) fail("Too many plugin dependencies");
+            if (text(j) === "]") break;
+            if (text(j++) !== ",") fail("Expected a list of plugin IDs");
+        }
+        endValue(j+1);
+    }
+    if (!name) fail("Expected definePlugin with a literal plugin name");
+    return { name, dependencies: (dependencies || []).join(",") };
+}
+
 globalThis.compilePlugin = function(entry) {
     const sources = new Map();
     const modules = new Map();
-    let name, media = false;
+    let metadata, media = false;
     function resolve(from, specifier) {
         if (allowed.has(specifier)) return specifier;
         const managed = specifier.endsWith(".css?managed");
@@ -62,12 +113,7 @@ globalThis.compilePlugin = function(entry) {
                     item.deps[ref.n] = resolve(file, ref.n);
                 }
                 item.code = transform(esm, { transforms: ["imports"], disableESTransforms: true, filePath: file }).code;
-                if (file === entry) {
-                    const match = /\bdefinePlugin\s*\(\s*\{\s*(?:[^{};]*?,\s*)?name\s*:\s*["']([\w .-]{1,80})["']/.exec(esm);
-                    if (!match || !/^[A-Za-z0-9][\w .-]*$/.test(match[1]) || /[. ]$/.test(match[1]))
-                        throw Error("Expected definePlugin with a literal plugin name in " + file + ".");
-                    name = match[1];
-                }
+                if (file === entry) metadata = definition(esm, file);
                 if (/\b(?:SPOTIFY_PLAYER_STATE|vcSpotifyMarker|getActiveSocketAndDevice)\b/.test(esm)) media = true;
             }
             return key;
@@ -82,5 +128,5 @@ globalThis.compilePlugin = function(entry) {
     // Each request must match an immutable cached URL. Never execute a
     // network response or copy unrelated files from the source directory.
     const assets = BP_RESOURCES.filter(resource => [...sources.values()].some(s => s.includes(resource.url)));
-    return { name, media, sprite: assets.find(a => a.sprite)?.sprite ?? "", body };
+    return { ...metadata, media, sprite: assets.find(a => a.sprite)?.sprite ?? "", body };
 };

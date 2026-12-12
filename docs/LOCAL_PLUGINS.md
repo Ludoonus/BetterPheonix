@@ -94,11 +94,21 @@ A `plugin.json` package declares its own relative JavaScript entry. A `manifest.
 | `BdApi.UI.showToast(message)` | A short message in the manager footer. |
 | `BdApi.ContextMenu` | `buildItem`, `buildMenu`, `open` and `close` for plugin-owned elements. Supports text, groups, separators, toggles and radio items. Native Discord menu patching is unavailable. |
 
+## Linked plugins
+
+Install each required plugin locally. Choose **Enable** on the plugin you want to use. If it needs other switches turned on, BetterPhoenix lists the plugins and flags media access. Choose **Yes** to start them together or **No** to leave everything as it was. When a plugin is missing, the manager shows the ID to install.
+
+The manager starts shared requirements once, before the plugins that use them. If startup or saving fails, it stops the new workers and restores the previous switches. A plugin may already have saved some of its own data during startup. Turning off a shared requirement asks before stopping its consumers. Turning off a consumer leaves its requirements enabled. Disable dependent plugins before removing or reloading their shared requirement.
+
+Vencord source imports read a literal `dependencies: ["Example"]` array on `definePlugin`. Reimport older sources to add the dependency list to their local metadata. A JavaScript folder can declare `"dependencies": ["Example"]` in `plugin.json`. Use exact plugin IDs, including case. An installed BetterDiscord script can satisfy a dependency through its `@name`.
+
+Limits are 32 direct IDs, 64 levels and 128 plugins in one startup plan. Cycles, missing IDs and native DLL requirements stop activation. The manager does not download missing plugins or share JavaScript objects across workers. Plugins that need a specific Discord service still require its API to be available.
+
 ## Check whether another plugin is enabled
 
 A BetterDiscord addon can call `BdApi.Plugins.isEnabled("Example")`. A Vencord addon can import `isPluginEnabled` from `@api/PluginManager` and call `isPluginEnabled("Example")`. Use the exact plugin ID. A single-file addon also accepts its installed filename, such as `Example.plugin.js`.
 
-An exact ID takes precedence over a filename. The result follows the manager switch. A plugin can check during module initialization, even if the other worker is still starting. A running worker receives changes on its next update. Unknown and disabled IDs return `false`. The shared list holds up to 64 KiB of UTF-8 keys. This API supplies no other plugin’s code, settings or instance. Automatic dependency activation, required Vencord services and control of other plugins remain unsupported.
+An exact ID takes precedence over a filename. The result follows the manager switch. A plugin can check during module initialization, even if the other worker is still starting. A running worker receives changes on its next update. Unknown and disabled IDs return `false`. The shared list holds up to 64 KiB of UTF-8 keys. This API supplies no other plugin’s code, settings or instance. The manager handles [linked plugins](#linked-plugins). The lookup API cannot start another plugin.
 
 ## Settings and recovery
 

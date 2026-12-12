@@ -18,6 +18,7 @@ struct PluginInfo {
     std::wstring id;
     std::wstring name;
     std::wstring version, author;
+    std::vector<std::wstring> dependencies;
     bool singleFile = false;
     bool folderPackage = false;
     bool removable() const { return available && (singleFile || folderPackage); }
@@ -36,6 +37,12 @@ struct PluginInfo {
     void* hostCtx = nullptr; // per-plugin host context, freed on stop
     void* jsRuntime = nullptr; // bp::compat::JsCompatRuntime for js plugins
     BPHHost host{};          // stable host bridge; valid from start until stop
+};
+
+struct PluginPlan {
+    std::vector<std::wstring> order;  // Prerequisites first on startup, dependents first on shutdown.
+    std::vector<std::wstring> also;   // Other switches that need user confirmation.
+    std::wstring error;
 };
 
 class PluginHost {
@@ -75,7 +82,8 @@ public:
     bool getSetting(const std::wstring& id, const std::wstring& key, std::wstring& out) const;
     bool setSetting(const std::wstring& id, const std::wstring& key, const std::wstring& value);
     // Persists the enabled flag and starts/stops the plugin immediately.
-    bool setEnabled(const std::wstring& id, bool enabled);
+    PluginPlan plan(const std::wstring& id, bool enable) const;
+    bool setEnabled(const std::wstring& id, bool enabled, const std::vector<std::wstring>& approved = {});
 
 private:
     struct Impl;

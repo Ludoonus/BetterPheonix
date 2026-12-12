@@ -53,6 +53,19 @@ inline PluginInfo describe(const fs::path& root) {
     info.runtime=classic ? L"js" : field(L"runtime");
     if (info.runtime!=L"js" && !info.runtime.empty() && info.runtime!=L"native" && info.runtime!=L"dll")
         throw std::runtime_error("Unsupported plugin runtime.");
+    if (!classic && info.runtime == L"js" && object.HasKey(L"dependencies")) {
+        auto entries = object.GetNamedArray(L"dependencies", nullptr);
+        if (!entries || entries.Size() > 32)
+            throw std::runtime_error("Use an array of up to 32 plugin IDs for dependencies.");
+        for (const auto& item : entries) {
+            if (item.ValueType() != winrt::Windows::Data::Json::JsonValueType::String)
+                throw std::runtime_error("Each dependency must be a plugin ID.");
+            const auto name = item.GetString();
+            if (name.empty() || name.size() > 128 || std::any_of(name.begin(), name.end(), [](auto c) { return c < 32; }))
+                throw std::runtime_error("Invalid dependency ID.");
+            info.dependencies.emplace_back(name.c_str());
+        }
+    }
     if (!classic && object.HasKey(L"api") && object.GetNamedNumber(L"api",-1)!=1)
         throw std::runtime_error("This plugin needs a different BetterPhoenix API version.");
     constexpr uint32_t allowed=BPH_CAP_SETTINGS | BPH_CAP_CLIENT_WINDOW | BPH_CAP_OVERLAY |

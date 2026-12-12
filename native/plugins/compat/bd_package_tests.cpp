@@ -8,12 +8,15 @@
 #include "js_compat.hpp"
 #include "player_frame_test.hpp"
 #include <objbase.h>
+#include <winsqlite/winsqlite3.h>
+#pragma comment(lib, "winsqlite3.lib")
 #include <oleacc.h>
 #include <wrl/client.h>
 #include <cstdio>
 #include <fstream>
 #include <chrono>
 #include <thread>
+#include <set>
 
 #pragma comment(lib, "user32.lib")
 
@@ -348,6 +351,90 @@ int main(int argc, char** argv) {
             if (!rejected || bp::fs::exists(workspace / L"plugins/vc-Unsupported.vencord.js")) return 1;
         }
         std::puts("PASS source-graph independent local-only duplicate rejection cached-modules");
+    }
+
+    // Dependency order is independent of discovery order. Import a real
+    // module graph and exercise the same workers used by the desktop.
+    if (argc >= 3) {
+        namespace fs = bp::fs;
+        const auto data = workspace / L"linked";
+        fs::create_directory(data);
+        bp::PluginHost linked(data);
+        linked.isolateScripts(fs::path(argv[2]));
+        const auto add = [&](const std::string& name, const std::string& deps, const std::string& start = "") {
+            const auto folder = data / name;
+            fs::create_directory(folder);
+            std::ofstream(folder / L"index.ts")
+                << "import definePlugin from '@utils/types';\n"
+                   "import {isPluginEnabled} from '@api/PluginManager';\n"
+                   "// definePlugin({name:'Decoy', dependencies:['Bogus']})\n"
+                   "export default definePlugin({metadata:{dependencies:['Nested']}, name:'" << name <<
+                   "', dependencies: " << deps << ", start() {" << start << "}, stop() {} });";
+            return linked.installScript(folder);
+        };
+        const auto root = add("AConsumer", "['Middle', /*shared*/ 'ZBase', 'Middle',]",
+            "if(!isPluginEnabled('ZBase') || !isPluginEnabled('Middle')) throw Error('Incomplete registry');");
+        linked.scan();
+        if (linked.setEnabled(root, true) || linked.status(root).find(L"needs Middle") == std::wstring::npos)
+            { std::puts("FAIL missing dependency diagnostic"); return 1; }
+        const auto mid = add("Middle", "[\"ZBase\"]");
+        const auto base = add("ZBase", "[]");
+        const auto bad = add("BrokenStart", "['Middle']", "throw Error('intentional failure');");
+        const auto first = add("CycleOne", "['CycleTwo']");
+        add("CycleTwo", "['CycleOne']");
+        bool rejected = false;
+        try { add("Dynamic", "['Middle'].slice()"); } catch (const std::exception&) { rejected = true; }
+        if (!rejected || fs::exists(data / L"plugins/vc-Dynamic.vencord.js")) return 1;
+        const auto active = [&]() {
+            std::set<std::wstring> names;
+            for (const auto& item : linked.scan()) {
+                if (item.running != item.enabled) return std::set<std::wstring>{L"inconsistent"};
+                if (item.running) names.insert(item.id);
+            }
+            return names;
+        };
+        const std::vector<std::wstring> prerequisites{base, mid};
+        const std::set<std::wstring> all{root, mid, base};
+        if (!active().empty() || linked.plan(root, true).also != prerequisites ||
+            linked.plan(root, true).order != std::vector<std::wstring>{base, mid, root} ||
+            linked.plan(first, true).error.find(L"cycle") == std::wstring::npos ||
+            linked.setEnabled(first, true) || linked.setEnabled(root, true) || !active().empty()) {
+            std::puts("FAIL dependency plan, cycle detection or confirmation"); return 1;
+        }
+        if (!linked.setEnabled(base, true) || linked.setEnabled(bad, true, {mid}) ||
+            linked.status(bad).find(L"intentional failure") == std::wstring::npos ||
+            active() != std::set<std::wstring>{base} || !linked.setEnabled(base, false)) {
+            std::printf("FAIL dependency rollback %ls\n", linked.status(bad).c_str()); return 1;
+        }
+        // Fail on the last switch after both prerequisites have been written.
+        // A fresh scan must see no partial group, and all new workers must exit.
+        sqlite3* database{};
+        if (sqlite3_open16((data / L".local/plugins.sqlite3").c_str(), &database) != SQLITE_OK) return 1;
+        const auto sql = [&](const char* statement) {
+            return sqlite3_exec(database, statement, nullptr, nullptr, nullptr) == SQLITE_OK;
+        };
+        if (!sql("CREATE TRIGGER refuse_consumer BEFORE INSERT ON plugin_values_v1 "
+                 "WHEN instr(NEW.owner, ':AConsumer:') > 0 BEGIN SELECT RAISE(ABORT,'test switch'); END;")) return 1;
+        const bool denied = !linked.setEnabled(root, true, prerequisites) &&
+            linked.status(root).find(L"Could not save") != std::wstring::npos;
+        if (!sql("DROP TRIGGER refuse_consumer") || sqlite3_close(database) != SQLITE_OK ||
+            !denied || !active().empty()) { std::puts("FAIL atomic plugin switch rollback"); return 1; }
+        if (!linked.setEnabled(root, true, prerequisites) || active() != all ||
+            linked.setEnabled(base, false) || active() != all) {
+            std::printf("FAIL dependency startup %ls\n", linked.status(root).c_str()); return 1;
+        }
+        linked.stopAll();
+        linked.scan();
+        linked.startEnabled();
+        const std::vector<std::wstring> consumers{root, mid};
+        if (active() != all || linked.plan(base, false).also != consumers ||
+            !linked.setEnabled(base, false, consumers) || !active().empty()) {
+            std::puts("FAIL dependency restart or reverse shutdown"); return 1;
+        }
+        if (!linked.setEnabled(root, true, prerequisites)) return 1;
+        fs::rename(data / L"plugins/vc-ZBase.vencord.js", data / L"retired.js");
+        if (!active().empty()) { std::puts("FAIL missing dependency after refresh"); return 1; }
+        std::puts("PASS linked plugins metadata missing cycle approval rollback restart reverse shutdown removal");
     }
 
     // Both formats see enabled peers before their entry point runs. Observe
