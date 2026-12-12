@@ -46,6 +46,11 @@ export function validateTheme(input) {
     colors[key] = input.colors[key].toLowerCase();
   }
   object(input.wallpaper, 'Wallpaper');
+  const { mode = 'fill', zoom = 1, x = 0.5, y = 0.5 } = input.wallpaper;
+  if (!['fit', 'fill'].includes(mode)) throw new Error('Unknown background mode.');
+  number(zoom, 1, 4, 'Background zoom');
+  number(x, 0, 1, 'Horizontal alignment');
+  number(y, 0, 1, 'Vertical alignment');
   const imagePath = input.wallpaper.path;
   if (typeof imagePath !== 'string' || imagePath.length > 2048 || /[\x00-\x1f\x7f]/.test(imagePath) || /^(?:https?:|data:|javascript:|file:)/i.test(imagePath)) {
     throw new Error('Wallpaper path must be a local filename or an empty string.');
@@ -57,6 +62,7 @@ export function validateTheme(input) {
     radiusScale: number(input.radiusScale, 0, 2, 'Corner radius scale'),
     wallpaper: {
       path: imagePath,
+      ...(mode === 'fill' && zoom === 1 && x === 0.5 && y === 0.5 ? {} : { mode, zoom, x, y }),
       opacity: number(input.wallpaper.opacity, 0, 1, 'Wallpaper opacity'),
       panelOpacity: number(input.wallpaper.panelOpacity, 0, 1, 'Panel opacity'),
     },
@@ -90,6 +96,12 @@ export function nativeConfig(input, wallpaperPath = input.wallpaper?.path ?? '')
     active_theme: 'betterphoenix.theme.css',
     wallpaper_file: wallpaperPath,
     wallpaper_opacity: t.wallpaper.opacity,
+    ...(t.wallpaper.mode ? {
+      wallpaper_fit: t.wallpaper.mode === 'fit',
+      wallpaper_zoom: t.wallpaper.zoom,
+      wallpaper_x: t.wallpaper.x,
+      wallpaper_y: t.wallpaper.y,
+    } : {}),
     panel_opacity: t.wallpaper.panelOpacity,
     use_sunbird: false,
     auto_update_sunbird: false,

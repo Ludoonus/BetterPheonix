@@ -54,8 +54,15 @@ std::wstring narrowToWide(const std::string& text) {
 
 // Decodes the first GIF frame into a top-down BGRA sheet buffer.
 bool decodeSheet(const std::filesystem::path& file, std::vector<uint32_t>& pixels, uint32_t& width, uint32_t& height) {
+    // Host apps (the manager's UI thread) may not initialize COM; WIC needs it
+    // on the calling thread. S_FALSE means COM was already initialized here.
+    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool ownCom = SUCCEEDED(comHr);
     IWICImagingFactory* factory = nullptr;
-    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) return false;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) {
+        if (ownCom) CoUninitialize();
+        return false;
+    }
     IWICBitmapDecoder* decoder = nullptr;
     bool ok = SUCCEEDED(factory->CreateDecoderFromFilename(file.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder)) && decoder;
     if (ok) {
@@ -71,7 +78,9 @@ bool decodeSheet(const std::filesystem::path& file, std::vector<uint32_t>& pixel
                         WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeMedianCut)) && converter;
             }
             if (ok) {
-                frame->GetSize(&width, &height);
+                ok = SUCCEEDED(frame->GetSize(&width, &height)) && width >= kCell && height >= kCell && width <= 2048 && height <= 2048;
+            }
+            if (ok) {
                 pixels.assign(width * height, 0);
                 WICRect rect{ 0, 0, static_cast<INT>(width), static_cast<INT>(height) };
                 ok = SUCCEEDED(converter->CopyPixels(&rect, width * 4, width * height * 4,
@@ -83,6 +92,7 @@ bool decodeSheet(const std::filesystem::path& file, std::vector<uint32_t>& pixel
         decoder->Release();
     }
     factory->Release();
+    if (ownCom) CoUninitialize();
     return ok;
 }
 
@@ -103,28 +113,134 @@ struct JsCompatRuntime::Impl {
     std::filesystem::path spriteFile;
     std::filesystem::path sourceFile;
     JSRuntime* runtime = nullptr;
+    ULONGLONG deadline = 0;
+    bool interrupted = false;
+    void budget(DWORD ms) { deadline = GetTickCount64() + ms; }
     JSContext* context = nullptr;
     JSValue global = JS_UNDEFINED;
-    JSValue rafCallback = JS_UNDEFINED;
+    struct Frame { uint32_t id; JSValue callback; };
+    uint32_t nextFrame = 0;
+    std::vector<Frame> frames;
     JSValue mouseCallback = JS_UNDEFINED;
     std::vector<std::pair<std::string, JSValue>> windowListeners;
     JSValue element = JS_UNDEFINED;
     JSValue style = JS_UNDEFINED;
     bool connected = false;
-    int domW = 0;
-    int domH = 0;
     std::filesystem::path surfaceDir;
+    std::string surfaceName = "plugin-surface";
     std::vector<uint8_t> lastSurfaceBuf;
     bool lastSurfaceEmpty = true;
     unsigned long long surfaceSeq = 0;
+    // Surface placement on the client frame (compositor maps meta x/y).
+    int surfaceX = 20, surfaceY = 20;
+    int publishedX = 0, publishedY = 0, publishedW = 0, publishedH = 0;
     const char* bootScript = nullptr;
     std::vector<uint32_t> sheet;
     uint32_t sheetWidth = 0, sheetHeight = 0;
     HWND overlay = nullptr;
     HWND tickHwnd = nullptr;
     unsigned long long tick = 0;
-    int left = 0, top = 0, cellX = 0, cellY = 0;
-    bool visible = false;
+    int left = 0, top = 0;
+    HDC layerDc = nullptr;
+    HBITMAP layerBitmap = nullptr;
+    HGDIOBJ previousBitmap = nullptr;
+    uint32_t* pixels = nullptr;
+    POINT lastPosition{};
+    int lastCellX = -1, lastCellY = -1;
+
+    int layerWidth = 0, layerHeight = 0;
+    bool panelDirty = true;
+    int viewportWidth = 0, viewportHeight = 0;
+
+    bool createLayer(int width, int height, const wchar_t* title) {
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = width;
+        info.bmiHeader.biHeight = -height;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        layerDc = CreateCompatibleDC(nullptr);
+        if (!layerDc) return false;
+        void* bits = nullptr;
+        layerBitmap = CreateDIBSection(layerDc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!layerBitmap || !bits) { clearLayer(); return false; }
+        previousBitmap = SelectObject(layerDc, layerBitmap);
+        if (!previousBitmap || previousBitmap == HGDI_ERROR) { clearLayer(); return false; }
+        pixels = static_cast<uint32_t*>(bits);
+        overlay = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+            L"Static", title, WS_POPUP, 0, 0, width, height, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (!overlay) { clearLayer(); return false; }
+        layerWidth = width;
+        layerHeight = height;
+        return true;
+    }
+
+    void clearLayer() {
+        if (overlay) {
+            RemovePropW(overlay, L"BetterPhoenix.LayerClient");
+            DestroyWindow(overlay);
+        }
+        if (layerDc && previousBitmap && previousBitmap != HGDI_ERROR) SelectObject(layerDc, previousBitmap);
+        if (layerBitmap) DeleteObject(layerBitmap);
+        if (layerDc) DeleteDC(layerDc);
+        previousBitmap = nullptr;
+        layerDc = nullptr;
+        layerBitmap = nullptr;
+        pixels = nullptr;
+        overlay = nullptr;
+        layerWidth = layerHeight = 0;
+        lastCellX = lastCellY = -1;
+    }
+
+    void hideLayer() {
+        if (overlay && IsWindowVisible(overlay)) ShowWindow(overlay, SW_HIDE);
+    }
+
+    bool presentLayer(HWND client, POINT target, bool changed) {
+        const bool moved = lastPosition.x != target.x || lastPosition.y != target.y;
+        if (changed) {
+            POINT source{};
+            SIZE size{layerWidth, layerHeight};
+            BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+            if (!UpdateLayeredWindow(overlay, nullptr, &target, &size, layerDc, &source, 0, &blend, ULW_ALPHA)) {
+                hideLayer();
+                return false;
+            }
+            ++framesRendered;
+        }
+        // Keep sibling layers together without reordering them on every tick.
+        if (GetPropW(overlay, L"BetterPhoenix.LayerClient") != client)
+            SetPropW(overlay, L"BetterPhoenix.LayerClient", client);
+        HWND before = GetWindow(client, GW_HWNDPREV);
+        HWND sibling = before;
+        for (unsigned n = 0; sibling && sibling != overlay && n < 64; ++n) {
+            if (GetWindowThreadProcessId(sibling, nullptr) != GetCurrentThreadId() ||
+                GetPropW(sibling, L"BetterPhoenix.LayerClient") != client) break;
+            sibling = GetWindow(sibling, GW_HWNDPREV);
+        }
+        const bool reorder = sibling != overlay;
+        if (!reorder && !moved && IsWindowVisible(overlay)) return true;
+        if (!before || (GetWindowLongPtrW(before, GWL_EXSTYLE) & WS_EX_TOPMOST)) before = HWND_TOP;
+        const UINT flags = SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSIZE |
+            (reorder ? 0u : SWP_NOZORDER);
+        if (!SetWindowPos(overlay, before, target.x, target.y, 0, 0, flags)) { hideLayer(); return false; }
+        lastPosition = target;
+        return true;
+    }
+
+    void presentSprite(HWND client, POINT origin, int width, int height, int sx, int sy) {
+        if (!client || width < kCell || height < kCell) { hideLayer(); return; }
+        POINT target{origin.x + std::clamp(left, 0, width - kCell),
+                     origin.y + std::clamp(top, 0, height - kCell)};
+        const bool changed = lastCellX != sx || lastCellY != sy;
+        if (changed) {
+            for (int row = 0; row < kCell; ++row) {
+                const auto* source = sheet.data() + (sy + row) * sheetWidth + sx;
+                std::memcpy(pixels + row * kCell, source, kCell * sizeof(uint32_t));
+            }
+        }
+        if (presentLayer(client, target, changed)) { lastCellX = sx; lastCellY = sy; }
+    }
     bool started = false;
     unsigned long long ticks = 0;
     unsigned long long framesRendered = 0;
@@ -136,6 +252,15 @@ struct JsCompatRuntime::Impl {
     std::vector<JSValue> classListOwners;
     unsigned long long nextTimerId = 1;
     std::unordered_map<std::string, std::string> storage;
+    bool store(const std::string& key, const char* value) {
+        if (key.size() > 512 || std::strlen(value) > 64 * 1024) return false;
+        size_t bytes = key.size() + std::strlen(value);
+        for (const auto& entry : storage)
+            if (entry.first != key) bytes += entry.first.size() + entry.second.size();
+        if (bytes > 1024 * 1024 || (storage.size() >= 1024 && storage.find(key) == storage.end())) return false;
+        storage[key] = value;
+        return true;
+    }
     // BD lifecycle: module.exports captured when it is an object with
     // function-typed start/stop members; retained beyond the eval scope.
     JSValue lifecycle = JS_UNDEFINED;
@@ -147,6 +272,7 @@ JsCompatRuntime* JsCompatRuntime::fromContext(JSContext* ctx) {
     return it == registry().byContext.end() ? nullptr : it->second;
 }
 
+bool JsCompatRuntime::timedOut() const { return impl_->interrupted; }
 unsigned long long JsCompatRuntime::tickCount() const { return impl_->ticks; }
 unsigned long long JsCompatRuntime::framesRendered() const { return impl_->framesRendered; }
 
@@ -158,19 +284,31 @@ bool JsCompatRuntime::overlayVisible() const {
     return impl_->overlay != nullptr && IsWindowVisible(impl_->overlay) != FALSE;
 }
 
-bool JsCompatRuntime::domOverlayVisible() const { return impl_ ? impl_->domW > 0 : false; }
-int JsCompatRuntime::domOverlayWidth() const { return impl_ ? impl_->domW : 0; }
-int JsCompatRuntime::domOverlayHeight() const { return impl_ ? impl_->domH : 0; }
 
 const std::vector<std::string>& JsCompatRuntime::pluginLog() const { return impl_->log; }
 
-static JSValue bpRequestAnimationFrame(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
+static JSValue bpRequestAnimationFrame(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     auto* self = JsCompatRuntime::fromContext(ctx);
     if (!self) return JS_ThrowInternalError(ctx, "requestAnimationFrame: unknown runtime context");
-    if (!JS_IsFunction(ctx, argv[0])) return JS_ThrowTypeError(ctx, "requestAnimationFrame expects a function");
-    JS_DupValue(ctx, (JSValue)argv[0]);
-    JS_FreeValue(ctx, self->impl()->rafCallback);
-    self->impl()->rafCallback = argv[0];
+    if (argc < 1 || !JS_IsFunction(ctx, argv[0])) return JS_ThrowTypeError(ctx, "requestAnimationFrame expects a function");
+    auto& state = *self->impl();
+    if (state.frames.size() >= 4096) return JS_ThrowRangeError(ctx, "Too many pending animation callbacks");
+    const auto id = ++state.nextFrame;
+    state.frames.push_back({id, JS_DupValue(ctx, argv[0])});
+    return JS_NewUint32(ctx, id);
+}
+
+static JSValue bpCancelAnimationFrame(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    auto* self = JsCompatRuntime::fromContext(ctx);
+    if (!self || argc < 1) return JS_UNDEFINED;
+    uint32_t id = 0;
+    if (JS_ToUint32(ctx, &id, argv[0]) < 0) return JS_EXCEPTION;
+    auto& frames = self->impl()->frames;
+    auto found = std::find_if(frames.begin(), frames.end(), [id](const auto& f) { return f.id == id; });
+    if (found != frames.end()) {
+        JS_FreeValue(ctx, found->callback);
+        frames.erase(found);
+    }
     return JS_UNDEFINED;
 }
 
@@ -182,7 +320,8 @@ static JSValue bpMatchMedia(JSContext* ctx, JSValueConst, int, JSValueConst*) {
 
 
 
-static JSValue bpAddEventListener(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
+static JSValue bpAddEventListener(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    if (argc < 2) return JS_ThrowTypeError(ctx, "Missing argument");
     auto* self = JsCompatRuntime::fromContext(ctx);
     if (!self) return JS_ThrowInternalError(ctx, "addEventListener: unknown runtime context");
     const char* name = JS_ToCString(ctx, argv[0]);
@@ -231,6 +370,10 @@ static JSValue bpElementInsertBefore(JSContext* ctx, JSValueConst thisVal, int a
     uint32_t len = 0;
     JS_ToUint32(ctx, &len, lenVal);
     JS_FreeValue(ctx, lenVal);
+    if (len >= 2048) {
+        JS_FreeValue(ctx, kids); JS_FreeValue(ctx, child); JS_FreeValue(ctx, result);
+        return JS_ThrowRangeError(ctx, "Too many children");
+    }
     uint32_t idx = len;
     if (argc >= 2 && JS_IsObject(argv[1])) {
         for (uint32_t n = 0; n < len; ++n) {
@@ -241,12 +384,12 @@ static JSValue bpElementInsertBefore(JSContext* ctx, JSValueConst thisVal, int a
             if (match) { idx = n; break; }
         }
     }
-    // Grow then shift right from idx.
-    JS_SetPropertyUint32(ctx, kids, idx, child);
+    // Shift before writing the new child so the existing sibling survives.
     for (uint32_t n = len; n > idx; --n) {
         JSValue moved = JS_GetPropertyUint32(ctx, kids, n - 1);
         JS_SetPropertyUint32(ctx, kids, n, moved);
     }
+    JS_SetPropertyUint32(ctx, kids, idx, child);
     JS_FreeValue(ctx, kids);
     return result;
 }
@@ -259,6 +402,10 @@ static JSValue bpElementRemoveChild(JSContext* ctx, JSValueConst thisVal, int ar
     uint32_t len = 0;
     JS_ToUint32(ctx, &len, lenVal);
     JS_FreeValue(ctx, lenVal);
+    if (len > 2048) {
+        JS_FreeValue(ctx, kids); JS_FreeValue(ctx, child);
+        return JS_ThrowRangeError(ctx, "Too many children");
+    }
     for (uint32_t n = 0; n < len; ++n) {
         JSValue cur = JS_GetPropertyUint32(ctx, kids, n);
         const bool match = JS_VALUE_GET_TAG(cur) == JS_TAG_OBJECT &&
@@ -269,7 +416,7 @@ static JSValue bpElementRemoveChild(JSContext* ctx, JSValueConst thisVal, int ar
                 JSValue next = JS_GetPropertyUint32(ctx, kids, m + 1);
                 JS_SetPropertyUint32(ctx, kids, m, next);
             }
-            JS_SetPropertyUint32(ctx, kids, len - 1, JS_UNDEFINED);
+            JS_SetPropertyStr(ctx, kids, "length", JS_NewUint32(ctx, len - 1));
             break;
         }
     }
@@ -421,6 +568,8 @@ static JSValue bpWindowAddEventListener(JSContext* ctx, JSValueConst, int argc, 
         JS_FreeValue(ctx, signal);
         if (aborted) return JS_UNDEFINED;
     }
+    if (name.size() > 256 || self->impl()->windowListeners.size() >= 1024)
+        return JS_ThrowRangeError(ctx, "Listener limit reached");
     JS_DupValue(ctx, argv[1]);
     self->impl()->windowListeners.push_back({ name, argv[1] });
     return JS_UNDEFINED;
@@ -472,10 +621,12 @@ static JSValue bpConsoleMethodMagic(JSContext* ctx, JSValueConst, int argc, JSVa
     for (int i = 0; i < argc; ++i) {
         if (i) line += " ";
         const char* text = JS_ToCString(ctx, argv[i]);
-        line += text ? text : "?";
+        if (text) line.append(text, (std::min)(std::strlen(text), size_t{4096} - (std::min)(line.size(), size_t{4096})));
+        else line += "?";
         if (text) JS_FreeCString(ctx, text);
+        if (line.size() >= 4096) break;
     }
-    if (self) self->impl()->log.push_back(line);
+    if (self && self->impl()->log.size() < 256) self->impl()->log.push_back(std::move(line));
     return JS_UNDEFINED;
 }
 
@@ -488,6 +639,7 @@ static JSValue bpScheduleTimer(JSContext* ctx, JSValueConst, int argc, JSValueCo
     unsigned long long delayMs = 0;
     if (argc >= 2) { int32_t delay = 0; JS_ToInt32(ctx, &delay, argv[1]); if (delay > 0) delayMs = (unsigned long long)delay; }
     auto* i = self->impl();
+    if (i->timers.size() >= 4096) return JS_ThrowRangeError(ctx, "Too many pending timers");
     auto nowMs = i->ticks * 100;
     JS_DupValue(ctx, argv[0]);
     i->timers.push_back({ i->nextTimerId++, argv[0], nowMs + delayMs, repeat ? (delayMs ? delayMs : 100) : 0 });
@@ -495,77 +647,27 @@ static JSValue bpScheduleTimer(JSContext* ctx, JSValueConst, int argc, JSValueCo
 }
 
 
-// ---- MessageChannel port pair registry (keyed by _bpPortId on the port object)
-struct PortPair { JSValue portA; JSValue portB; };
-static std::unordered_map<unsigned long long, PortPair> g_portPairs;
-
-static JSValue bpPortPostMessage(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst* argv) {
-    if (argc < 1) return JS_UNDEFINED;
-    unsigned long long portId = 0;
-    JSValue idVal = JS_GetPropertyStr(ctx, thisVal, "_bpPortId");
-    if (JS_IsNumber(idVal)) {
-        int64_t tmp; JS_ToInt64(ctx, &tmp, idVal); portId = (unsigned long long)tmp;
-    }
-    JS_FreeValue(ctx, idVal);
-    auto it = g_portPairs.find(portId);
-    if (it == g_portPairs.end()) return JS_UNDEFINED;
-    JSValue peer = it->second.portA;  // simplified: just use portA
-    if (!JS_IsObject(peer)) return JS_UNDEFINED;
-    JSValue handler = JS_GetPropertyStr(ctx, peer, "onmessage");
-    if (!JS_IsFunction(ctx, handler)) { JS_FreeValue(ctx, handler); return JS_UNDEFINED; }
-    JSValue event = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, event, "data", JS_DupValue(ctx, argv[0]));
-    JSValue ret = JS_Call(ctx, handler, peer, 1, &event);
-    if (JS_IsException(ret)) {
-        JSValue exc = JS_GetException(ctx);
-        const char* msg = JS_ToCString(ctx, exc);
-        fprintf(stdout, "[mc] scheduler threw: %s\n", msg ? msg : "?");
-        if (msg) JS_FreeCString(ctx, msg);
-        JS_FreeValue(ctx, exc);
-    }
-    JS_FreeValue(ctx, ret);
-    JS_FreeValue(ctx, event);
-    JS_FreeValue(ctx, handler);
-    return JS_UNDEFINED;
-}
-
-static JSValue bpMessageChannelCtor(JSContext* ctx, JSValueConst newTarget, int argc, JSValueConst* argv) {
-    (void)argc; (void)argv;
-    JSValue proto = JS_GetPropertyStr(ctx, newTarget, "prototype");
-    JSValue obj = JS_NewObject(ctx);
-    JS_FreeValue(ctx, proto);
-    static unsigned long long s_portIdCounter = 0;
-    unsigned long long id = ++s_portIdCounter;
-    JS_SetPropertyStr(ctx, obj, "_bpPortId", JS_NewInt32(ctx, (int)id));
-    // Create the paired port
-    JSValue portA = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, portA, "_bpPortId", JS_NewInt32(ctx, (int)(id + 1)));
-    JS_SetPropertyStr(ctx, portA, "onmessage", JS_UNDEFINED);
-    unsigned long long idA = id + 1;
-    // Store the pair: obj -> portA, portA -> obj
-    g_portPairs[(unsigned long long)id] = {obj, portA};
-    g_portPairs[(unsigned long long)idA] = {portA, obj};
-    JS_SetPropertyStr(ctx, obj, "port1", portA);
-    JS_SetPropertyStr(ctx, obj, "port2", JS_DupValue(ctx, obj));
-    return obj;
-}
-
 static JSValue bpSetTimeout(JSContext* ctx, JSValueConst t, int n, JSValueConst* a) { return bpScheduleTimer(ctx, t, n, a, false); }
 static JSValue bpSetInterval(JSContext* ctx, JSValueConst t, int n, JSValueConst* a) { return bpScheduleTimer(ctx, t, n, a, true); }
 
-static JSValue bpClearTimer(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
+static JSValue bpClearTimer(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     auto* self = JsCompatRuntime::fromContext(ctx);
-    if (!self) return JS_UNDEFINED;
-    int32_t id = 0;
-    JS_ToInt32(ctx, &id, argv[0]);
+    if (!self || argc == 0) return JS_UNDEFINED;
+    int64_t id = 0;
+    if (JS_ToInt64(ctx, &id, argv[0]) < 0) return JS_EXCEPTION;
     auto& timers = self->impl()->timers;
-    timers.erase(std::remove_if(timers.begin(), timers.end(),
-        [id](const auto& timer) { return timer.id == (unsigned long long)id; }), timers.end());
+    const auto it = std::find_if(timers.begin(), timers.end(),
+        [id](const auto& timer) { return timer.id == static_cast<unsigned long long>(id); });
+    if (it != timers.end()) {
+        JS_FreeValue(ctx, it->callback);
+        timers.erase(it);
+    }
     return JS_UNDEFINED;
 }
 
 // localStorage: per-runtime in-memory store (BD plugins persist settings here).
-static JSValue bpStorageGet(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
+static JSValue bpStorageGet(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    if (argc < 1) return JS_ThrowTypeError(ctx, "Missing argument");
     auto* self = JsCompatRuntime::fromContext(ctx);
     const char* key = JS_ToCString(ctx, argv[0]);
     // Browser semantics: a missing key yields null, not undefined.
@@ -577,16 +679,19 @@ static JSValue bpStorageGet(JSContext* ctx, JSValueConst, int, JSValueConst* arg
     if (key) JS_FreeCString(ctx, key);
     return value;
 }
-static JSValue bpStorageSet(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
+static JSValue bpStorageSet(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    if (argc < 2) return JS_ThrowTypeError(ctx, "Missing argument");
     auto* self = JsCompatRuntime::fromContext(ctx);
     const char* key = JS_ToCString(ctx, argv[0]);
     const char* value = JS_ToCString(ctx, argv[1]);
-    if (self && key && value) self->impl()->storage[key] = value;
+    const bool stored = self && key && value && self->impl()->store(key, value);
     if (key) JS_FreeCString(ctx, key);
     if (value) JS_FreeCString(ctx, value);
+    if (!stored) return JS_ThrowRangeError(ctx, "Plugin storage limit reached");
     return JS_UNDEFINED;
 }
-static JSValue bpStorageRemove(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
+static JSValue bpStorageRemove(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    if (argc < 1) return JS_ThrowTypeError(ctx, "Missing argument");
     auto* self = JsCompatRuntime::fromContext(ctx);
     const char* key = JS_ToCString(ctx, argv[0]);
     if (self && key) self->impl()->storage.erase(key);
@@ -613,7 +718,8 @@ static JSValue bdApiUnsupportedGetter(JSContext* ctx, JSValueConst, int, JSValue
         kBdApiUnsupported[Idx]);
 }
 
-static JSValue bdDataStoreGet(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
+static JSValue bdDataStoreGet(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    if (argc < 2) return JS_ThrowTypeError(ctx, "Missing argument");
     auto* self = JsCompatRuntime::fromContext(ctx);
     const char* module = JS_ToCString(ctx, argv[0]);
     const char* key = JS_ToCString(ctx, argv[1]);
@@ -627,18 +733,21 @@ static JSValue bdDataStoreGet(JSContext* ctx, JSValueConst, int, JSValueConst* a
     if (key) JS_FreeCString(ctx, key);
     return value;
 }
-static JSValue bdDataStoreSet(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
+static JSValue bdDataStoreSet(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    if (argc < 3) return JS_ThrowTypeError(ctx, "Missing argument");
     auto* self = JsCompatRuntime::fromContext(ctx);
     const char* module = JS_ToCString(ctx, argv[0]);
     const char* key = JS_ToCString(ctx, argv[1]);
     const char* value = JS_ToCString(ctx, argv[2]);
-    if (self && module && key && value) self->impl()->storage[std::string(module) + "/" + key] = value;
+    const bool stored = self && module && key && value && self->impl()->store(std::string(module) + "/" + key, value);
     if (module) JS_FreeCString(ctx, module);
     if (key) JS_FreeCString(ctx, key);
     if (value) JS_FreeCString(ctx, value);
+    if (!stored) return JS_ThrowRangeError(ctx, "Plugin storage limit reached");
     return JS_UNDEFINED;
 }
-static JSValue bdDataStoreDelete(JSContext* ctx, JSValueConst, int, JSValueConst* argv) {
+static JSValue bdDataStoreDelete(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    if (argc < 2) return JS_ThrowTypeError(ctx, "Missing argument");
     auto* self = JsCompatRuntime::fromContext(ctx);
     const char* module = JS_ToCString(ctx, argv[0]);
     const char* key = JS_ToCString(ctx, argv[1]);
@@ -681,6 +790,15 @@ bool JsCompatRuntime::start() {
         return false;
     }
     i->runtime = JS_NewRuntime();
+    if (!i->runtime) { error_ = L"Could not allocate the JavaScript runtime"; return false; }
+    i->interrupted = false;
+    JS_SetMemoryLimit(i->runtime, 64u * 1024 * 1024);
+    JS_SetInterruptHandler(i->runtime, [](JSContext*, void* data) -> int {
+        auto& state = *static_cast<Impl*>(data);
+        if (GetTickCount64() >= state.deadline) state.interrupted = true;
+        return state.interrupted ? 1 : 0;
+    }, i);
+    i->budget(1000);
     i->context = JS_NewContext(i->runtime);
     if (!i->runtime || !i->context) { error_ = L"Could not create the JavaScript runtime"; return false; }
     i->global = JS_GetGlobalObject(i->context);
@@ -692,7 +810,9 @@ bool JsCompatRuntime::start() {
     JSValue body = JS_NewObject(i->context);
     JS_SetPropertyStr(i->context, body, "childNodes", JS_NewArray(i->context));
     JS_SetPropertyStr(i->context, win, "requestAnimationFrame",
-        JS_NewCFunction(i->context, bpRequestAnimationFrame, "requestAnimationFrame", 0));
+        JS_NewCFunction(i->context, bpRequestAnimationFrame, "requestAnimationFrame", 1));
+    JS_SetPropertyStr(i->context, win, "cancelAnimationFrame",
+        JS_NewCFunction(i->context, bpCancelAnimationFrame, "cancelAnimationFrame", 1));
     JS_SetPropertyStr(i->context, win, "matchMedia",
         JS_NewCFunction(i->context, bpMatchMedia, "matchMedia", 0));
     JS_SetPropertyStr(i->context, win, "addEventListener",
@@ -710,6 +830,8 @@ bool JsCompatRuntime::start() {
         JS_NewCFunction(i->context, bpAddEventListener, "addEventListener", 0));
     JS_SetPropertyStr(i->context, body, "appendChild",
         JS_NewCFunction(i->context, bpElementAppendChild, "appendChild", 0));
+    JS_SetPropertyStr(i->context, body, "removeChild", JS_NewCFunction(i->context, bpElementRemoveChild, "removeChild", 1));
+    JS_SetPropertyStr(i->context, body, "insertBefore", JS_NewCFunction(i->context, bpElementInsertBefore, "insertBefore", 2));
     JS_SetPropertyStr(i->context, doc, "body", body);
     JSValue head = bpCreateRealElement(i->context, doc, "HEAD");
     JS_SetPropertyStr(i->context, doc, "head", head);
@@ -725,7 +847,9 @@ bool JsCompatRuntime::start() {
     JS_SetPropertyStr(i->context, doc, "defaultView", JS_DupValue(i->context, i->global));
 
     JS_SetPropertyStr(i->context, i->global, "requestAnimationFrame",
-        JS_NewCFunction(i->context, bpRequestAnimationFrame, "requestAnimationFrame", 0));
+        JS_NewCFunction(i->context, bpRequestAnimationFrame, "requestAnimationFrame", 1));
+    JS_SetPropertyStr(i->context, i->global, "cancelAnimationFrame",
+        JS_NewCFunction(i->context, bpCancelAnimationFrame, "cancelAnimationFrame", 1));
 
     // Shared contract surface for ordinary BD/Vencord packages.
     JSValue console = JS_NewObject(i->context);
@@ -739,15 +863,30 @@ bool JsCompatRuntime::start() {
     for (size_t n = 0; n < std::size(kConsoleLevels); ++n)
         JS_SetPropertyStr(i->context, console, kConsoleLevels[n], consoleLevels[n]);
     JS_SetPropertyStr(i->context, i->global, "console", console);
-    // ---- MessageChannel shim for React scheduler (React 19 uses it for postMessage)
-    static int messageChannelCount = 0;
-    JSValue msgPortProto = JS_NewObject(i->context);
-    JS_SetPropertyStr(i->context, msgPortProto, "postMessage",
-        JS_NewCFunction(i->context, bpPortPostMessage, "postMessage", 1));
-    JS_SetPropertyStr(i->context, msgPortProto, "onmessage", JS_UNDEFINED);
-    JSValue msgChanCtor = JS_NewCFunction2(i->context, bpMessageChannelCtor, "MessageChannel", 0, JS_CFUNC_constructor, 0);
-    JS_SetPropertyStr(i->context, msgChanCtor, "prototype", msgPortProto);
-    JS_SetPropertyStr(i->context, i->global, "MessageChannel", msgChanCtor);
+    // Peers live exclusively in this context. QuickJS traces both directions
+    // and owns the queued delivery closures until the next timer turn.
+    constexpr char ports[] = R"JS(
+        globalThis.MessageChannel = class MessageChannel {
+            constructor() {
+                const make = () => ({
+                    onmessage: null,
+                    closed: false,
+                    close() { this.closed = true; this.onmessage = null; }
+                });
+                const a = this.port1 = make(), b = this.port2 = make();
+                const send = (from, to, data) => {
+                    if (!from.closed) setTimeout(() => {
+                        if (!to.closed && typeof to.onmessage === 'function') to.onmessage({ data });
+                    }, 0);
+                };
+                a.postMessage = data => send(a, b, data);
+                b.postMessage = data => send(b, a, data);
+            }
+        };
+    )JS";
+    JSValue portsResult = JS_Eval(i->context, ports, sizeof(ports) - 1, "<ports>", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(portsResult)) { error_ = L"MessageChannel initialization failed"; stop(); return false; }
+    JS_FreeValue(i->context, portsResult);
 
     JS_SetPropertyStr(i->context, i->global, "setTimeout",
         JS_NewCFunction(i->context, bpSetTimeout, "setTimeout", 0));
@@ -789,15 +928,19 @@ bool JsCompatRuntime::start() {
         JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<8>, "Logger", 0, JS_CFUNC_generic_magic, 8),
         JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<9>, "Notifier", 0, JS_CFUNC_generic_magic, 9),
     };
-    for (size_t n = 0; n < std::size(kBdApiUnsupported); ++n)
+    for (size_t n = 0; n < std::size(kBdApiUnsupported); ++n) {
+        const JSAtom key = JS_NewAtom(i->context, kBdApiUnsupported[n]);
         JS_DefinePropertyGetSet(i->context, bdApi,
-            JS_NewAtom(i->context, kBdApiUnsupported[n]), bdUnsupported[n], JS_UNDEFINED, JS_PROP_CONFIGURABLE);
+            key, bdUnsupported[n], JS_UNDEFINED, JS_PROP_CONFIGURABLE);
+        JS_FreeAtom(i->context, key);
+    }
     JS_SetPropertyStr(i->context, i->global, "BdApi", bdApi);
     // CommonJS lifecycle surface used by classic BetterDiscord plugins:
     // module.exports = { start(), stop() }. exports is an alias of the
     // initial exports object (module reassignment wins, as in CJS).
     JSValue moduleObj = JS_NewObject(i->context);
     JSValue exportsObj = JS_NewObject(i->context);
+    JS_SetPropertyStr(i->context, i->global, "exports", JS_DupValue(i->context, exportsObj));
     JS_SetPropertyStr(i->context, moduleObj, "exports", exportsObj);
     JS_SetPropertyStr(i->context, i->global, "module", moduleObj);
     JSValue unsupportedGetters[] = {
@@ -806,14 +949,19 @@ bool JsCompatRuntime::start() {
     };
     for (size_t n = 0; n < std::size(unsupportedGetters); ++n) {
         const char* names[] = { "Vencord", "require" };
-        JS_DefinePropertyGetSet(i->context, i->global,
-            JS_NewAtom(i->context, names[n]), unsupportedGetters[n], JS_UNDEFINED, JS_PROP_CONFIGURABLE);
+        const JSAtom key = JS_NewAtom(i->context, names[n]);
+        JS_DefinePropertyGetSet(i->context, i->global, key, unsupportedGetters[n], JS_UNDEFINED, JS_PROP_CONFIGURABLE);
+        JS_FreeAtom(i->context, key);
     }
 
     // Evaluate the ORIGINAL plugin source, unmodified.
-    std::ifstream source(i->sourceFile);
+    std::ifstream source(i->sourceFile, std::ios::binary | std::ios::ate);
     if (!source) { error_ = L"Original plugin source is missing"; stop(); return false; }
-    const std::string text((std::istreambuf_iterator<char>(source)), std::istreambuf_iterator<char>());
+    const auto length = static_cast<std::streamoff>(source.tellg());
+    if (length < 0 || length > 8 * 1024 * 1024) { error_ = L"Plugin source exceeds 8 MiB."; stop(); return false; }
+    std::string text(static_cast<size_t>(length), 0);
+    source.seekg(0);
+    if (!source.read(text.data(), length)) { error_ = L"Could not read plugin source."; stop(); return false; }
     
     // VencordHost stub — the bundle's webpack shim calls globalThis.VencordHost.findByProps
         JSValue vencordHost = JS_NewObject(i->context);
@@ -824,7 +972,8 @@ bool JsCompatRuntime::start() {
     JS_SetPropertyStr(i->context, i->global, "VencordHost", vencordHost);
     JS_SetPropertyStr(i->context, i->global, "Flux", JS_NewObject(i->context));
 
-JSValue result = JS_Eval(i->context, text.c_str(), text.size(), "oneko-original.js", JS_EVAL_TYPE_GLOBAL);
+    i->budget(500);
+    JSValue result = JS_Eval(i->context, text.c_str(), text.size(), "<plugin>", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(result)) {
         JSValue exception = JS_GetException(i->context);
         const char* message = JS_ToCString(i->context, exception);
@@ -873,82 +1022,18 @@ JSValue result = JS_Eval(i->context, text.c_str(), text.size(), "oneko-original.
     i->tickHwnd = CreateWindowExW(0, L"BetterPhoenixJsCompat", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!i->tickHwnd) { error_ = L"Could not create the tick window"; return false; }
     SetWindowLongPtrW(i->tickHwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
-    SetTimer(i->tickHwnd, kTickTimer, 100, nullptr);
+    if (!SetTimer(i->tickHwnd, kTickTimer, 100, nullptr)) {
+        error_ = L"Could not start the plugin timer."; stop(); return false;
+    }
 
-    i->overlay = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"Static", L"", WS_POPUP | WS_VISIBLE,
-        0, 0, kCell, kCell, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (i->surfaceDir.empty() && !i->sheet.empty() && !i->createLayer(kCell, kCell, L"BetterPhoenix.Sprite")) {
+        error_ = L"Could not create the native sprite layer.";
+        stop();
+        return false;
+    }
     i->started = true;
     return true;
 }
-
-// BD/Vencord semantics: the cat lives INSIDE the client window. Discord
-// composites its content through DComp visuals that sit above normal sibling
-// windows, so z-order pinning cannot win; instead the overlay stays topmost
-// and is occlusion-culled by hand: the painted region is the cat rect minus
-// every top-level window that covers it (and minus anything outside the
-// client bounds), which is exactly what the BD viewport clip gives the DOM
-// cat. With no client ever attached (standalone demo) it shows unculled.
-void JsCompatRuntime::applyOverlayZOrder(HWND overlay, HWND client) {
-    if (!overlay) return;
-    if (!client || !IsWindow(client) || IsIconic(client) || IsWindowVisible(client) == FALSE) {
-        ShowWindow(overlay, SW_HIDE);
-        return;
-    }
-    if (!overlayTopmost_) {
-        SetWindowPos(overlay, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        overlayTopmost_ = true;
-    }
-    POINT origin{};
-    ClientToScreen(client, &origin);
-    RECT cat{ origin.x + impl_->left, origin.y + impl_->top,
-        origin.x + impl_->left + kCell, origin.y + impl_->top + kCell };
-    RECT clientRect{};
-    GetWindowRect(client, &clientRect);
-    RECT local{};
-    if (!IntersectRect(&local, &cat, &clientRect)) {
-        ShowWindow(overlay, SW_HIDE);
-        return;
-    }
-    // Region lives in window-local coordinates (window origin = cat top-left).
-    HRGN region = CreateRectRgn(0, 0, kCell, kCell);
-    DWORD clientPid = 0;
-    GetWindowThreadProcessId(client, &clientPid);
-    // Only windows that really paint in front of the client cull the cat:
-    // skip cloaked shells, transparent/layered overlays (agent cursor,
-    // NVIDIA OSD, tooltips) and anything behind the client (wallpaper,
-    // desktop). Walking up from the client gives the front stack.
-    std::vector<HWND> front;
-    for (HWND w = GetWindow(client, GW_HWNDPREV); w && front.size() < 256; w = GetWindow(w, GW_HWNDPREV))
-        front.push_back(w);
-    struct Ctx { RECT cat; HWND self; HWND client; DWORD pid; HRGN region; std::vector<HWND>* front; } ctx{ cat, overlay, client, clientPid, region, &front };
-    EnumWindows([](HWND hwnd, LPARAM param) -> BOOL {
-        auto* c = reinterpret_cast<Ctx*>(param);
-        if (hwnd == c->self || hwnd == c->client) return TRUE;
-        if (!IsWindowVisible(hwnd)) return TRUE;
-        if (std::find(c->front->begin(), c->front->end(), hwnd) == c->front->end()) return TRUE;
-        DWORD pid = 0;
-        GetWindowThreadProcessId(hwnd, &pid);
-        if (pid == c->pid) return TRUE;  // Discord's own top-level panels sit inside the client
-        LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        if (ex & (WS_EX_TRANSPARENT | WS_EX_LAYERED)) return TRUE;
-        int cloaked = 0;
-        DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
-        if (cloaked) return TRUE;
-        RECT cover{};
-        if (!GetWindowRect(hwnd, &cover)) return TRUE;
-        RECT scratch{};
-        if (!IntersectRect(&scratch, &c->cat, &cover)) return TRUE;
-        HRGN part = CreateRectRgn(cover.left - c->cat.left, cover.top - c->cat.top,
-            cover.right - c->cat.left, cover.bottom - c->cat.top);
-        CombineRgn(c->region, c->region, part, RGN_DIFF);
-        DeleteObject(part);
-        return TRUE;
-    }, reinterpret_cast<LPARAM>(&ctx));
-    ShowWindow(overlay, SW_SHOWNA);
-    SetWindowRgn(overlay, region, TRUE);
-}
-
-
 
 // --- D3D11 compositor surface (task SCR-D3D11) ---------------------------------
 // Rasterizes the plugin DOM tree into a straight-alpha BGRA buffer that the
@@ -1039,6 +1124,32 @@ std::wstring jsToW(std::string_view sv) {
 bool JsCompatRuntime::paintCompositorSurface(std::vector<uint8_t>& out, int& width, int& height) {
     auto* i = impl_;
     if (!i || !i->context) return false;
+    // Sprite plugins (oneko): publish the live 32x32 animation cell at the
+    // engine's current position; the compositor places it via meta x/y.
+    if (!i->sheet.empty() && i->connected) {
+        const std::wstring bgText = readStyleString(i->context, i->style, "backgroundPosition");
+        int posX = 0, posY = 0;
+        if (!bgText.empty() && i->sheetWidth && i->sheetHeight &&
+            swscanf_s(bgText.c_str(), L"%dpx %dpx", &posX, &posY) == 2) {
+            const std::wstring leftText = readStyleString(i->context, i->style, "left");
+            const std::wstring topText = readStyleString(i->context, i->style, "top");
+            swscanf_s(leftText.c_str(), L"%dpx", &i->left);
+            swscanf_s(topText.c_str(), L"%dpx", &i->top);
+            const auto sheetX = ((-static_cast<int64_t>(posX)) % static_cast<int>(i->sheetWidth) + static_cast<int>(i->sheetWidth)) % static_cast<int>(i->sheetWidth);
+            const auto sheetY = ((-static_cast<int64_t>(posY)) % static_cast<int>(i->sheetHeight) + static_cast<int>(i->sheetHeight)) % static_cast<int>(i->sheetHeight);
+            if (sheetX + kCell > static_cast<int>(i->sheetWidth) || sheetY + kCell > static_cast<int>(i->sheetHeight)) return false;
+            out.assign(static_cast<size_t>(kCell) * kCell * 4, 0);
+            for (int row = 0; row < kCell; ++row) {
+                const uint32_t* src = i->sheet.data() + (sheetY + row) * i->sheetWidth + sheetX;
+                memcpy(out.data() + static_cast<size_t>(row) * kCell * 4, src, static_cast<size_t>(kCell) * 4);
+            }
+            i->surfaceX = i->left;
+            i->surfaceY = i->top;
+            width = kCell;
+            height = kCell;
+            return true;
+        }
+    }
     JSValue doc = JS_GetPropertyStr(i->context, i->global, "document");
     if (JS_IsException(doc)) { JS_FreeValue(i->context, doc); return false; }
     JSValue body = JS_GetPropertyStr(i->context, doc, "body");
@@ -1051,21 +1162,25 @@ bool JsCompatRuntime::paintCompositorSurface(std::vector<uint8_t>& out, int& wid
     JS_FreeValue(i->context, lenVal);
     if (count <= 0) { JS_FreeValue(i->context, kids); JS_FreeValue(i->context, body); JS_FreeValue(i->context, doc); return false; }
 
-    const int W = i->domW > 0 ? i->domW : 320;
+    constexpr int W = 320;
 
     // First pass: measure total height (rows).
     struct Row { int y, h; bool hasBg; CompositorColor bg; bool hasText; std::wstring text; int fontSize; CompositorColor fg; };
     std::vector<Row> rows;
     struct Walker {
-        static int walk(JSContext* ctx, JSValueConst node, int y, std::vector<Row>& rows, int W) {
+        unsigned remaining = 2048;
+        bool overflow = false;
+        int walk(JSContext* ctx, JSValueConst node, int y, std::vector<Row>& rows, unsigned depth) {
+            if (depth > 48 || !remaining) { overflow = true; return y; }
+            --remaining;
             if (JS_VALUE_GET_TAG(node) != JS_TAG_OBJECT) return y;
             JSValue kids = JS_GetPropertyStr(ctx, node, "childNodes");
             JSValue lenVal = JS_GetPropertyStr(ctx, kids, "length");
             uint32_t n = 0;
             if (!JS_IsException(lenVal) && JS_ToUint32(ctx, &n, lenVal) == 0) {
-                for (uint32_t k = 0; k < n; ++k) {
+                for (uint32_t k = 0; k < n && !overflow; ++k) {
                     JSValue child = JS_GetPropertyUint32(ctx, kids, k);
-                    y = Walker::walk(ctx, child, y, rows, W);
+                    y = walk(ctx, child, y, rows, depth + 1);
                     JS_FreeValue(ctx, child);
                 }
             }
@@ -1085,7 +1200,7 @@ bool JsCompatRuntime::paintCompositorSurface(std::vector<uint8_t>& out, int& wid
                 }
                 char hStr[32];
                 if (styleString(ctx, style, "height", hStr, sizeof hStr)) {
-                    float f = 0; if (sscanf_s(hStr, "%f", &f) == 1 && f > 4) rowH = (int)f;
+                    float f = 0; if (sscanf_s(hStr, "%f", &f) == 1 && f > 4 && f <= 2048) rowH = (int)f;
                 }
                 JS_FreeValue(ctx, style);
             }
@@ -1105,25 +1220,40 @@ bool JsCompatRuntime::paintCompositorSurface(std::vector<uint8_t>& out, int& wid
             return y;
         }
     };
-    JSValue lenK = lenVal;
-    (void)lenK;
-    for (int32_t k = 0; k < count; ++k) {
+    Walker walker;
+    int H = 0;
+    for (int32_t k = 0; k < count && !walker.overflow; ++k) {
         JSValue child = JS_GetPropertyUint32(i->context, kids, k);
-        Walker::walk(i->context, child, 0, rows, W);
+        H = walker.walk(i->context, child, H, rows, 0);
         JS_FreeValue(i->context, child);
     }
     JS_FreeValue(i->context, kids);
     JS_FreeValue(i->context, body);
     JS_FreeValue(i->context, doc);
+    if (walker.overflow || H > 2048) { lastError_ = L"Plugin layout exceeds the supported size."; return false; }
     if (rows.empty()) return false;
-    int H = 0;
-    for (const auto& r : rows) H += r.h;
 
     out.assign((size_t)W * H * 4, 0);
-    // Second pass: rasterize.
+    // Second pass: rasterize into a top-down 32-bit DIB so the compositor
+    // surface receives the real pixels (a bare memory DC never reaches `out`).
     HDC screen = GetDC(nullptr);
-    HWND dummy = nullptr;
     HDC mem = CreateCompatibleDC(screen);
+    BITMAPINFO dibInfo{};
+    dibInfo.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    dibInfo.bmiHeader.biWidth = W;
+    dibInfo.bmiHeader.biHeight = -H; // top-down
+    dibInfo.bmiHeader.biPlanes = 1;
+    dibInfo.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    HBITMAP bitmap = CreateDIBSection(screen, &dibInfo, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HBITMAP old = bitmap ? (HBITMAP)SelectObject(mem, bitmap) : nullptr;
+    if (!mem || !bitmap || !bits || !old || old == HGDI_ERROR) {
+        if (mem) DeleteDC(mem);
+        if (bitmap) DeleteObject(bitmap);
+        if (screen) ReleaseDC(nullptr, screen);
+        return false;
+    }
+    std::memset(bits, 0, out.size());
     int y = 0;
     for (const auto& r : rows) {
         if (r.hasBg) {
@@ -1136,25 +1266,37 @@ bool JsCompatRuntime::paintCompositorSurface(std::vector<uint8_t>& out, int& wid
             HFONT font = CreateFontW(-MulDiv(r.fontSize, screen ? GetDeviceCaps(screen, LOGPIXELSY) : 96, 72),
                 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
-            HFONT old = (HFONT)SelectObject(mem, font);
+            HFONT oldFont = (HFONT)SelectObject(mem, font);
             SetBkMode(mem, TRANSPARENT);
             SetTextColor(mem, RGB(r.fg.r, r.fg.g, r.fg.b));
             RECT rc{6, y + (r.h - r.fontSize) / 2, W - 6, y + (r.h - r.fontSize) / 2 + r.fontSize + 4};
             DrawTextW(mem, r.text.c_str(), (int)r.text.size(), &rc, DT_NOPREFIX | DT_SINGLELINE);
-            SelectObject(mem, old);
+            SelectObject(mem, oldFont);
             DeleteObject(font);
         }
         y += r.h;
     }
+    if (bitmap && bits) {
+        GdiFlush();
+        // GDI never writes the alpha channel; make painted pixels opaque so
+        // the compositor's alpha blend shows the plugin UI.
+        unsigned char* p = (unsigned char*)bits;
+        for (const auto& row : rows)
+            for (size_t n = static_cast<size_t>(W) * row.h; n > 0; --n, p += 4)
+                if (row.hasBg || p[0] || p[1] || p[2]) p[3] = 255;
+        out.resize((size_t)W * (size_t)H * 4);
+        memcpy(out.data(), bits, out.size());
+    }
+    if (old) SelectObject(mem, old);
+    if (bitmap) DeleteObject(bitmap);
     DeleteDC(mem);
     ReleaseDC(nullptr, screen);
-    (void)dummy;
     width = W; height = H;
     return true;
 }
 
 // Writes the surface to the data dir (plugin-surface.bgra + plugin-surface.json)
-// only when the pixels change. seq increments on every new publish.
+// only when pixels or placement change. seq increments on every new publish.
 void JsCompatRuntime::publishCompositorSurface() {
     auto* i = impl_;
     if (!i || i->surfaceDir.empty()) return;
@@ -1163,38 +1305,44 @@ void JsCompatRuntime::publishCompositorSurface() {
     if (!paintCompositorSurface(buf, w, h)) {
         if (!i->lastSurfaceEmpty) {
             i->lastSurfaceEmpty = true;
+            i->lastSurfaceBuf.clear();
             std::error_code ec;
-            std::filesystem::remove(i->surfaceDir / "plugin-surface.bgra", ec);
-            std::filesystem::remove(i->surfaceDir / "plugin-surface.json", ec);
+            std::filesystem::remove(i->surfaceDir / (i->surfaceName + ".bgra"), ec);
+            std::filesystem::remove(i->surfaceDir / (i->surfaceName + ".json"), ec);
         }
         return;
     }
-    i->lastSurfaceEmpty = false;
-    if (buf == i->lastSurfaceBuf) return;
-    i->lastSurfaceBuf = std::move(buf);
-    i->surfaceSeq += 1;
+    const bool pixelsChanged = buf != i->lastSurfaceBuf;
+    if (!pixelsChanged && !i->lastSurfaceEmpty && i->surfaceX == i->publishedX && i->surfaceY == i->publishedY &&
+        w == i->publishedW && h == i->publishedH) return;
     std::error_code ec;
     std::filesystem::create_directories(i->surfaceDir, ec);
-    const std::filesystem::path bgra = i->surfaceDir / "plugin-surface.bgra";
-    const std::filesystem::path json = i->surfaceDir / "plugin-surface.json";
-    {
+    if (ec) return;
+    const auto replace = [](const std::filesystem::path& file, const void* data, size_t bytes) {
+        const auto temporary = file.wstring() + L".tmp";
         FILE* f = nullptr;
-        if (_wfopen_s(&f, (bgra.wstring() + L".tmp").c_str(), L"wb") == 0 && f) {
-            fwrite(i->lastSurfaceBuf.data(), 1, i->lastSurfaceBuf.size(), f);
-            fclose(f);
-            MoveFileExW((bgra.wstring() + L".tmp").c_str(), bgra.c_str(), MOVEFILE_REPLACE_EXISTING);
-        }
-    }
+        if (_wfopen_s(&f, temporary.c_str(), L"wb") || !f) return false;
+        const bool written = fwrite(data, 1, bytes, f) == bytes;
+        const bool closed = fclose(f) == 0;
+        if (written && closed && MoveFileExW(temporary.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+        DeleteFileW(temporary.c_str());
+        return false;
+    };
+    if (pixelsChanged && !replace(i->surfaceDir / (i->surfaceName + ".bgra"), buf.data(), buf.size())) return;
     char meta[256];
-    snprintf(meta, sizeof meta, "{\"w\":%d,\"h\":%d,\"x\":20,\"y\":20,\"seq\":%llu}", w, h, (unsigned long long)i->surfaceSeq);
-    {
-        FILE* f = nullptr;
-        if (_wfopen_s(&f, (json.wstring() + L".tmp").c_str(), L"wb") == 0 && f) {
-            fwrite(meta, 1, strlen(meta), f);
-            fclose(f);
-            MoveFileExW((json.wstring() + L".tmp").c_str(), json.c_str(), MOVEFILE_REPLACE_EXISTING);
-        }
+    const auto next = i->surfaceSeq + 1;
+    snprintf(meta, sizeof meta, "{\"w\":%d,\"h\":%d,\"x\":%d,\"y\":%d,\"seq\":%llu}", w, h, i->surfaceX, i->surfaceY, next);
+    if (!replace(i->surfaceDir / (i->surfaceName + ".json"), meta, strlen(meta))) {
+        // Retry both files even if the old image becomes current again.
+        i->lastSurfaceBuf.clear();
+        i->lastSurfaceEmpty = false;
+        return;
     }
+    i->surfaceSeq = next;
+    i->publishedX = i->surfaceX; i->publishedY = i->surfaceY;
+    i->publishedW = w; i->publishedH = h;
+    i->lastSurfaceEmpty = false;
+    if (pixelsChanged) i->lastSurfaceBuf = std::move(buf);
 }
 
 
@@ -1202,53 +1350,35 @@ void JsCompatRuntime::setSurfaceOutputDir(const std::filesystem::path& dir) {
     if (impl_) impl_->surfaceDir = dir;
 }
 
-void JsCompatRuntime::paintDomTree() {
-    auto* i = impl_;
-    if (!i || !i->context) { fprintf(stderr, "paintDomTree: no context\n"); return; }
-    // Walk document.body and measure the plugin tree.
-    JSValue doc = JS_GetPropertyStr(i->context, i->global, "document");
-    if (JS_IsException(doc)) { JS_FreeValue(i->context, doc); return; }
-    JSValue body = JS_GetPropertyStr(i->context, doc, "body");
-    if (JS_IsException(body)) { JS_FreeValue(i->context, doc); return; }
-    JSValue kids = JS_GetPropertyStr(i->context, body, "childNodes");
-    if (JS_IsException(kids)) { JS_FreeValue(i->context, body); JS_FreeValue(i->context, doc); return; }
-    JSValue lenVal = JS_GetPropertyStr(i->context, kids, "length");
-    int count = 0;
-    if (!JS_IsException(lenVal)) {
-        int32_t n = 0;
-        if (JS_ToInt32(i->context, &n, lenVal) == 0) count = n;
-    }
-    JS_FreeValue(i->context, lenVal);
-    JS_FreeValue(i->context, kids);
-    JS_FreeValue(i->context, body);
-    JS_FreeValue(i->context, doc);
-    if (count == 0) return;
-    // Measure: each host div gets a line; the Spotify panel is 320x4 per the gate.
-    if (count > 0) {
-        i->domW = 320;
-        i->domH = 4 * count;
-    }
+void JsCompatRuntime::setSurfaceName(std::string name) {
+    if (impl_ && !name.empty()) impl_->surfaceName = std::move(name);
 }
 
 void JsCompatRuntime::tick() {
     auto* i = impl_;
+    if (!i->started || !i->context || i->interrupted) return;
+    HWND client = resolver_ ? resolver_() : i->clientWindow;
+    // A host resolver is authoritative. Never fall back to an old HWND or
+    // sample global pointer coordinates while a client is unavailable.
+    if (nativePanel_ || (resolver_ && !i->surfaceDir.empty()) || i->overlay) {
+        DWORD cloaked = 0;
+        if (!client || !IsWindow(client) || !IsWindowVisible(client) || IsIconic(client) ||
+            (SUCCEEDED(DwmGetWindowAttribute(client, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked)) {
+            i->hideLayer();
+            return;
+        }
+    }
+    i->budget(50);
     // Drain microtasks (React 19 uses queueMicrotask for scheduling)
     for (int iter = 0; iter < 1000; ++iter) {
         JSContext* drainCtx = i->context;
         int ran = JS_ExecutePendingJob(i->runtime, &drainCtx);
         if (ran <= 0) break;
+        i->panelDirty = true;
     }
-    if (!i->started || !i->context) return;
     i->tick += 1;
     i->ticks += 1;
 
-    HWND client = i->clientWindow;
-    if (resolver_) {
-        const HWND resolved = resolver_();
-        if (resolved) client = resolved;
-    }
-    if (client && IsWindow(client)) hadClient_ = true;
-    applyOverlayZOrder(i->overlay, client);
     RECT bounds{};
     int width = 800, height = 600;
     POINT origin{ 0, 0 };
@@ -1281,7 +1411,8 @@ void JsCompatRuntime::tick() {
             ScreenToClient(client, &local);
             insideViewport = local.x >= 0 && local.y >= 0 && local.x < width && local.y < height;
         }
-        if (insideViewport) {
+        if (insideViewport && (!i->overlay || GetAncestor(WindowFromPoint(cursor), GA_ROOT) == client)) {
+            i->panelDirty = true;
             JSValue event = JS_NewObject(i->context);
             JS_SetPropertyStr(i->context, event, "clientX", JS_NewInt32(i->context, local.x));
             JS_SetPropertyStr(i->context, event, "clientY", JS_NewInt32(i->context, local.y));
@@ -1298,9 +1429,19 @@ void JsCompatRuntime::tick() {
             JS_FreeValue(i->context, event);
         }
     }
-    if (!JS_IsUndefined(i->rafCallback)) {
+    // A frame request runs once. New requests wait a tick. Cancellation
+    // before a callback's turn must still take effect.
+    std::vector<uint32_t> frameIds;
+    for (const auto& frame : i->frames) frameIds.push_back(frame.id);
+    for (const auto id : frameIds) {
+        const auto at = std::find_if(i->frames.begin(), i->frames.end(), [id](const auto& f) { return id == f.id; });
+        if (at == i->frames.end()) continue;
+        JSValue callback = at->callback;
+        i->panelDirty = true;
+        i->frames.erase(at);
         JSValue argv[1] = { JS_NewInt64(i->context, static_cast<int64_t>(i->tick * 100)) };
-        JSValue returned = JS_Call(i->context, i->rafCallback, i->rafCallback, 1, argv);
+        JSValue returned = JS_Call(i->context, callback, i->global, 1, argv);
+        JS_FreeValue(i->context, callback);
         if (JS_IsException(returned)) {
             JSValue exception = JS_GetException(i->context);
             const char* message = JS_ToCString(i->context, exception);
@@ -1312,40 +1453,80 @@ void JsCompatRuntime::tick() {
         JS_FreeValue(i->context, argv[0]);
     }
 
-    // setTimeout/setInterval fire on this same message-queue tick.
-    if (!i->timers.empty()) {
-        const auto nowMs = i->ticks * 100;
-        for (size_t n = 0; n < i->timers.size(); ) {
-            auto& timer = i->timers[n];
-            if (timer.dueMs > nowMs) { ++n; continue; }
-            JSValue returned = JS_Call(i->context, timer.callback, timer.callback, 0, nullptr);
-            if (JS_IsException(returned)) {
-                JSValue exception = JS_GetException(i->context);
-                const char* message = JS_ToCString(i->context, exception);
-                lastError_ = L"timer callback threw: " + narrowToWide(message ? message : "unknown");
-                if (message) JS_FreeCString(i->context, message);
-                JS_FreeValue(i->context, exception);
-            }
-            JS_FreeValue(i->context, returned);
-            if (timer.intervalMs) { timer.dueMs = nowMs + timer.intervalMs; ++n; continue; }
-            JS_FreeValue(i->context, timer.callback);
-            timer.callback = JS_UNDEFINED;
-            i->timers.erase(i->timers.begin() + static_cast<ptrdiff_t>(n));
+    // Snapshot IDs only. A callback may erase itself, cancel a later callback
+    // or grow the vector. Newly scheduled work belongs to the next tick.
+    const auto nowMs = i->ticks * 100;
+    std::vector<unsigned long long> due;
+    for (const auto& timer : i->timers)
+        if (timer.dueMs <= nowMs) due.push_back(timer.id);
+    for (const auto id : due) {
+        const auto it = std::find_if(i->timers.begin(), i->timers.end(),
+            [id](const auto& timer) { return timer.id == id; });
+        if (it == i->timers.end()) continue;
+        i->panelDirty = true;
+        JSValue callback = JS_DupValue(i->context, it->callback);
+        if (it->intervalMs) it->dueMs = nowMs + it->intervalMs;
+        else {
+            JS_FreeValue(i->context, it->callback);
+            i->timers.erase(it);
         }
+        JSValue returned = JS_Call(i->context, callback, i->global, 0, nullptr);
+        JS_FreeValue(i->context, callback);
+        if (JS_IsException(returned)) {
+            JSValue exception = JS_GetException(i->context);
+            const char* message = JS_ToCString(i->context, exception);
+            lastError_ = L"timer callback threw: " + narrowToWide(message ? message : "unknown");
+            if (message) JS_FreeCString(i->context, message);
+            JS_FreeValue(i->context, exception);
+        }
+        JS_FreeValue(i->context, returned);
     }
-
-    // DOM painter: measure the plugin tree, publish the compositor surface
-    // for the injected D3D11 hook, and show/reposition the overlay.
-    paintDomTree();
+    if (nativePanel_) {
+        // Without executed JS or a resize the previous bitmap is still current.
+        // Movement and visibility changes only reposition the native window.
+        bool changed = false;
+        if (i->panelDirty || i->viewportWidth != width || i->viewportHeight != height) {
+            i->panelDirty = false;
+            i->viewportWidth = width;
+            i->viewportHeight = height;
+            std::vector<uint8_t> next;
+            int w = 0, h = 0;
+            if (!paintCompositorSurface(next, w, h) || w <= 0 || h <= 0 || w > width || h > height ||
+                next.size() != static_cast<size_t>(w) * h * 4) {
+                i->clearLayer();
+                i->lastSurfaceBuf.clear();
+                return;
+            }
+            if (i->layerWidth != w || i->layerHeight != h) {
+                i->clearLayer();
+                if (!i->createLayer(w, h, L"BetterPhoenix.Panel")) {
+                    lastError_ = L"Could not create the plugin panel.";
+                    i->panelDirty = true;
+                    return;
+                }
+                changed = true;
+            }
+            if (changed || next != i->lastSurfaceBuf) {
+                // The text rasterizer produces fully opaque or transparent pixels.
+                std::memcpy(i->pixels, next.data(), next.size());
+                i->lastSurfaceBuf.swap(next);
+                changed = true;
+            }
+        }
+        if (i->overlay) {
+            const POINT target{origin.x + std::min(i->surfaceX, width - i->layerWidth),
+                               origin.y + std::min(i->surfaceY, height - i->layerHeight)};
+            if (!i->presentLayer(client, target, changed)) {
+                i->lastSurfaceBuf.clear();
+                i->panelDirty = true;
+            }
+        }
+        return;
+    }
     publishCompositorSurface();
-    if (i->domW > 0 || i->domH > 0) {
-        ShowWindow(i->overlay, SW_SHOWNOACTIVATE);
-        SetWindowPos(i->overlay, HWND_TOPMOST, 20, 20,
-                     i->domW, i->domH, SWP_SHOWWINDOW | SWP_NOACTIVATE);
-    }
 
     // Render whatever style the original engine last set.
-    if (!i->connected || i->sheet.empty()) return;
+    if (!i->overlay || !i->connected || i->sheet.empty()) return;
     const std::wstring leftText = readStyleString(i->context, i->style, "left");
     const std::wstring topText = readStyleString(i->context, i->style, "top");
     const std::wstring bgText = readStyleString(i->context, i->style, "backgroundPosition");
@@ -1353,50 +1534,20 @@ void JsCompatRuntime::tick() {
     int posX = 0, posY = 0;
     if (swscanf_s(bgText.c_str(), L"%dpx %dpx", &posX, &posY) != 2) return;
     // Cell origin in sheet pixels (background-position is negative offsets).
-    const int sheetX = ((-posX) % static_cast<int>(i->sheetWidth) + static_cast<int>(i->sheetWidth)) % static_cast<int>(i->sheetWidth);
-    const int sheetY = ((-posY) % static_cast<int>(i->sheetHeight) + static_cast<int>(i->sheetHeight)) % static_cast<int>(i->sheetHeight);
+    const auto sheetX = ((-static_cast<int64_t>(posX)) % static_cast<int>(i->sheetWidth) + static_cast<int>(i->sheetWidth)) % static_cast<int>(i->sheetWidth);
+    const auto sheetY = ((-static_cast<int64_t>(posY)) % static_cast<int>(i->sheetHeight) + static_cast<int>(i->sheetHeight)) % static_cast<int>(i->sheetHeight);
     swscanf_s(leftText.c_str(), L"%dpx", &i->left);
     swscanf_s(topText.c_str(), L"%dpx", &i->top);
 
-    // Copy the 32x32 cell into a top-down 32-bit DIB and present it.
-    BITMAPINFOHEADER header{};
-    header.biSize = sizeof(header);
-    header.biWidth = kCell;
-    header.biHeight = -kCell; // top-down
-    header.biPlanes = 1;
-    header.biBitCount = 32;
-    BITMAPINFO info;
-    ZeroMemory(&info, sizeof(info));
-    info.bmiHeader = header;
-    std::vector<uint32_t> cell(kCell * kCell, 0);
-    for (int row = 0; row < kCell; ++row) {
-        const uint32_t* src = i->sheet.data() + (sheetY + row) * i->sheetWidth + sheetX;
-        for (int column = 0; column < kCell; ++column) cell[row * kCell + column] = src[column];
-    }
-    void* bits = nullptr;
-    HDC screen = GetDC(nullptr);
-    HDC memory = CreateCompatibleDC(screen);
-    HBITMAP bitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (bitmap && bits) {
-        std::memcpy(bits, cell.data(), cell.size() * sizeof(uint32_t));
-        HBITMAP old = static_cast<HBITMAP>(SelectObject(memory, bitmap));
-        POINT source{ 0, 0 };
-        POINT target{ origin.x + i->left, origin.y + i->top };
-        SIZE size{ kCell, kCell };
-        BLENDFUNCTION blend{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-        UpdateLayeredWindow(i->overlay, screen, &target, &size, memory, &source, 0, &blend, ULW_ALPHA);
-        i->framesRendered += 1;
-        SelectObject(memory, old);
-    }
-    DeleteObject(bitmap);
-    DeleteDC(memory);
-    ReleaseDC(nullptr, screen);
-
+    if (sheetX + kCell > static_cast<int>(i->sheetWidth) || sheetY + kCell > static_cast<int>(i->sheetHeight)) return;
+    i->presentSprite(client, origin, width, height, static_cast<int>(sheetX), static_cast<int>(sheetY));
 }
 
 std::string JsCompatRuntime::debugRun(const char* script) {
     auto* impl = impl_;
     if (!impl || !impl->context) { fprintf(stderr, "debugRun: no context\n"); return ""; }
+    impl->panelDirty = true;
+    impl->budget(500);
     JSValue val = JS_Eval(impl->context, script, std::strlen(script), "<debug>", JS_EVAL_TYPE_GLOBAL);
     std::string result;
     if (JS_IsException(val)) {
@@ -1419,6 +1570,7 @@ bool JsCompatRuntime::remount() {
     if (!impl_ || !impl_->context) return false;
     const char* bootScript = impl_->bootScript;
     if (!bootScript) return false;
+    impl_->budget(500);
     JSValue val = JS_Eval(impl_->context, bootScript, std::strlen(bootScript), "<remount>", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(val)) { JS_FreeValue(impl_->context, val); return false; }
     JS_FreeValue(impl_->context, val);
@@ -1429,10 +1581,12 @@ bool JsCompatRuntime::hasLifecycle() const { return impl_ && impl_->hasLifecycle
 
 bool JsCompatRuntime::invokeLifecycle(const char* which) {
     auto* i = impl_;
-    if (!i || !i->hasLifecycle || !i->context) return false;
+    if (!i || !i->hasLifecycle || !i->context || i->interrupted) return false;
+    i->budget(250);
+    i->panelDirty = true;
     JSValue fn = JS_GetPropertyStr(i->context, i->lifecycle, which);
     if (!JS_IsFunction(i->context, fn)) { JS_FreeValue(i->context, fn); return false; }
-    JSValue returned = JS_Call(i->context, fn, fn, 0, nullptr);
+    JSValue returned = JS_Call(i->context, fn, i->lifecycle, 0, nullptr);
     JS_FreeValue(i->context, fn);
     if (JS_IsException(returned)) {
         JSValue exception = JS_GetException(i->context);
@@ -1451,23 +1605,35 @@ bool JsCompatRuntime::invokeLifecycle(const char* which) {
 
 void JsCompatRuntime::stop() {
     auto* i = impl_;
+    if (!i->surfaceDir.empty() && !i->lastSurfaceEmpty) {
+        std::error_code ec;
+        for (const auto* suffix : { ".json", ".bgra", ".json.tmp", ".bgra.tmp" })
+            std::filesystem::remove(i->surfaceDir / (i->surfaceName + suffix), ec);
+        i->lastSurfaceEmpty = true;
+        i->lastSurfaceBuf.clear();
+    }
     if (i->tickHwnd) { KillTimer(i->tickHwnd, kTickTimer); DestroyWindow(i->tickHwnd); i->tickHwnd = nullptr; }
-    if (i->overlay) { DestroyWindow(i->overlay); i->overlay = nullptr; }
+    i->clearLayer();
+    i->panelDirty = true;
+    i->lastSurfaceBuf.clear();
     if (i->context) {
         {
-            for (auto& listener : i->windowListeners) {
-                if (listener.first == "beforeunload") {
-                    JSValue undef = JS_UNDEFINED;
-                    JSValue ret = JS_Call(i->context, listener.second, undef, 0, nullptr);
-                    JS_FreeValue(i->context, ret);
-                }
+            i->budget(100);
+            std::vector<JSValue> onUnload;
+            for (const auto& listener : i->windowListeners)
+                if (!i->interrupted && listener.first == "beforeunload") onUnload.push_back(JS_DupValue(i->context, listener.second));
+            for (auto callback : onUnload) {
+                JSValue ret = JS_Call(i->context, callback, JS_UNDEFINED, 0, nullptr);
+                JS_FreeValue(i->context, ret);
+                JS_FreeValue(i->context, callback);
             }
         }
         for (size_t li = 0; li < i->windowListeners.size(); ++li) JS_FreeValue(i->context, i->windowListeners[li].second);
         i->windowListeners.clear();
         for (size_t ti = 0; ti < i->timers.size(); ++ti) JS_FreeValue(i->context, i->timers[ti].callback);
         i->timers.clear();
-        JS_FreeValue(i->context, i->rafCallback);
+        for (const auto& frame : i->frames) JS_FreeValue(i->context, frame.callback);
+        i->frames.clear();
         JS_FreeValue(i->context, i->mouseCallback);
         JS_FreeValue(i->context, i->element);
         JS_FreeValue(i->context, i->style);
@@ -1475,7 +1641,6 @@ void JsCompatRuntime::stop() {
         i->classListOwners.clear();
         JS_FreeValue(i->context, i->lifecycle);
         JS_FreeValue(i->context, i->global);
-        i->rafCallback = JS_UNDEFINED;
         i->mouseCallback = JS_UNDEFINED;
         i->element = JS_UNDEFINED;
         i->style = JS_UNDEFINED;

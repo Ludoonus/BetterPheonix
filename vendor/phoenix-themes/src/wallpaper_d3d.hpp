@@ -64,6 +64,7 @@ struct DeviceWallpaperState {
     ID3D11Buffer* cb = nullptr;
     ID3D11SamplerState* sampler = nullptr;
     ID3D11BlendState* blendOpaque = nullptr;
+    ID3D11BlendState* blendBehind = nullptr;
     ID3D11DepthStencilState* depthDisabled = nullptr;
     ID3D11RasterizerState* rastNoCull = nullptr;
     ID3D11RasterizerState* rastScissor = nullptr;
@@ -93,6 +94,7 @@ struct DeviceWallpaperState {
         if (ps) { ps->Release(); ps = nullptr; }
         if (cb) { cb->Release(); cb = nullptr; }
         if (sampler) { sampler->Release(); sampler = nullptr; }
+        if (blendBehind) { blendBehind->Release(); blendBehind = nullptr; }
         if (blendOpaque) { blendOpaque->Release(); blendOpaque = nullptr; }
         if (depthDisabled) { depthDisabled->Release(); depthDisabled = nullptr; }
         if (rastNoCull) { rastNoCull->Release(); rastNoCull = nullptr; }
@@ -188,7 +190,7 @@ inline const CompiledWallpaperShaders& GetCompiledShaders() {
 cbuffer WallpaperCB : register(b0) {
     float4 texAndVp;   // xy = tex size, zw = viewport size
     float4 bgAndAlpha; // rgb = base bg color, a = wallpaper opacity
-    float4 logicalUv;  // xy = atlas-to-surface scale, zw = logical origin
+    float4 logicalUv;  // xy = atlas-to-image scale, zw = image origin
 };
 Texture2D g_tex : register(t0);
 SamplerState g_samp : register(s0);
@@ -220,16 +222,8 @@ float4 SamplePremultiplied(float2 uv) {
                 lerp(PremultipliedTexel(corner + int2(0, 1)), PremultipliedTexel(corner + int2(1, 1)), weight.x), weight.y);
 }
 float4 PSMain(VSOut inp) : SV_Target {
-    float texAspect = texAndVp.x / max(texAndVp.y, 1.0);
-    float vpAspect  = texAndVp.z / max(texAndVp.w, 1.0);
     float2 uv = inp.uv * logicalUv.xy + logicalUv.zw;
-    if (vpAspect > texAspect) {
-        float scale = texAspect / vpAspect;
-        uv.y = (uv.y - 0.5) * scale + 0.5;
-    } else {
-        float scale = vpAspect / texAspect;
-        uv.x = (uv.x - 0.5) * scale + 0.5;
-    }
+    if (any(uv < 0.0) || any(uv > 1.0)) return float4(bgAndAlpha.rgb, 1.0);
     float4 sampleCol = SamplePremultiplied(uv);
     float opacity = saturate(bgAndAlpha.a);
     float3 blended = opacity * sampleCol.rgb + (1.0 - opacity * sampleCol.a) * bgAndAlpha.rgb;
@@ -293,6 +287,21 @@ inline bool EnsurePipeline(ID3D11Device* dev, DeviceWallpaperState& st, const Co
         bd.RenderTarget[0].BlendEnable = FALSE;
         bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
         hr = dev->CreateBlendState(&bd, &st.blendOpaque);
+    }
+    if (SUCCEEDED(hr)) {
+        // Phoenix can replace an earlier background with a straight-color
+        // panel. Composite the wallpaper behind it, keeping opaque UI intact.
+        D3D11_BLEND_DESC desc{};
+        auto& rt = desc.RenderTarget[0];
+        rt.BlendEnable = TRUE;
+        rt.SrcBlend = D3D11_BLEND_INV_DEST_ALPHA;
+        rt.DestBlend = D3D11_BLEND_DEST_ALPHA;
+        rt.BlendOp = D3D11_BLEND_OP_ADD;
+        rt.SrcBlendAlpha = D3D11_BLEND_ONE;
+        rt.DestBlendAlpha = D3D11_BLEND_ZERO;
+        rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        hr = dev->CreateBlendState(&desc, &st.blendBehind);
     }
     if (SUCCEEDED(hr)) {
         D3D11_DEPTH_STENCIL_DESC dd{};
@@ -439,16 +448,18 @@ inline bool HasLoadedWallpaper() {
     return has;
 }
 
-// Draws the loaded wallpaper (CSS background-size: cover) onto the bound render target,
+// Draws the loaded wallpaper (fit or fill, aligned and zoomed) onto the bound render target,
 // optionally clipped to dirty scissor rects (for ID3D11DeviceContext1::ClearView partial redraws),
 // saving and restoring all touched D3D11 pipeline state so GPUI rendering is unaffected.
+enum class Placement { Background, BehindPanels };
 inline bool RenderWallpaperToRtv(ID3D11DeviceContext* ctx,
                                  ID3D11RenderTargetView* rtv,
                                  const phoenix_theme::Theme& theme,
                                  float opacityOverride,
                                  const D3D11_RECT* scissorRects = nullptr,
                                  UINT numScissorRects = 0, uint64_t* renderedGeneration = nullptr, RenderResult* outcome = nullptr,
-                                 const SurfaceUpdate* surfaceUpdate = nullptr) {
+                                 const SurfaceUpdate* surfaceUpdate = nullptr,
+                                 Placement placement = Placement::Background) {
     if (renderedGeneration) *renderedGeneration = 0;
     const uint64_t desiredImage = GetResourceState().generation;
     if (outcome) { *outcome = {}; outcome->resourceGeneration = desiredImage; }
@@ -568,7 +579,7 @@ inline bool RenderWallpaperToRtv(ID3D11DeviceContext* ctx,
     ID3D11PixelShader* wpPs = st.ps;
     ID3D11Buffer* wpCb = st.cb;
     ID3D11SamplerState* wpSamp = st.sampler;
-    ID3D11BlendState* wpBlend = st.blendOpaque;
+    ID3D11BlendState* wpBlend = placement == Placement::BehindPanels ? st.blendBehind : st.blendOpaque;
     ID3D11DepthStencilState* wpDepth = st.depthDisabled;
     ID3D11RasterizerState* wpRast = st.rastNoCull;
     ID3D11RasterizerState* wpRastScissor = st.rastScissor;
@@ -609,8 +620,13 @@ inline bool RenderWallpaperToRtv(ID3D11DeviceContext* ctx,
     cbData.texHeight = static_cast<float>(imgH);
     cbData.vpWidth = static_cast<float>(surfaceUpdate ? surfaceUpdate->width : td.Width);
     cbData.vpHeight = static_cast<float>(surfaceUpdate ? surfaceUpdate->height : td.Height);
-    cbData.uvScaleX = mapping.scaleX; cbData.uvScaleY = mapping.scaleY;
-    cbData.uvOffsetX = mapping.offsetX; cbData.uvOffsetY = mapping.offsetY;
+    // Compose the atlas offset with the full logical window's image placement.
+    // A partial redraw must sample the same texels as a full redraw.
+    const auto frame = place(theme.framing, cbData.vpWidth, cbData.vpHeight, imgW, imgH);
+    cbData.uvScaleX = static_cast<float>(mapping.scaleX * cbData.vpWidth / frame.width);
+    cbData.uvScaleY = static_cast<float>(mapping.scaleY * cbData.vpHeight / frame.height);
+    cbData.uvOffsetX = static_cast<float>((mapping.offsetX * cbData.vpWidth - frame.left) / frame.width);
+    cbData.uvOffsetY = static_cast<float>((mapping.offsetY * cbData.vpHeight - frame.top) / frame.height);
     cbData.bgR = bgR;
     cbData.bgG = bgG;
     cbData.bgB = bgB;

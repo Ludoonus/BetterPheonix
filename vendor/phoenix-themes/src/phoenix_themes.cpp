@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "config.hpp"
+#include "heartbeat.hpp"
 #include "theme_css.hpp"
 #include "wallpaper_d3d.hpp"
 #include "d3d_theme_hook.hpp"
@@ -148,6 +149,7 @@ DWORD WINAPI NativeStatusWorkerProc(LPVOID) {
     // An exclusive writer lease prevents two injected clients from fighting over status.json.
     HANDLE owner = CreateFileW((base + L"\\status.owner").c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (owner == INVALID_HANDLE_VALUE) WriteLog("Native status: another instance owns status.json; this process will not overwrite its session");
+    phoenix_status::Heartbeat heartbeat;
     ULONGLONG lastOwnerAttempt = GetTickCount64();
     while (InterlockedCompareExchange(&g_stopWatcher, 0, 0) == 0) {
         if (owner == INVALID_HANDLE_VALUE && GetTickCount64() - lastOwnerAttempt >= 1000) {
@@ -175,7 +177,8 @@ DWORD WINAPI NativeStatusWorkerProc(LPVOID) {
                 status.phase = "presented"; status.message = "Revision reached a successful visible native frame";
             }
         }
-        if (owner != INVALID_HANDLE_VALUE) {
+        const auto tick = GetTickCount64();
+        if (owner != INVALID_HANDLE_VALUE && heartbeat.due(tick, status.generation, status.phase, status.message)) {
             const auto quote = [](const std::string& value) { return "\"" + phoenix_themes::JsonEscape(value) + "\""; };
             std::string json = "{\"schemaVersion\":1,\"sessionId\":" + quote(session) + ",\"pid\":" + std::to_string(GetCurrentProcessId()) +
                 ",\"processCreationTime\":" + quote(creation) + ",\"heartbeatUnixMs\":" + std::to_string(UnixMilliseconds()) + ",\"revision\":" + quote(status.revision) +
@@ -184,7 +187,8 @@ DWORD WINAPI NativeStatusWorkerProc(LPVOID) {
                 ",\"radiusScope\":\"existing corners above 0.5 and below 24 pixels\",\"panelOpacityScope\":\"matching panels; structural backdrop clear\",\"imageRequested\":" + (status.imageRequested ? "true" : "false") +
                 ",\"imageLoaded\":" + (status.imageLoaded ? "true" : "false") + ",\"retainedPreviousImage\":" + (status.retainedPreviousImage ? "true" : "false") +
                 ",\"imageWidth\":" + std::to_string(status.width) + ",\"imageHeight\":" + std::to_string(status.height) + ",\"resourceGeneration\":" + std::to_string(status.resourceGeneration) + "},\"frameDiagnostics\":" + phoenix_d3d::PresentationDiagnosticsJson() + ",\"compositionDiagnostics\":" + phoenix_dcomp::DiagnosticsJson() + "}\n";
-            WriteStatusAtomically(statusPath, json);
+            if (WriteStatusAtomically(statusPath, json))
+                heartbeat.published(tick, status.generation, status.phase, status.message);
         }
         Sleep(350);
     }
@@ -609,6 +613,7 @@ BOOL WINAPI Hooked_CreateProcessW(
 
     auto cfg = phoenix_themes::LoadConfig();
     if (!cfg.keep_on_relaunch || !IsTargetSelfRelaunch(lpApplicationName, lpCommandLine)) {
+        WriteLog(std::string("CreateProcessW passthrough app=") + (lpApplicationName ? phoenix_themes::WideToUtf8(lpApplicationName) : std::string("(null)")));
         return g_origCreateProcessW(
             lpApplicationName, lpCommandLine, lpProcessAttributes, lpThreadAttributes,
             bInheritHandles, dwCreationFlags, lpEnvironment, lpCurrentDirectory,
@@ -941,6 +946,7 @@ void ApplyThemeAndWallpaper(const phoenix_themes::Config& cfg) {
         parsed = phoenix_theme::ParseThemeCss(css);
         WriteLog("Loaded CSS theme: " + phoenix_themes::WideToUtf8(cfg.active_theme) + " (active=" + (parsed.active ? "true" : "false") + ", name=" + parsed.name + ")");
     }
+    parsed.framing = cfg.framing;
     parsed.override_nitro = cfg.override_nitro && parsed.override_nitro;
     if (!parsed.has_panel_opacity) parsed.panel_opacity = cfg.panel_opacity;
     const float wallpaperOpacity = parsed.has_background_opacity ? parsed.background_opacity : cfg.wallpaper_opacity;
@@ -1006,8 +1012,20 @@ DWORD WINAPI WindowWatcherProc(LPVOID) {
         // Plugin compositor surface: reload when the host publishes a new frame.
         {
             static ULONGLONG lastSurfaceStamp = 0;
-            const ULONGLONG surfaceStamp = GetFileStamp(phoenix_themes::GetBaseDir() + L"\\plugin-surface.json");
-            if (surfaceStamp != 0 && surfaceStamp != lastSurfaceStamp) {
+            ULONGLONG surfaceStamp = 0;
+            WIN32_FIND_DATAW sfd{};
+            HANDLE sh = FindFirstFileW((phoenix_themes::GetBaseDir() + L"\\plugin-surface*.json").c_str(), &sfd);
+            if (sh != INVALID_HANDLE_VALUE) {
+                do {
+                    if (sfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                    ULONGLONG f = ((ULONGLONG)sfd.ftLastWriteTime.dwHighDateTime << 32) | sfd.ftLastWriteTime.dwLowDateTime;
+                    // Include every channel. Deleting a non-newest file also invalidates the set.
+                    for (const wchar_t* p = sfd.cFileName; *p; ++p) f = (f ^ *p) * 1099511628211ULL;
+                    surfaceStamp ^= f;
+                } while (FindNextFileW(sh, &sfd));
+                FindClose(sh);
+            }
+            if (surfaceStamp != lastSurfaceStamp) {
                 lastSurfaceStamp = surfaceStamp;
                 phoenix_plugin_surface::LoadFromFile(phoenix_themes::GetBaseDir());
             }
@@ -1126,8 +1144,29 @@ bool PatchIatFunction(HMODULE module, const char* targetDll, const char* targetF
 
 } // namespace
 
+// ============================================================================
+// Crash diagnostics: log the faulting address so silent render-thread crashes
+// inside hooked calls are traceable (WER gives no module offset otherwise).
+// ============================================================================
+LONG WINAPI PhoenixCrashFilter(EXCEPTION_POINTERS* ep) {
+    auto* rec = ep->ExceptionRecord;
+    HMODULE faultMod = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(rec->ExceptionAddress), &faultMod)) faultMod = nullptr;
+    char buf[256];
+    snprintf(buf, sizeof(buf), "CRASH code=0x%08lX addr=%p module=%s offset=0x%llX",
+             static_cast<unsigned long>(rec->ExceptionCode), rec->ExceptionAddress,
+             faultMod ? "fault" : "other",
+             faultMod ? static_cast<unsigned long long>(reinterpret_cast<BYTE*>(rec->ExceptionAddress) - reinterpret_cast<BYTE*>(faultMod)) : 0ULL);
+    WriteLogFile(buf);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
+        char pidLog[64]; snprintf(pidLog, sizeof(pidLog), "DllMain attach pid=%lu", GetCurrentProcessId());
+        WriteLog(pidLog);
+        SetUnhandledExceptionFilter(PhoenixCrashFilter);
         g_selfModule = hinst;
         DisableThreadLibraryCalls(hinst);
         phoenix_plugin_surface::Init();
@@ -1194,9 +1233,10 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
         phoenix_dcomp::RecordIatPatch(1,compositionPatched1,compositionError1,*phoenix_dcomp::GetCreateDeviceOrigSlot()!=nullptr,compositionTarget1);
         phoenix_dcomp::RecordIatPatch(3,compositionPatched3,compositionError3,*phoenix_dcomp::GetCreateDevice3OrigSlot()!=nullptr,compositionTarget3);
 
-        // DirectComposition path: acknowledge the frame after EndDraw so the
-        // status worker reaches "presented" without a swapchain Present call.
+        // Surface completion is diagnostic until visible presentation can be proven.
         phoenix_dcomp::SetFrameEndCallback(&phoenix_d3d::AcknowledgeCompositionFrame);
+        // Fill translucent panels before the plugin layer.
+        phoenix_dcomp::SetPreEndDrawCallback(&phoenix_d3d::FinishComposition);
 
         if (phoenix_themes::GetEnvVar(L"PHOENIX_THEMES_NO_WATCHER").empty()) {
             g_statusThread = CreateThread(nullptr, 0, NativeStatusWorkerProc, nullptr, 0, nullptr);

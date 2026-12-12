@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "core.hpp"
+#include "quick_css.hpp"
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <roapi.h>
@@ -169,6 +170,13 @@ std::string configJson(const Theme& theme, const std::wstring& wallpaper, const 
         config.Insert(L"active_theme", string(L"betterphoenix.theme.css"));
         config.Insert(L"wallpaper_file", string(wallpaper));
         config.Insert(L"wallpaper_opacity", number(theme.wallpaperOpacity));
+
+        if (!theme.framing.centeredFill()) {
+            config.Insert(L"wallpaper_fit", JsonValue::CreateBooleanValue(theme.framing.fit));
+            config.Insert(L"wallpaper_zoom", number(theme.framing.zoom));
+            config.Insert(L"wallpaper_x", number(theme.framing.x));
+            config.Insert(L"wallpaper_y", number(theme.framing.y));
+        }
         config.Insert(L"panel_opacity", number(theme.panelOpacity));
         config.Insert(L"use_sunbird", JsonValue::CreateBooleanValue(false));
         config.Insert(L"auto_update_sunbird", JsonValue::CreateBooleanValue(false));
@@ -380,6 +388,9 @@ void validateTheme(const Theme& theme) {
     if (name.empty() || theme.name.size() > 80 || controls(theme.name)) throw std::runtime_error("Theme name must contain 1-80 printable characters.");
     for (auto color : theme.colors) if ((color & 0xff000000U) != 0) throw std::runtime_error("A palette color contains unsupported flags.");
     range(theme.radiusScale, 0, 2, "Corner scale"); range(theme.wallpaperOpacity, 0, 1, "Background opacity"); range(theme.panelOpacity, 0, 1, "Panel opacity");
+    range(theme.framing.zoom, 1, 4, "Background zoom");
+    range(theme.framing.x, 0, 1, "Horizontal alignment");
+    range(theme.framing.y, 0, 1, "Vertical alignment");
     range(theme.previewBlur, 0, 32, "Preview blur"); range(theme.previewFontSize, 12, 22, "Preview text size");
     if (theme.previewDensity != L"comfortable" && theme.previewDensity != L"compact") throw std::runtime_error("Invalid preview density.");
     const auto asset = lower(theme.wallpaperAsset);
@@ -392,6 +403,12 @@ std::string serializeTheme(const Theme& theme) {
         document.Insert(L"schemaVersion", number(1)); document.Insert(L"name", string(trim(theme.name)));
         for (std::size_t i = 0; i < theme.colors.size(); ++i) colors.Insert(colorKeys[i], string(colorString(theme.colors[i])));
         wallpaper.Insert(L"path", string(theme.wallpaperAsset)); wallpaper.Insert(L"opacity", number(theme.wallpaperOpacity)); wallpaper.Insert(L"panelOpacity", number(theme.panelOpacity));
+        if (!theme.framing.centeredFill()) {
+            wallpaper.Insert(L"mode", string(theme.framing.fit ? L"fit" : L"fill"));
+            wallpaper.Insert(L"zoom", number(theme.framing.zoom));
+            wallpaper.Insert(L"x", number(theme.framing.x));
+            wallpaper.Insert(L"y", number(theme.framing.y));
+        }
         preview.Insert(L"blur", number(theme.previewBlur)); preview.Insert(L"density", string(theme.previewDensity)); preview.Insert(L"fontSize", number(theme.previewFontSize));
         document.Insert(L"colors", colors); document.Insert(L"radiusScale", number(theme.radiusScale)); document.Insert(L"wallpaper", wallpaper); document.Insert(L"preview", preview);
         return utf8(document.Stringify().c_str()) + "\n";
@@ -407,6 +424,14 @@ Theme parseTheme(const std::string& document) {
         theme.radiusScale = requiredNumber(object, L"radiusScale");
         const auto wallpaper = requiredObject(object, L"wallpaper");
         theme.wallpaperAsset = requiredString(wallpaper, L"path"); theme.wallpaperOpacity = requiredNumber(wallpaper, L"opacity"); theme.panelOpacity = requiredNumber(wallpaper, L"panelOpacity");
+        if (wallpaper.HasKey(L"mode")) {
+            const auto mode = requiredString(wallpaper, L"mode");
+            if (mode != L"fit" && mode != L"fill") throw std::runtime_error("Unknown background mode.");
+            theme.framing.fit = mode == L"fit";
+        }
+        if (wallpaper.HasKey(L"zoom")) theme.framing.zoom = requiredNumber(wallpaper, L"zoom");
+        if (wallpaper.HasKey(L"x")) theme.framing.x = requiredNumber(wallpaper, L"x");
+        if (wallpaper.HasKey(L"y")) theme.framing.y = requiredNumber(wallpaper, L"y");
         const auto preview = requiredObject(object, L"preview");
         theme.previewBlur = requiredNumber(preview, L"blur"); theme.previewDensity = requiredString(preview, L"density"); theme.previewFontSize = requiredNumber(preview, L"fontSize");
         validateTheme(theme); theme.name = trim(theme.name); return theme;
@@ -418,27 +443,56 @@ Model::Model(fs::path projectRoot, fs::path installRoot) : root_(fs::canonical(s
     checkedPath(root_, root_ / L".local"); checkedPath(root_, root_ / L"exports");
 }
 const fs::path& Model::root() const noexcept { return root_; }
+void Model::prepareBundledPlugins() const {
+    // The portable manifest verifies the EXE, including these resources.
+    // Publish just the four managed files. Plugin preferences and the separate
+    // user-owned plugins directory survive upgrades and downgrades.
+    const auto folder = root_ / L".local" / L"bundled" / L"oneko-js";
+    const wchar_t* names[] = {L"plugin.json", L"assets/oneko-original.js", L"assets/oneko.gif", L"assets/oneko-LICENSE.txt"};
+    std::vector<Output> files;
+    const auto module = GetModuleHandleW(nullptr);
+    for (std::size_t i = 0; i < std::size(names); ++i) {
+        const auto target = folder / names[i];
+        if (checkedPath(root_, target) != target) throw std::runtime_error("Built-in plugin directory was redirected.");
+        const auto handle = FindResourceW(module, MAKEINTRESOURCEW(2001 + i), RT_RCDATA);
+        if (!handle) throw std::runtime_error("Built-in plugin files are missing. Extract a fresh copy of BetterPhoenix.");
+        const auto size = SizeofResource(module, handle);
+        const auto bytes = static_cast<const char*>(LockResource(LoadResource(module, handle)));
+        if (!bytes || !size) throw std::runtime_error("Could not load the built-in plugin.");
+        std::string content(bytes, size);
+        if (!fs::is_regular_file(target) || fs::file_size(target) != size || readBytes(target) != content)
+            files.push_back({target, std::move(content)});
+    }
+    if (!files.empty()) publish(root_, files);
+}
+
 Theme Model::load() const {
     const auto file = checkedPath(root_, root_ / L".local" / L"theme.json");
     if (!fs::exists(file)) return preset(0);
-    return parseTheme(readBytes(file));
+    auto base = parseTheme(readBytes(file));
+    const auto sheet = checkedPath(root_, root_ / L".local" / L"quick.css");
+    if (fs::exists(sheet)) base.quickCss = readBytes(sheet, 512 * 1024);
+    return base;
 }
 std::string Model::save(const Theme& theme) {
     validateTheme(theme);
+    const auto effective = quick_css::compile(theme, theme.quickCss).theme;
     std::wstring wallpaper;
     if (!theme.wallpaperAsset.empty()) wallpaper = imageInfo(theme.wallpaperAsset).file.wstring();
     const auto revision = guid();
     const auto native = root_ / L".local" / L"native";
     publish(root_, {
-        { native / L"themes" / L"betterphoenix.theme.css", nativeCss(theme, wallpaper) },
+        { native / L"themes" / L"betterphoenix.theme.css", nativeCss(effective, wallpaper) },
+        { root_ / L".local" / L"quick.css", theme.quickCss },
         { root_ / L".local" / L"theme.json", serializeTheme(theme) },
-        { native / L"config.json", configJson(theme, wallpaper, revision) }
+        { native / L"config.json", configJson(effective, wallpaper, revision) }
     });
     return revision;
 }
 ImageInfo Model::importImage(const fs::path& source) const { return importImageAsset(root_, source); }
 ImageInfo Model::imageInfo(const std::wstring& asset) const { return inspectImageAsset(root_, asset); }
-fs::path Model::exportTheme(const Theme& theme) const {
+fs::path Model::exportTheme(const Theme& base) const {
+    const auto theme = quick_css::compile(base, base.quickCss).theme;
     validateTheme(theme);
     std::optional<ImageInfo> image;
     if (!theme.wallpaperAsset.empty()) image = imageInfo(theme.wallpaperAsset);
@@ -456,37 +510,85 @@ fs::path Model::exportTheme(const Theme& theme) const {
     files.push_back({ output / L"betterphoenix.theme.json", serializeTheme(theme) });
     publish(root_, files); return output;
 }
-std::vector<ClientInfo> Model::inspectClients() const {
-    std::vector<ClientInfo> result; std::set<std::wstring> seen; std::size_t directories = 0;
-    auto walk = [&](auto&& self, const fs::path& dir, unsigned depth) -> void {
-        if (depth == 0 || directories >= 400) return;
-        ++directories;
+// Automatic discovery is deliberately narrow. Match finished Phoenix packages,
+// never profile directories, download caches, app-* (Electron), or bootstrap EXEs.
+std::vector<ClientInfo> discoverPhoenix(const fs::path& local, const fs::path& saved,
+                                        const std::set<std::wstring>& running) {
+    std::vector<ClientInfo> result;
+    for (const auto* channel : {L"Discord", L"DiscordCanary", L"DiscordPTB", L"DiscordPhoenix"}) {
+        const auto base = local / channel;
         std::error_code ec;
-        for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
-            const auto item = it->path();
-            if (it->is_regular_file(ec) && candidateName(item)) {
-                try { auto candidate = classify(item); if (seen.insert(lower(candidate.executable.wstring())).second) result.push_back(std::move(candidate)); } catch (...) {}
-            }
-            if (it->is_directory(ec)) {
-                const auto name = lower(item.filename().wstring());
-                const DWORD attributes = GetFileAttributesW(item.c_str());
-                if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
-                bool skip = false;
-                for (const auto* excluded : { L"cache",L"logs",L"indexeddb",L"local storage",L"session storage",L"crashpad",L"node_modules",L"packages",L"locales" }) if (name.find(excluded) != std::wstring::npos) skip = true;
-                if (!skip) self(self, item, depth - 1);
+        for (fs::directory_iterator it(base, fs::directory_options::skip_permission_denied, ec), end;
+             !ec && it != end; it.increment(ec)) {
+            const auto folder = it->path();
+            const auto name = lower(folder.filename().wstring());
+            if (name.rfind(L"phoenix-", 0) != 0) continue;
+            const auto version = name.substr(8);
+            if (version.empty() || version.back() == L'.' || version.front() == L'.' ||
+                version.find(L"..") != std::wstring::npos ||
+                version.find_first_not_of(L"0123456789.") != std::wstring::npos) continue;
+            const auto attributes = GetFileAttributesW(folder.c_str());
+            if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY) ||
+                (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+            try {
+                const auto manifest = JsonObject::Parse(winrt::hstring(wide(readBytes(folder / L"discord-packaging.json"))));
+                const fs::path file(manifest.GetNamedString(L"runtime_executable").c_str());
+                if (file != file.filename() || !candidateName(file) ||
+                    manifest.GetNamedString(L"platform") != L"win") continue;
+                auto client = classify(folder / file);
+                if (client.executable.parent_path() != folder || !client.x64 || client.kind != L"native-candidate") continue;
+                client.channel = channel;
+                client.version = version;
+                client.running = running.count(lower(client.executable.wstring())) != 0;
+                result.push_back(std::move(client));
+            } catch (...) {
+                // A staged or damaged installation must not hide the other channels.
             }
         }
-    };
-    PWSTR local = nullptr;
-    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, nullptr, &local))) {
-        const fs::path base(local); CoTaskMemFree(local);
-        for (const auto* name : { L"Discord",L"DiscordCanary",L"DiscordPTB",L"DiscordPhoenix" }) walk(walk, base / name, 6);
     }
-    std::sort(result.begin(), result.end(), [](const ClientInfo& a, const ClientInfo& b) {
-        if ((a.kind == L"native-candidate") != (b.kind == L"native-candidate")) return a.kind == L"native-candidate";
-        return lower(a.executable.wstring()) > lower(b.executable.wstring());
+    const auto preferred = lower(saved.wstring());
+    const auto numbers = [](const std::wstring& value) {
+        std::wistringstream input(value);
+        std::vector<unsigned long long> parts;
+        unsigned long long n;
+        while (input >> n) { parts.push_back(n); input.ignore(1); }
+        return parts;
+    };
+    std::sort(result.begin(), result.end(), [&](const ClientInfo& a, const ClientInfo& b) {
+        if (a.running != b.running) return a.running;
+        const bool first = lower(a.executable.wstring()) == preferred;
+        const bool second = lower(b.executable.wstring()) == preferred;
+        if (first != second) return first;
+        if (a.version != b.version) {
+            const auto av = numbers(a.version), bv = numbers(b.version);
+            if (av != bv) return av > bv;
+        }
+        return a.channel < b.channel;
     });
     return result;
+}
+
+std::vector<ClientInfo> Model::inspectClients() const {
+    PWSTR path = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, nullptr, &path))) return {};
+    const fs::path local(path);
+    CoTaskMemFree(path);
+    std::set<std::wstring> running;
+    EnumWindows([](HWND wnd, LPARAM data) -> BOOL {
+        if (!IsWindowVisible(wnd)) return TRUE;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(wnd, &pid);
+        NativeHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+        if (!process.value) return TRUE;
+        wchar_t buffer[1024];
+        DWORD length = static_cast<DWORD>(std::size(buffer));
+        if (QueryFullProcessImageNameW(process.value, 0, buffer, &length) && candidateName(buffer))
+            reinterpret_cast<std::set<std::wstring>*>(data)->insert(lower(buffer));
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&running));
+    fs::path saved;
+    try { saved = wide(readBytes(root_ / L".local" / L"client-path.txt", 65536)); } catch (...) {}
+    return discoverPhoenix(local, saved, running);
 }
 NativeStatus Model::nativeStatus() const {
     NativeStatus result;
@@ -518,6 +620,7 @@ NativeStatus Model::nativeStatus() const {
             if (*stamp > now + 2000 || now > *stamp + 5000 || !processAlive(result.pid, creation)) {
                 result.message = L"Renderer status expired. Launch a compatible themed client."; return result;
             }
+            result.processCreationTime = creation.value_or(0);
             result.online = true; result.phase = phase;
             result.reportedRevision = utf8(status.GetNamedString(L"revision", L"").c_str());
             result.message = result.phase == L"error" ? L"The renderer rejected the requested change." : L"Renderer session is reporting status.";
@@ -533,9 +636,36 @@ NativeStatus Model::nativeStatus() const {
         });
     } catch (const std::exception&) { result.message = L"Renderer status could not be read. The saved files are not an apply receipt."; return result; }
 }
+void Model::openNormally(const fs::path& executable) const {
+    // This recovery route must also work when the renderer is missing.
+    const auto clients = inspectClients();
+    const auto match = std::find_if(clients.begin(), clients.end(), [&](const ClientInfo& client) {
+        return client.executable == executable;
+    });
+    if (match == clients.end())
+        throw std::runtime_error("Choose an installed Phoenix version. Use Find again after a Discord update.");
+    if (std::any_of(clients.begin(), clients.end(), [&](const ClientInfo& client) {
+            return client.channel == match->channel && client.running;
+        })) throw std::runtime_error("Quit Discord from the system tray first, then choose Open Discord normally.");
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    auto command = quote(executable.wstring());
+    if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                        executable.parent_path().c_str(), &startup, &process))
+        throw std::runtime_error("Windows could not start Discord. Try your normal Discord shortcut.");
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+}
+
 void Model::launchClient(const fs::path& executable, bool dryRun) const {
     if (!executable.is_absolute() || !candidateName(executable)) throw std::runtime_error("Select the absolute native Discord executable path from the inventory.");
     const auto client = classify(executable);
+    for (const auto& part : client.executable.parent_path()) {
+        const auto name = lower(part.wstring());
+        if (name.find(L".installing") != std::wstring::npos || name == L"staging")
+            throw std::runtime_error("Discord is still updating. Wait for it to finish and try again.");
+    }
     if (!client.x64 || client.kind != L"native-candidate") throw std::runtime_error("Select an x64 native Phoenix payload, not Electron or the installation bootstrap.");
     const auto renderer = rendererFiles(root_, installRoot_);
     const auto data = root_ / L".local" / L"native";
@@ -583,5 +713,9 @@ void Model::launchClient(const fs::path& executable, bool dryRun) const {
         throw;
     }
     if (exit != 0) throw std::runtime_error("Native launcher rejected the request. " + diagnostics);
+    if (!dryRun) {
+        try { publish(root_, {{ root_ / L".local" / L"client-path.txt", utf8(client.executable.wstring()) }}); }
+        catch (...) { /* A preference write cannot undo an already successful launch. */ }
+    }
 }
 } // namespace bp

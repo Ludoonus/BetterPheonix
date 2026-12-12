@@ -1,4 +1,5 @@
 #pragma once
+#include "framing.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -16,6 +17,7 @@ struct Config {
     std::wstring active_theme = L"";
     // Optional wallpaper image override (PNG/JPG/WebP/BMP) — overrides or supplements theme's --background-image
     std::wstring wallpaper_file = L"";
+    phoenix_wallpaper::Framing framing;
     float wallpaper_opacity = 0.35f; // 0.0..1.0
     float panel_opacity = 0.78f;     // 0.0..1.0 (used when wallpaper is active)
     bool override_nitro = true;      // Eliminate Nitro gradient bleed-through
@@ -460,6 +462,10 @@ inline void ParseConfigJsonInto(const std::string& json, Config& cfg) {
     if (ExtractJsonString(json, "wallpaper_file", tmp)) cfg.wallpaper_file = Utf8ToWide(tmp);
     if (ExtractJsonFloat(json, "wallpaper_opacity", fv) && fv >= 0.0f && fv <= 1.0f) cfg.wallpaper_opacity = fv;
     if (ExtractJsonFloat(json, "panel_opacity", fv) && fv >= 0.0f && fv <= 1.0f) cfg.panel_opacity = fv;
+    ExtractJsonBool(json, "wallpaper_fit", cfg.framing.fit);
+    if (ExtractJsonFloat(json, "wallpaper_zoom", fv) && fv >= 1 && fv <= 4) cfg.framing.zoom = fv;
+    if (ExtractJsonFloat(json, "wallpaper_x", fv) && fv >= 0 && fv <= 1) cfg.framing.x = fv;
+    if (ExtractJsonFloat(json, "wallpaper_y", fv) && fv >= 0 && fv <= 1) cfg.framing.y = fv;
     ExtractJsonBool(json, "override_nitro", cfg.override_nitro);
 
     ExtractJsonBool(json, "font_enabled", cfg.font_enabled);
@@ -546,6 +552,12 @@ inline bool SaveConfig(const Config& cfg, const std::wstring& path = GetConfigPa
     json += "  \"active_theme\": \"" + JsonEscape(WideToUtf8(cfg.active_theme)) + "\",\n";
     json += "  \"wallpaper_file\": \"" + JsonEscape(WideToUtf8(cfg.wallpaper_file)) + "\",\n";
     json += std::string("  \"wallpaper_opacity\": ") + wpOpBuf + ",\n";
+    if (!cfg.framing.centeredFill()) {
+        json += std::string("  \"wallpaper_fit\": ") + (cfg.framing.fit ? "true" : "false") + ",\n";
+        json += "  \"wallpaper_zoom\": " + std::to_string(cfg.framing.zoom) + ",\n";
+        json += "  \"wallpaper_x\": " + std::to_string(cfg.framing.x) + ",\n";
+        json += "  \"wallpaper_y\": " + std::to_string(cfg.framing.y) + ",\n";
+    }
     json += std::string("  \"panel_opacity\": ") + panelOpBuf + ",\n";
     json += std::string("  \"override_nitro\": ") + (cfg.override_nitro ? "true" : "false") + ",\n";
     json += std::string("  \"font_enabled\": ") + (cfg.font_enabled ? "true" : "false") + ",\n";

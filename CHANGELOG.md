@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Find completed Phoenix installations automatically and start Discord with or without the theme.
+- Paste or drop an image, drag to reposition it, switch between Fill and Fit, zoom and undo a replacement.
+- Import local Quick CSS and see which color variables the native palette supports.
+- Run bundled Oneko and the Local clock example in passive native layers. Disabling a plugin removes its layer without requiring a Discord redraw.
+- Reduce repeated status writes and add a client performance probe. See [measurements and limits](docs/IMPLEMENTATION_STATUS.md).
+
 ## 0.1.4 — 2026-12-11
 
 - Oneko occlusion culling fixed: only windows that really paint in front of Discord cull the cat now; cloaked shells, layered/transparent overlays and the wallpaper no longer empty its region, so the cat is visible again while Discord is focused.

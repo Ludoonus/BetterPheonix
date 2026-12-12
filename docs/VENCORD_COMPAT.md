@@ -1,16 +1,6 @@
 # Vencord / BetterDiscord Plugin Compatibility (QuickJS runtime)
 
-How original BD/Vencord JS plugins run in the BetterPhoenix native client, and the
-pitfalls that took a full session to work out. **Read this before touching
-`native/plugins/compat/js_compat.cpp`.**
-
-## The rule
-
-Shipped features must be the ORIGINAL plugin code (the real esbuild/webpack
-bundle) running through the shared QuickJS host, rendered inside the Discord
-client viewport. Never substitute a native lookalike rewrite. The universal DOM
-painter in `js_compat.cpp` is the piece that makes original plugins visible —
-build it, don't bypass it.
+The [local plugin guide](LOCAL_PLUGINS.md) documents the current QuickJS subset. Track original-file compatibility separately from equivalent behavior provided by a native port. An original script passing a fixture cannot prove that its UI or actions work in Phoenix.
 
 ## Verification gates
 
@@ -20,17 +10,15 @@ node scripts/build-native.mjs --desktop --test --out-dir build/native/verify-dis
 
 Must exit 0 with:
 
-- `dom-paint-live` → `dom-paint visible=1` (proves a real DOM element mounted
-  and painted through the overlay)
+- `isolated-plugin-surface` verifies two concurrent fake-window runtimes, exact pixels, sequence numbers, stale-output rejection and cleanup.
+- `plugin-pixel-readback-warp` checks atlas clipping, BGRA ordering, state restoration and channel retirement. The hardware test is recorded separately when a GPU is available.
 - `test-spotify-js-live-adapter` → `PASS spotify-js-live` (the real
   `spotify-controls-js` React 19 bundle boots, mounts, and stops cleanly)
 - `test-spotify-crack-js-live-adapter` → PASS
 
 Plus the repo gates: `npm run check`, `npm run docs:check`, `npm test`.
 
-Bundle rebuilds for the spotify shim need
-`VENCORD_ESBUILD_ROOT=C:\Users\Ludoonus\AppData\Local\Temp\vencord-dev`
-(esbuild lives there).
+The Spotify fixtures exercise startup and shutdown. They do not verify media actions.
 
 ## QuickJS reference-counting rules (the bug that bit us)
 
@@ -67,45 +55,27 @@ Other API notes that cost time:
   no-op stub silently dropped React's host node: spotify "passed" but nothing
   ever mounted (`hosts=0`, `dom-paint visible=0`).
 
-## DOM painter
+## Native layers
 
-`paintDomTree()` is called from `tick()` BEFORE the oneko-sprite early return —
-it is independent of the sprite path. It walks `document.body.childNodes` and
-paints each host element into the overlay. It currently uses a placeholder
-child-count sizing heuristic; real layout is future work.
+The manager displays noninteractive visuals in passive, client-bound Windows layers. Sprite packages reuse a 32 × 32 bitmap. Text packages with the overlay capability use 320-pixel-wide rows. The host skips painting when no JavaScript ran and the viewport stayed the same. A changed row only updates the displayed bitmap when pixels differ. Disabling a package destroys its layer. Neither path sends animation frames to disk.
 
-`debugRun(expr)` evaluates a JS expression in the live runtime and is the probe
-hook used by `native/probe/dom_paint_live.cpp`.
+Text layout is limited to 2,048 nodes, 48 levels and 2,048 pixels of height. Oversized panels are hidden when they cannot fit the window. Multiple text panels share a fixed origin and can overlap. The [live checks](IMPLEMENTATION_STATUS.md) cover Oneko and the [Local clock](LOCAL_PLUGINS.md) fixture.
 
-## Gate harness
+## Optional D3D11 surface test path
 
-`native/probe/dom_paint_live.cpp` (untracked → committed) probes the runtime
-after start and fails unless `dom-paint visible=1`.
-
-## D3D11 compositor surface (in-frame plugin rendering)
-
-The Phoenix client renders with D3D11 and has no Chromium/WebView, so plugin
-UI cannot ride an embedded browser. Instead the plugin DOM tree is exported as
-a raw surface and composited into the client's own frame by the injected
-`phoenix-themes.dll` — the same process and pass the wallpaper uses.
+The renderer still has a file-based path for isolated compositor experiments. In a real Phoenix session a text row on this path could remain invisible until a redraw, then persist after disable. The manager no longer enables this output for its JS packages.
 
 Channel (both directions use the shared `--data-dir`, i.e. the workspace's
 `.local/native` directory, which the launcher exports as `PHOENIX_THEMES_HOME`):
 
-- Host → DLL: `plugin-surface.bgra` (straight-alpha BGRA, top-down) plus
-  `plugin-surface.json` (`{"w":N,"h":N,"x":N,"y":N,"seq":N}`). Written only
-  when pixels change; written atomically via `.tmp` + `MoveFileExW`.
+- Host → DLL: one channel per explicitly configured test surface — `plugin-surface-<id>.bgra` (straight-alpha
+  BGRA, top-down) plus `plugin-surface-<id>.json` (`{"w":N,"h":N,"x":N,"y":N,"seq":N}`);
+  the default channel is `plugin-surface.*`. Updated when pixels, dimensions or placement change,
+  replacing each file individually via `.tmp` + `MoveFileExW`.
   `JsCompatRuntime::publishCompositorSurface()` (called from `tick()`) owns
-  this; `setSurfaceOutputDir()` enables it (PluginHost sets it for js plugins).
-- DLL watcher: `WindowWatcherProc` polls the JSON stamp and calls
-  `phoenix_plugin_surface::LoadFromFile(GetBaseDir())` on change.
-- DLL draw: `plugin_surface.hpp` uploads the BGRA to an immutable texture and
-  draws a rect-mapped quad (alpha blend, `RectCB` NDC) in `HandleClearRtvCommon`
-  right after `RenderWallpaperToRtv`, so the plugin UI becomes part of the
-  client's rendered frame instead of a separate layered window.
-
-The gate enforces the surface: `dom-paint-live` now also requires
-`dom-paint surface=ok` with a non-empty `plugin-surface.bgra`.
+  this. Probes opt in via `setSurfaceOutputDir()` and `setSurfaceName()`.
+- The watcher tracks changes across channels, including removal of the last one. The renderer reuses textures and clips plugin quads to the current composition update. Swapchains use the completed frame before presentation. Clear calls do not draw plugin UI.
+- A surface update has no independent proof of visibility. Confirm the intended client, build and window before claiming in-client support.
 
 Pitfalls: `GetBaseDir()` resolves via `PHOENIX_THEMES_HOME` (set by the
 launcher to the data dir), NOT the DLL directory — write/read the surface in

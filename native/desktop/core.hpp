@@ -13,6 +13,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <set>
+#include "../../vendor/phoenix-themes/src/framing.hpp"
 
 namespace bp {
 namespace fs = std::filesystem;
@@ -22,11 +24,13 @@ struct Theme {
     std::array<COLORREF, 8> colors = { RGB(21,18,22), RGB(29,24,32), RGB(36,30,39), RGB(48,39,51), RGB(244,167,127), RGB(68,52,73), RGB(244,234,240), RGB(182,164,180) };
     double radiusScale = 1.0;
     std::wstring wallpaperAsset;
+    phoenix_wallpaper::Framing framing;
     double wallpaperOpacity = 0.45;
     double panelOpacity = 0.82;
     double previewBlur = 0;
     double previewFontSize = 15;
     std::wstring previewDensity = L"comfortable";
+    std::string quickCss; // Source is stored separately from the base palette.
 };
 
 struct ImageInfo {
@@ -45,7 +49,12 @@ struct ClientInfo {
     std::wstring kind;
     bool x64 = false;
     std::uint64_t bytes = 0;
+    std::wstring channel, version;
+    bool running = false;
 };
+
+std::vector<ClientInfo> discoverPhoenix(const fs::path& local, const fs::path& saved,
+                                        const std::set<std::wstring>& running);
 
 struct NativeStatus {
     bool online = false;
@@ -55,6 +64,7 @@ struct NativeStatus {
     std::string requestedRevision;
     std::string reportedRevision;
     DWORD pid = 0;
+    std::uint64_t processCreationTime = 0;
     std::uint64_t heartbeatUnixMs = 0;
 };
 
@@ -69,13 +79,16 @@ class Model {
 public:
     explicit Model(fs::path projectRoot, fs::path installRoot = {});
     const fs::path& root() const noexcept;
+    void prepareBundledPlugins() const;
     Theme load() const;
     std::string save(const Theme& theme);
+    ImageInfo pasteImage() const;
     ImageInfo importImage(const fs::path& source) const;
     ImageInfo imageInfo(const std::wstring& asset) const;
     fs::path exportTheme(const Theme& theme) const;
     std::vector<ClientInfo> inspectClients() const;
     NativeStatus nativeStatus() const;
+    void openNormally(const fs::path& executable) const;
     void launchClient(const fs::path& executable, bool dryRun) const;
 private:
     fs::path root_;
@@ -84,6 +97,7 @@ private:
 
 // Windows native decoding: enforce byte/pixel bounds, apply EXIF orientation,
 // normalize to a bounded PNG and publish only after a successful full decode.
+ImageInfo importPastedImage(const fs::path& root, std::vector<BYTE> bytes, bool dib);
 ImageInfo importImageAsset(const fs::path& root, const fs::path& source);
 ImageInfo inspectImageAsset(const fs::path& root, const std::wstring& asset);
 

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <cwctype>
 #include <fstream>
 #include <iomanip>
@@ -284,12 +285,10 @@ void readMetadata(const fs::path& path, ImageInfo& info) {
 }
 }
 
-ImageInfo importImageAsset(const fs::path& inputRoot, const fs::path& source) {
+static ImageInfo normalizeImage(const fs::path& inputRoot, const std::wstring& displayName, Bytes original) {
     Apartment apartment;
     try {
-        if (!source.is_absolute()) throw std::runtime_error("Choose an image using its absolute file path.");
         const auto root = fs::canonical(inputRoot);
-        auto original = read(source, sourceLimit);
         auto imaging = factory();
         auto pixels = decode(imaging.get(), original, true);
         auto png = encodePng(imaging.get(), pixels);
@@ -299,7 +298,7 @@ ImageInfo importImageAsset(const fs::path& inputRoot, const fs::path& source) {
         const auto filename = sha256(png) + L".png";
         ImageInfo info;
         info.file = safe(root, directory / filename); info.assetPath = L"assets/" + filename;
-        info.displayName = source.filename().wstring(); info.width = pixels.width; info.height = pixels.height;
+        info.displayName = displayName; info.width = pixels.width; info.height = pixels.height;
         info.sourceWidth = pixels.sourceWidth; info.sourceHeight = pixels.sourceHeight; info.sourceBytes = original.size();
         // Write only after full source decoding and verification of the PNG round trip.
         const auto details = metadata(info);
@@ -309,6 +308,61 @@ ImageInfo importImageAsset(const fs::path& inputRoot, const fs::path& source) {
     } catch (const winrt::hresult_error& error) {
         throw std::runtime_error("The background metadata could not be saved: " + utf8(error.message().c_str()));
     }
+}
+
+ImageInfo importImageAsset(const fs::path& inputRoot, const fs::path& source) {
+    if (!source.is_absolute()) throw std::runtime_error("Choose an image using its absolute file path.");
+    return normalizeImage(inputRoot, source.filename().wstring(), read(source, sourceLimit));
+}
+
+ImageInfo importPastedImage(const fs::path& root, std::vector<BYTE> bytes, bool dib) {
+    if (bytes.empty() || bytes.size() > sourceLimit)
+        throw std::runtime_error("Paste an image up to 20 MiB.");
+    if (dib) {
+        // CF_DIB is a packed bitmap without a file header. Only direct-color
+        // formats with an unambiguous pixel offset are accepted.
+        BITMAPINFOHEADER info{};
+        if (bytes.size() < sizeof(info)) throw std::runtime_error("Incomplete bitmap header.");
+        std::memcpy(&info, bytes.data(), sizeof(info));
+        if ((info.biSize != sizeof(info) && info.biSize != sizeof(BITMAPV4HEADER) && info.biSize != sizeof(BITMAPV5HEADER)) ||
+            info.biSize > bytes.size() || info.biWidth <= 0 || !info.biHeight || info.biPlanes != 1 ||
+            (info.biBitCount != 24 && info.biBitCount != 32) || info.biClrUsed ||
+            (info.biCompression != BI_RGB && info.biCompression != BI_BITFIELDS))
+            throw std::runtime_error("Paste a 24- or 32-bit bitmap or copy the image as PNG.");
+        const size_t offset = info.biSize + (info.biSize == sizeof(info) && info.biCompression == BI_BITFIELDS ? 12u : 0u);
+        const auto height = static_cast<std::uint64_t>(std::abs(static_cast<std::int64_t>(info.biHeight)));
+        const auto width = static_cast<std::uint64_t>(info.biWidth);
+        const auto stride = ((width * info.biBitCount + 31) / 32) * 4;
+        if (width * height > pixelLimit || offset > bytes.size() || stride * height > bytes.size() - offset)
+            throw std::runtime_error("The pasted bitmap is too large or incomplete.");
+        BITMAPFILEHEADER header{};
+        header.bfType = 0x4d42;
+        header.bfSize = static_cast<DWORD>(sizeof(header) + bytes.size());
+        header.bfOffBits = static_cast<DWORD>(sizeof(header) + offset);
+        bytes.insert(bytes.begin(), sizeof(header), 0);
+        std::memcpy(bytes.data(), &header, sizeof(header));
+    }
+    return normalizeImage(root, L"Pasted image", std::move(bytes));
+}
+
+ImageInfo Model::pasteImage() const {
+    const UINT png = RegisterClipboardFormatW(L"PNG");
+    const UINT format = png && IsClipboardFormatAvailable(png) ? png : CF_DIB;
+    Bytes bytes;
+    {
+        if (!OpenClipboard(nullptr)) throw std::runtime_error("The clipboard is busy. Try pasting again.");
+        struct Close { ~Close() { CloseClipboard(); } } close;
+        auto data = GetClipboardData(format);
+        if (!data) throw std::runtime_error("Copy an image first, or drag the image file here.");
+        const auto size = GlobalSize(data);
+        if (!size || size > sourceLimit) throw std::runtime_error("Paste an image up to 20 MiB.");
+        bytes.resize(size);
+        const auto* source = static_cast<const BYTE*>(GlobalLock(data));
+        if (!source) throw std::runtime_error("Windows could not read the copied image.");
+        std::memcpy(bytes.data(), source, size);
+        GlobalUnlock(data);
+    }
+    return importPastedImage(root_, std::move(bytes), format == CF_DIB);
 }
 
 ImageInfo inspectImageAsset(const fs::path& inputRoot, const std::wstring& asset) {

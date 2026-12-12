@@ -2,6 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cloneTheme, validateTheme, compileNativeCss, nativeConfig, PRESETS } from '../src/theme.mjs';
 
+test('framing is optional, bounded and preserved in native config', () => {
+  const base = cloneTheme();
+  assert.equal('wallpaper_fit' in nativeConfig(base), false);
+  Object.assign(base.wallpaper, { mode: 'fit', zoom: 2.25, x: 1, y: 0 });
+  assert.deepEqual(validateTheme(base).wallpaper, base.wallpaper);
+  const cfg = nativeConfig(base);
+  assert.deepEqual([cfg.wallpaper_fit, cfg.wallpaper_zoom, cfg.wallpaper_x, cfg.wallpaper_y], [true, 2.25, 1, 0]);
+  for (const patch of [{ mode: 'stretch' }, { x: -1 }, { y: 1.2 }, { zoom: 0 }, { zoom: 4.1 }, { zoom: NaN }]) {
+    assert.throws(() => validateTheme({ ...base, wallpaper: { ...base.wallpaper, ...patch } }));
+  }
+});
+
 test('every bundled preset validates independently', () => {
   for (const preset of Object.values(PRESETS)) assert.deepEqual(validateTheme(preset), preset);
   const copy = cloneTheme(); copy.colors.accent = '#ffffff';

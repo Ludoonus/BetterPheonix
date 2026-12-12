@@ -43,6 +43,7 @@ constexpr size_t kIdxCtxMap = 14;
 constexpr size_t kIdxCtxUnmap = 15;
 constexpr size_t kIdxCtxVSSetShaderResources = 25;
 constexpr size_t kIdxCtxClearRenderTargetView = 50;
+constexpr size_t kIdxCtxOMSetRenderTargets = 33;
 constexpr size_t kIdxCtx1ClearView = 132;
 constexpr size_t kIdxMtSetMultithreadProtected = 5;
 constexpr size_t kIdxFactoryCreateSwapChain = 10;
@@ -991,38 +992,38 @@ inline void HandleClearRtvCommon(
     }
     HookDepthGuard guard;
     origFn(self, pRtv, colorRGBA);
-    if (pRtv && phoenix_wallpaper::HasLoadedWallpaper()) {
-        // Draw the wallpaper onto a real IDXGISwapChain backbuffer OR onto the
-        // active DirectComposition BeginDraw lease texture — never onto offscreen
-        // scroll/layer/blur/path render targets.
-        ID3D11Resource* res = nullptr;
-        pRtv->GetResource(&res);
-        bool isSwapChainBackBuf = false;
-        if (res) {
-            AcquireSRWLockShared(&g_d3dLock);
-            isSwapChainBackBuf = (g_swapChainBackBuffers.count(res) != 0);
-            ReleaseSRWLockShared(&g_d3dLock);
-            res->Release();
-        }
-        if (isSwapChainBackBuf) {
+    if (!pRtv) return;
+    ID3D11Resource* res = nullptr;
+    pRtv->GetResource(&res);
+    bool isSwapChainBackBuf = false;
+    if (res) {
+        AcquireSRWLockShared(&g_d3dLock);
+        isSwapChainBackBuf = (g_swapChainBackBuffers.count(res) != 0);
+        ReleaseSRWLockShared(&g_d3dLock);
+    }
+    const bool wallpaperOn = phoenix_wallpaper::HasLoadedWallpaper();
+    if (isSwapChainBackBuf && wallpaperOn) {
+        // Draw the wallpaper onto a real IDXGISwapChain backbuffer.
+        float wpOpacity = 0.35f;
+        phoenix_theme::Theme theme = GetActiveThemeSnapshot(&wpOpacity);
+        uint64_t drawnImage = 0; phoenix_wallpaper::RenderResult outcome;
+        const bool drawn = phoenix_wallpaper::RenderWallpaperToRtv(self, pRtv, theme, wpOpacity, nullptr, 0, &drawnImage, &outcome);
+        RecordWallpaperDraw(pRtv, theme, drawn, drawnImage, outcome);
+    } else if (res && wallpaperOn) {
+        // ...or onto the active DirectComposition BeginDraw lease texture — never
+        // onto offscreen scroll/layer/blur/path render targets.
+        const auto lease = phoenix_lease::Get();
+        if (lease.active && lease.resource == res) {
+            phoenix_wallpaper::SurfaceUpdate update{ lease.logicalWidth, lease.logicalHeight, lease.rect, lease.offset };
             float wpOpacity = 0.35f;
             phoenix_theme::Theme theme = GetActiveThemeSnapshot(&wpOpacity);
             uint64_t drawnImage = 0; phoenix_wallpaper::RenderResult outcome;
-            const bool drawn = phoenix_wallpaper::RenderWallpaperToRtv(self, pRtv, theme, wpOpacity, nullptr, 0, &drawnImage, &outcome);
+            const bool drawn = phoenix_wallpaper::RenderWallpaperToRtv(self, pRtv, theme, wpOpacity, nullptr, 0, &drawnImage, &outcome, &update);
             RecordWallpaperDraw(pRtv, theme, drawn, drawnImage, outcome);
-        } else if (res) {
-            const auto lease = phoenix_lease::Get();
-            if (lease.active && lease.resource == res) {
-                phoenix_wallpaper::SurfaceUpdate update{ lease.logicalWidth, lease.logicalHeight, lease.rect, lease.offset };
-                float wpOpacity = 0.35f;
-                phoenix_theme::Theme theme = GetActiveThemeSnapshot(&wpOpacity);
-                uint64_t drawnImage = 0; phoenix_wallpaper::RenderResult outcome;
-                const bool drawn = phoenix_wallpaper::RenderWallpaperToRtv(self, pRtv, theme, wpOpacity, nullptr, 0, &drawnImage, &outcome, &update);
-                RecordWallpaperDraw(pRtv, theme, drawn, drawnImage, outcome);
-                if (drawn) phoenix_lease::MarkWallpaperDrawn();
-            }
+            if (drawn) phoenix_lease::MarkWallpaperDrawn();
         }
     }
+    if (res) res->Release();
 }
 
 inline void HandleClearViewCommon(
@@ -1060,7 +1061,6 @@ inline void HandleClearViewCommon(
                 uint64_t drawnImage = 0; phoenix_wallpaper::RenderResult outcome;
                 const bool drawn = phoenix_wallpaper::RenderWallpaperToRtv(self, rtv, theme, wpOpacity, pRects, numRects, &drawnImage, &outcome);
                 RecordWallpaperDraw(rtv, theme, drawn, drawnImage, outcome);
-                if (phoenix_plugin_surface::IsLoaded()) phoenix_plugin_surface::RenderToRtv(self, rtv);
             } else if (res) {
                 const auto lease = phoenix_lease::Get();
                 if (lease.active && lease.resource == res) {
@@ -1070,7 +1070,6 @@ inline void HandleClearViewCommon(
                     uint64_t drawnImage = 0; phoenix_wallpaper::RenderResult outcome;
                     const bool drawn = phoenix_wallpaper::RenderWallpaperToRtv(self, rtv, theme, wpOpacity, pRects, numRects, &drawnImage, &outcome, &update);
                     RecordWallpaperDraw(rtv, theme, drawn, drawnImage, outcome);
-                    if (phoenix_plugin_surface::IsLoaded()) phoenix_plugin_surface::RenderToRtv(self, rtv);
                     if (drawn) phoenix_lease::MarkWallpaperDrawn();
                 }
             }
@@ -1233,9 +1232,79 @@ inline bool PatchSlot(void** vtable, size_t idx, void* hookFn, void*& prevOut) {
     return true;
 }
 
+typedef void(STDMETHODCALLTYPE* PFN_OMSetRenderTargets)(
+    ID3D11DeviceContext*, UINT, const ID3D11RenderTargetView* const*, ID3D11DepthStencilView*);
+// Per-slot trampolines: several context vtables expose OMSetRenderTargets at
+// different addresses; a single shared original pointer made detour #1 call
+// trampoline #4 and recurse until the stack overflowed (0xc00000fd).
+inline std::atomic<PFN_OMSetRenderTargets> g_omrtOrigs[kMaxDetourSlots] = {};
+inline size_t g_omrtCount = 0;
+inline std::unordered_set<void*> g_hookedOmrtFns;
+
+template <size_t Slot>
+void STDMETHODCALLTYPE OmrtDetour(
+    ID3D11DeviceContext* self, UINT numViews, const ID3D11RenderTargetView* const* views,
+    ID3D11DepthStencilView* depth) {
+    auto original = g_omrtOrigs[Slot].load(std::memory_order_acquire);
+    if (views) {
+        for (UINT i = 0; i < numViews && i < 8; ++i) {
+            ID3D11RenderTargetView* v = const_cast<ID3D11RenderTargetView*>(views[i]);
+            if (!v) continue;
+            ID3D11Resource* res = nullptr;
+            v->GetResource(&res);
+            if (!res) continue;
+            IDXGIResource* dxgiRes = nullptr;
+            const bool qi = SUCCEEDED(res->QueryInterface(__uuidof(IDXGIResource), reinterpret_cast<void**>(&dxgiRes))) && dxgiRes;
+            HRESULT ph = E_FAIL;
+            IDXGISwapChain* sc = nullptr;
+            if (qi) {
+                ph = dxgiRes->GetParent(__uuidof(IDXGISwapChain), reinterpret_cast<void**>(&sc));
+                if (SUCCEEDED(ph) && sc) {
+                    HookSwapChainVtable(sc);
+                    sc->Release();
+                }
+                dxgiRes->Release();
+            }
+            {
+                static int omDbg = 0;
+                if (omDbg < 6) {
+                    omDbg++;
+                    D3D11_TEXTURE2D_DESC td{};
+                    ID3D11Texture2D* t = nullptr;
+                    res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&t));
+                    if (t) { t->GetDesc(&td); t->Release(); }
+                    Log("omset view#" + std::to_string(i) + " qi=" + std::to_string((long)qi) +
+                        " parent=" + std::to_string((long)ph) + " tex=" + std::to_string(td.Width) + "x" + std::to_string(td.Height));
+                }
+            }
+            res->Release();
+        }
+    }
+    if (original) original(self, numViews, views, depth);
+}
+
+inline PFN_OMSetRenderTargets GetOmrtDetourFn(size_t index) {
+    static constexpr PFN_OMSetRenderTargets kTable[kMaxDetourSlots] = {
+        &OmrtDetour<0>, &OmrtDetour<1>, &OmrtDetour<2>, &OmrtDetour<3>, &OmrtDetour<4>, &OmrtDetour<5>,
+        &OmrtDetour<6>, &OmrtDetour<7>, &OmrtDetour<8>, &OmrtDetour<9>, &OmrtDetour<10>, &OmrtDetour<11>,
+        &OmrtDetour<12>, &OmrtDetour<13>, &OmrtDetour<14>, &OmrtDetour<15> };
+    return (index < kMaxDetourSlots) ? kTable[index] : nullptr;
+}
+
+inline void HookOmrtLocked(void* fn) {
+    AcquireSRWLockExclusive(&g_d3dLock);
+    EnsureMinHookLocked();
+    if (g_mhInitialized) {
+        InstallDetourSlotLocked(fn, g_hookedOmrtFns, g_omrtOrigs, g_omrtCount, &GetOmrtDetourFn,
+                                "MinHook detoured OMSetRenderTargets");
+    }
+    ReleaseSRWLockExclusive(&g_d3dLock);
+}
+
 inline void HookContextMethods(ID3D11DeviceContext* ctx) {
     if (!ctx) return;
     void** vtbl = *reinterpret_cast<void***>(ctx);
+    HookOmrtLocked(vtbl[kIdxCtxOMSetRenderTargets]);
     void* fnDraw = vtbl[kIdxCtxDraw];
     void* fnDrawInstanced = vtbl[kIdxCtxDrawInstanced];
     void* fnMap = vtbl[kIdxCtxMap];
@@ -1474,22 +1543,13 @@ inline void AcknowledgeFrame(IDXGISwapChain* swapchain, ID3D11Resource* buffer, 
         g_presentErrorGeneration.store(0); g_primaryImageErrorGeneration.store(0); g_frameWaitReason.store("presented"); g_presentedGeneration.store(generation);
     }
 }
-// Composition-path frame receipt: called from the DirectComposition EndDraw
-// hook (render thread) after a successful EndDraw. The wallpaper was drawn
-// into the lease texture during this frame when wallpaperDrawn is true.
+// EndDraw completes a surface update, but does not establish the target HWND,
+// active revision, image generation or a subsequent device commit. Preserve
+// this observation as diagnostics only. It must never promote a revision.
 inline void AcknowledgeCompositionFrame(bool wallpaperDrawn) {
-    const uint64_t generation = g_generation.load();
-    if (!generation) return;
-    const HWND selected = g_statusWindow.load();
-    if (!selected) { g_frameWaitReason.store("no-selected-window"); return; }
-    DWORD owner = 0; GetWindowThreadProcessId(selected, &owner); RECT bounds{};
-    if (owner != GetCurrentProcessId() || !IsWindowVisible(selected) || IsIconic(selected) ||
-        !GetClientRect(selected, &bounds) || bounds.right <= 0 || bounds.bottom <= 0) return;
-    if (g_requiresWallpaper.load() && !wallpaperDrawn) { g_frameWaitReason.store("no-current-wallpaper-draw"); return; }
-    g_presentErrorGeneration.store(0);
-    g_primaryImageErrorGeneration.store(0);
-    g_frameWaitReason.store("presented-composition");
-    g_presentedGeneration.store(generation);
+    const auto generation = g_generation.load();
+    if (!generation || g_presentedGeneration.load() == generation) return;
+    g_frameWaitReason.store(wallpaperDrawn ? "composition-wallpaper-unverified" : "composition-surface-unverified");
 }
 inline ID3D11Resource* CaptureBackbuffer(IDXGISwapChain* swapchain) {
     ID3D11Texture2D* texture = nullptr;
@@ -1519,6 +1579,34 @@ inline HRESULT STDMETHODCALLTYPE Hooked_SwapChainPresent(IDXGISwapChain* self, U
     }
     const uint64_t generation = g_generation.load();
     ID3D11Resource* buffer = CaptureBackbuffer(self);
+    {
+        static unsigned nPresent = 0;
+        if ((++nPresent) % 60 == 1) {
+            Log("present hook #" + std::to_string(nPresent) + " loaded=" +
+                std::to_string(phoenix_plugin_surface::IsLoaded() ? 1 : 0) +
+                " buffer=" + std::to_string(buffer ? 1 : 0));
+        }
+    }
+    // Plugin UI composites on top of the finished gpui frame, right before the
+    // swapchain presents — part of the client's rendered output, no overlay window.
+    if (phoenix_plugin_surface::IsLoaded() && buffer) {
+        static std::atomic_flag presentDrawAnnounced = ATOMIC_FLAG_INIT;
+        if (!presentDrawAnnounced.test_and_set()) Log("plugin surface present-draw active");
+        ID3D11Device* ovDev = nullptr;
+        if (SUCCEEDED(self->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&ovDev))) && ovDev) {
+            ID3D11DeviceContext* ovCtx = nullptr;
+            ovDev->GetImmediateContext(&ovCtx);
+            if (ovCtx) {
+                ID3D11Texture2D* ovTex = nullptr;
+                if (SUCCEEDED(buffer->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&ovTex))) && ovTex) {
+                    phoenix_plugin_surface::RenderToTexture(ovDev, ovCtx, ovTex);
+                    ovTex->Release();
+                }
+                ovCtx->Release();
+            }
+            ovDev->Release();
+        }
+    }
     const HRESULT result = orig ? orig(self, syncInterval, flags) : E_FAIL;
     AcknowledgeFrame(self, buffer, result, flags, generation);
     if (buffer) buffer->Release();
@@ -1536,6 +1624,25 @@ inline HRESULT STDMETHODCALLTYPE Hooked_SwapChainPresent1(IDXGISwapChain1* self,
     TrackSwapChainBackBuffer(self);
     const uint64_t generation = g_generation.load();
     ID3D11Resource* buffer = CaptureBackbuffer(self);
+    // Plugin UI composites on top of the finished gpui frame (Present1 path).
+    if (phoenix_plugin_surface::IsLoaded() && buffer) {
+        static std::atomic_flag presentDrawAnnounced = ATOMIC_FLAG_INIT;
+        if (!presentDrawAnnounced.test_and_set()) Log("plugin surface present-draw active");
+        ID3D11Device* ovDev = nullptr;
+        if (SUCCEEDED(self->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&ovDev))) && ovDev) {
+            ID3D11DeviceContext* ovCtx = nullptr;
+            ovDev->GetImmediateContext(&ovCtx);
+            if (ovCtx) {
+                ID3D11Texture2D* ovTex = nullptr;
+                if (SUCCEEDED(buffer->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&ovTex))) && ovTex) {
+                    phoenix_plugin_surface::RenderToTexture(ovDev, ovCtx, ovTex);
+                    ovTex->Release();
+                }
+                ovCtx->Release();
+            }
+            ovDev->Release();
+        }
+    }
     const HRESULT result = original ? original(self, syncInterval, flags, parameters) : E_FAIL;
     AcknowledgeFrame(self, buffer, result, flags, generation);
     if (buffer) buffer->Release();
@@ -1543,6 +1650,7 @@ inline HRESULT STDMETHODCALLTYPE Hooked_SwapChainPresent1(IDXGISwapChain1* self,
 }
 
 inline void HookSwapChainVtable(IDXGISwapChain* sc) {
+    { static bool a = false; if (!a) { a = true; Log("HookSwapChainVtable called"); } }
     if (!sc) return;
     AcquireSRWLockExclusive(&g_d3dLock); g_swapChainWindows.erase(sc); ReleaseSRWLockExclusive(&g_d3dLock);
     TrackSwapChainBackBuffer(sc);
@@ -1570,7 +1678,8 @@ inline void HookSwapChainVtable(IDXGISwapChain* sc) {
 
 inline HRESULT STDMETHODCALLTYPE Hooked_CreateSwapChain(
     IDXGIFactory* self, IUnknown* device, DXGI_SWAP_CHAIN_DESC* description, IDXGISwapChain** output) {
-    const auto table = *reinterpret_cast<void***>(self);
+
+    static bool aCreateSwapChain = false; if (!aCreateSwapChain) { aCreateSwapChain = true; Log("CreateSwapChain called"); }    const auto table = *reinterpret_cast<void***>(self);
     PFN_CreateSwapChain original = nullptr;
     AcquireSRWLockShared(&g_d3dLock);
     const auto found = g_factoryOrigs.find(table);
@@ -1593,7 +1702,8 @@ inline HRESULT STDMETHODCALLTYPE Hooked_CreateSwapChainForHwnd(
     IDXGIFactory2* self, IUnknown* pDevice, HWND hWnd, const DXGI_SWAP_CHAIN_DESC1* pDesc,
     const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* pFullscreenDesc, IDXGIOutput* pRestrictToOutput,
     IDXGISwapChain1** ppSwapChain) {
-    void** vtbl = *reinterpret_cast<void***>(self);
+
+    static bool aCreateSwapChainForHwnd = false; if (!aCreateSwapChainForHwnd) { aCreateSwapChainForHwnd = true; Log("CreateSwapChainForHwnd called"); }    void** vtbl = *reinterpret_cast<void***>(self);
     FactoryOrigVtbl orig{};
     AcquireSRWLockShared(&g_d3dLock);
     auto it = g_factoryOrigs.find(vtbl);
@@ -1609,7 +1719,8 @@ inline HRESULT STDMETHODCALLTYPE Hooked_CreateSwapChainForHwnd(
 inline HRESULT STDMETHODCALLTYPE Hooked_CreateSwapChainForCoreWindow(
     IDXGIFactory2* self, IUnknown* device, IUnknown* window, const DXGI_SWAP_CHAIN_DESC1* description,
     IDXGIOutput* output, IDXGISwapChain1** swapchain) {
-    g_coreWindowCalls.fetch_add(1);
+
+    static bool aCreateSwapChainForCoreWindow = false; if (!aCreateSwapChainForCoreWindow) { aCreateSwapChainForCoreWindow = true; Log("CreateSwapChainForCoreWindow called"); }    g_coreWindowCalls.fetch_add(1);
     const auto table = *reinterpret_cast<void***>(self); PFN_CreateSwapChainForCoreWindow original = nullptr;
     AcquireSRWLockShared(&g_d3dLock);
     const auto found = g_factoryOrigs.find(table);
@@ -1626,7 +1737,8 @@ inline HRESULT STDMETHODCALLTYPE Hooked_CreateSwapChainForCoreWindow(
 inline HRESULT STDMETHODCALLTYPE Hooked_CreateSwapChainForComposition(
     IDXGIFactory2* self, IUnknown* pDevice, const DXGI_SWAP_CHAIN_DESC1* pDesc,
     IDXGIOutput* pRestrictToOutput, IDXGISwapChain1** ppSwapChain) {
-    void** vtbl = *reinterpret_cast<void***>(self);
+
+    static bool aCreateSwapChainForComposition = false; if (!aCreateSwapChainForComposition) { aCreateSwapChainForComposition = true; Log("CreateSwapChainForComposition called"); }    void** vtbl = *reinterpret_cast<void***>(self);
     FactoryOrigVtbl orig{};
     AcquireSRWLockShared(&g_d3dLock);
     auto it = g_factoryOrigs.find(vtbl);
@@ -1682,7 +1794,8 @@ inline void HookDxgiFactoryTable(IUnknown* factory, bool modern = true) {
 inline HRESULT STDMETHODCALLTYPE Hooked_CreateSwapChainForCompositionSurfaceHandle(
     IDXGIFactoryMedia* self, IUnknown* device, HANDLE surface, const DXGI_SWAP_CHAIN_DESC1* description,
     IDXGIOutput* restrictToOutput, IDXGISwapChain1** output) {
-    g_mediaCalls.fetch_add(1);
+
+    static bool aCreateSwapChainForCompositionSurfaceHandle = false; if (!aCreateSwapChainForCompositionSurfaceHandle) { aCreateSwapChainForCompositionSurfaceHandle = true; Log("CreateSwapChainForCompositionSurfaceHandle called"); }    g_mediaCalls.fetch_add(1);
     const auto table = *reinterpret_cast<void***>(self);
     PFN_CreateSwapChainForCompositionSurfaceHandle original = nullptr;
     AcquireSRWLockShared(&g_d3dLock); const auto found = g_factoryMediaOrigs.find(table);
@@ -1907,5 +2020,45 @@ inline void** GetCreateDxgiFactory2OrigSlot() { return reinterpret_cast<void**>(
 // DirectComposition frame receipt (called from the EndDraw hook via the
 // frame-end callback registered in the renderer bootstrap).
 inline void AcknowledgeCompositionFrame(bool wallpaperDrawn) { detail::AcknowledgeCompositionFrame(wallpaperDrawn); }
+
+// The texture can be an atlas. Only the logical surface dimensions describe
+// the client, and the update rectangle limits which pixels this lease owns.
+inline void FinishComposition(ID3D11Texture2D* texture) {
+    const bool wallpaper = phoenix_wallpaper::HasLoadedWallpaper();
+    const bool plugins = phoenix_plugin_surface::IsLoaded();
+    if (!texture || (!wallpaper && !plugins)) return;
+    const auto lease = phoenix_lease::Get();
+    if (!lease.active || lease.resource != texture) return;
+    const HWND window = detail::g_statusWindow.load();
+    RECT rc{};
+    if (!window || !GetClientRect(window, &rc) || rc.right <= 0 || rc.bottom <= 0 ||
+        lease.logicalWidth != static_cast<UINT>(rc.right) ||
+        lease.logicalHeight != static_cast<UINT>(rc.bottom)) return;
+    ID3D11Device* device = nullptr;
+    texture->GetDevice(&device);
+    if (!device) return;
+    ID3D11DeviceContext* context = nullptr;
+    device->GetImmediateContext(&context);
+    if (context) {
+        const phoenix_wallpaper::SurfaceUpdate update{lease.logicalWidth, lease.logicalHeight, lease.rect, lease.offset};
+        if (wallpaper) {
+            detail::HookDepthGuard guard;
+            float opacity = 0;
+            const auto theme = detail::GetActiveThemeSnapshot(&opacity);
+            ID3D11RenderTargetView* view = nullptr;
+            if (SUCCEEDED(device->CreateRenderTargetView(texture, nullptr, &view)) && view) {
+                uint64_t generation = 0;
+                if (phoenix_wallpaper::RenderWallpaperToRtv(context, view, theme, opacity, nullptr, 0,
+                        &generation, nullptr, &update, phoenix_wallpaper::Placement::BehindPanels) &&
+                    generation == detail::g_requiredImageGeneration.load())
+                    phoenix_lease::MarkWallpaperDrawn();
+                view->Release();
+            }
+        }
+        if (plugins) phoenix_plugin_surface::RenderToTexture(device, context, texture, &update);
+        context->Release();
+    }
+    device->Release();
+}
 
 } // namespace phoenix_d3d

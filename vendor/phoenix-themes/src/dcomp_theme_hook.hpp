@@ -56,10 +56,10 @@ inline std::atomic<uint64_t> g_patches{0},g_patchFailures{0},g_capacity{0},g_mis
 inline std::atomic<uint32_t> g_supportedKinds{0},g_contentKinds{0};
 inline std::atomic<uint64_t> g_targetObject{0},g_targetWindow{0},g_rootTarget{0},g_rootVisual{0},g_contentVisual{0},g_contentObject{0},g_beginSurface{0},g_beginObject{0};
 inline GUID g_beginIID{};
-struct SurfaceState {
+struct SurfaceState : phoenix_lease::Extent {
     uint64_t id=0,beginSequence=0,endSequence=0,resourceLeaseId=0;
-    UINT width=0,height=0,format=0,alpha=0,resourceWidth=0,resourceHeight=0,resourceFormat=0;
-    bool extentKnown=false,active=false,rectProvided=false;RECT rect{};POINT offset{};GUID requested{};
+    UINT format=0,alpha=0,resourceWidth=0,resourceHeight=0,resourceFormat=0;
+    bool active=false,rectProvided=false;RECT rect{};POINT offset{};GUID requested{};
     HRESULT beginResult=S_FALSE,endResult=S_FALSE,resourceResult=E_NOINTERFACE;
     IUnknown* resource=nullptr; // Extra reference only for the active update lease.
 };
@@ -89,8 +89,8 @@ inline uint64_t identify(IUnknown* value){
 inline SurfaceState* surfaceState(uint64_t id){if(!id)return nullptr;for(size_t i=0;i<g_surfaceCount;++i)if(g_surfaces[i].id==id)return &g_surfaces[i];if(g_surfaceCount==g_surfaces.size()){g_capacity.fetch_add(1);return nullptr;}auto& state=g_surfaces[g_surfaceCount++];state.id=id;return &state;}
 inline VisualState* visualState(uint64_t id){if(!id)return nullptr;for(size_t i=0;i<g_visualCount;++i)if(g_visuals[i].id==id)return &g_visuals[i];if(g_visualCount==g_visuals.size()){g_capacity.fetch_add(1);return nullptr;}auto& state=g_visuals[g_visualCount++];state.id=id;return &state;}
 inline TargetState* targetState(uint64_t id){if(!id)return nullptr;for(size_t i=0;i<g_targetCount;++i)if(g_targets[i].id==id)return &g_targets[i];if(g_targetCount==g_targets.size()){g_capacity.fetch_add(1);return nullptr;}auto& state=g_targets[g_targetCount++];state.id=id;return &state;}
-inline void surfaceSize(IUnknown* object,UINT w,UINT h){auto id=identify(object);AcquireSRWLockExclusive(&g_lock);auto state=surfaceState(id);if(state){state->width=w;state->height=h;state->extentKnown=true;}ReleaseSRWLockExclusive(&g_lock);}
-inline void surfaceExtent(IUnknown* object,UINT w,UINT h,DXGI_FORMAT format,DXGI_ALPHA_MODE alpha){auto id=identify(object);AcquireSRWLockExclusive(&g_lock);auto state=surfaceState(id);if(state){state->width=w;state->height=h;state->format=static_cast<UINT>(format);state->alpha=static_cast<UINT>(alpha);state->extentKnown=true;}ReleaseSRWLockExclusive(&g_lock);}
+inline void surfaceSize(IUnknown* object,UINT w,UINT h){auto id=identify(object);AcquireSRWLockExclusive(&g_lock);auto state=surfaceState(id);if(state){state->resized(S_OK,w,h);}ReleaseSRWLockExclusive(&g_lock);}
+inline void surfaceExtent(IUnknown* object,UINT w,UINT h,DXGI_FORMAT format,DXGI_ALPHA_MODE alpha){auto id=identify(object);AcquireSRWLockExclusive(&g_lock);auto state=surfaceState(id);if(state){state->resized(S_OK,w,h);state->format=static_cast<UINT>(format);state->alpha=static_cast<UINT>(alpha);}ReleaseSRWLockExclusive(&g_lock);}
 inline void targetWindow(IDCompositionTarget* object,HWND window){auto id=identify(object);AcquireSRWLockExclusive(&g_lock);auto state=targetState(id);if(state)state->window=window;ReleaseSRWLockExclusive(&g_lock);}
 inline void rootVisual(IDCompositionTarget* object,IDCompositionVisual* visual){auto id=identify(object),child=identify(visual);AcquireSRWLockExclusive(&g_lock);auto state=targetState(id);if(state)state->root=child;visualState(child);ReleaseSRWLockExclusive(&g_lock);}
 inline void visualContent(IDCompositionVisual* visual,IUnknown* content,uint32_t kinds){auto id=identify(visual),child=identify(content);AcquireSRWLockExclusive(&g_lock);auto state=visualState(id);if(state){state->content=child;state->contentKinds=kinds;}if(kinds&1)surfaceState(child);ReleaseSRWLockExclusive(&g_lock);}
@@ -98,22 +98,49 @@ inline void childVisual(IDCompositionVisual* parent,IDCompositionVisual* child,b
 // Frame-end notification for the wallpaper/presentation owner (set by the
 // renderer bootstrap; called on the render thread after EndDraw).
 inline void (*g_frameEndCallback)(bool wallpaperDrawn) = nullptr;
+// Pre-commit overlay: called on the render thread with the lease texture just
+// before the original EndDraw, so compositors can draw on top of the frame.
+inline void (*g_preEndDrawCallback)(ID3D11Texture2D*) = nullptr;
 
 inline void recordBegin(IDCompositionSurface* self,const RECT* rectangle,REFIID requested,void** output,POINT* offset,HRESULT result){
     const auto id=identify(self);IUnknown* resource=nullptr;IUnknown* previous=nullptr;UINT width=0,height=0,format=0;HRESULT resourceResult=E_NOINTERFACE;ID3D11Texture2D* texture=nullptr;
     if(SUCCEEDED(result)&&output&&*output){auto object=reinterpret_cast<IUnknown*>(*output);object->QueryInterface(__uuidof(IUnknown),reinterpret_cast<void**>(&resource));resourceResult=object->QueryInterface(__uuidof(ID3D11Texture2D),reinterpret_cast<void**>(&texture));if(SUCCEEDED(resourceResult)&&texture){D3D11_TEXTURE2D_DESC desc{};texture->GetDesc(&desc);width=desc.Width;height=desc.Height;format=static_cast<UINT>(desc.Format);}}
-    bool retained=false;UINT logicalW=0,logicalH=0;RECT logicalRect{};AcquireSRWLockExclusive(&g_lock);auto state=surfaceState(id);if(state){state->beginResult=result;if(SUCCEEDED(result)){previous=state->resource;state->resource=resource;retained=true;state->active=true;state->beginSequence=g_sequence.fetch_add(1)+1;state->resourceLeaseId=resource?g_resourceSequence.fetch_add(1)+1:0;state->rectProvided=rectangle!=nullptr;state->rect=rectangle?*rectangle:RECT{};state->offset=offset?*offset:POINT{};state->requested=requested;state->resourceWidth=width;state->resourceHeight=height;state->resourceFormat=format;state->resourceResult=resourceResult;logicalW=state->width;logicalH=state->height;logicalRect=state->rect;g_beginSurface.store(id);g_beginObject.store(state->resourceLeaseId);}}ReleaseSRWLockExclusive(&g_lock);
-    if(previous)previous->Release();if(resource&&!retained)resource->Release();
-    if(SUCCEEDED(result)&&texture){
-        const RECT updateRect=logicalRect;
-        const UINT updateW=static_cast<UINT>(updateRect.right-updateRect.left),updateH=static_cast<UINT>(updateRect.bottom-updateRect.top);
-        // Prefer the tracked surface extent (kept current by the Resize hook);
-        // fall back to the update rect for surfaces whose extent is still unknown.
-        const UINT mapW=(logicalW>1&&logicalH>1)?logicalW:updateW;
-        const UINT mapH=(logicalW>1&&logicalH>1)?logicalH:updateH;
-        phoenix_lease::BeginLease(texture,mapW,mapH,updateRect,offset?*offset:POINT{});
-        texture->Release();
+    bool retained = false;
+    phoenix_lease::Extent extent;
+    AcquireSRWLockExclusive(&g_lock);
+    if (auto state = surfaceState(id)) {
+        state->beginResult = result;
+        if (SUCCEEDED(result)) {
+            previous = state->resource;
+            state->resource = resource;
+            retained = true;
+            state->active = true;
+            state->beginSequence = g_sequence.fetch_add(1) + 1;
+            state->resourceLeaseId = resource ? g_resourceSequence.fetch_add(1) + 1 : 0;
+            state->rectProvided = rectangle != nullptr;
+            state->rect = rectangle ? *rectangle : RECT{};
+            state->offset = offset ? *offset : POINT{};
+            state->requested = requested;
+            state->resourceWidth = width;
+            state->resourceHeight = height;
+            state->resourceFormat = format;
+            state->resourceResult = resourceResult;
+            extent = *state;
+            g_beginSurface.store(id);
+            g_beginObject.store(state->resourceLeaseId);
+        }
     }
+    ReleaseSRWLockExclusive(&g_lock);
+    if (previous) previous->Release();
+    if (resource && !retained) resource->Release();
+    if (SUCCEEDED(result)) {
+        RECT update{};
+        if (retained && texture && offset && extent.resolve(rectangle, update))
+            phoenix_lease::BeginLease(texture, extent.width, extent.height, update, *offset);
+        else
+            phoenix_lease::EndLease();
+    }
+    if (texture) texture->Release();
 }
 inline void recordEnd(IDCompositionSurface* self,HRESULT result){const auto id=identify(self);IUnknown* previous=nullptr;AcquireSRWLockExclusive(&g_lock);auto state=surfaceState(id);if(state){state->endResult=result;if(SUCCEEDED(result)){state->active=false;state->endSequence=g_sequence.fetch_add(1)+1;previous=state->resource;state->resource=nullptr;}}ReleaseSRWLockExclusive(&g_lock);if(previous)previous->Release();}
 inline bool install(IUnknown* self,size_t slot,void* replacement){
@@ -147,8 +174,10 @@ template<class I> HRESULT STDMETHODCALLTYPE createVirtualSurface(I* self,UINT w,
 template<class I,size_t Slot> HRESULT STDMETHODCALLTYPE createTarget(I* self,HWND window,BOOL topmost,IDCompositionTarget** out){using Fn=HRESULT(STDMETHODCALLTYPE*)(I*,HWND,BOOL,IDCompositionTarget**);auto fn=original<Fn>(self,Slot);if(!fn)return E_FAIL;if(g_depth)return fn(self,window,topmost,out);Depth guard;auto hr=fn(self,window,topmost,out);g_target.record(hr);if(SUCCEEDED(hr)&&out&&*out){probeTarget(*out);targetWindow(*out,window);g_targetObject.store(identify(*out));g_targetWindow.store(reinterpret_cast<uintptr_t>(window));}return hr;}
 template<class I,size_t Slot> HRESULT STDMETHODCALLTYPE surfaceFromHandle(I* self,HANDLE handle,IUnknown** out){using Fn=HRESULT(STDMETHODCALLTYPE*)(I*,HANDLE,IUnknown**);auto fn=original<Fn>(self,Slot);if(!fn)return E_FAIL;if(g_depth)return fn(self,handle,out);Depth guard;auto hr=fn(self,handle,out);g_handle.record(hr);if(SUCCEEDED(hr)&&out&&*out)probeSurface(*out);return hr;}
 inline HRESULT STDMETHODCALLTYPE beginDraw(IDCompositionSurface* self,const RECT* rect,REFIID iid,void** out,POINT* offset){using Fn=HRESULT(STDMETHODCALLTYPE*)(IDCompositionSurface*,const RECT*,REFIID,void**,POINT*);auto fn=original<Fn>(self,3);if(!fn)return E_FAIL;if(g_depth)return fn(self,rect,iid,out,offset);Depth guard;auto hr=fn(self,rect,iid,out,offset);g_begin.record(hr);AcquireSRWLockExclusive(&g_lock);g_beginIID=iid;ReleaseSRWLockExclusive(&g_lock);recordBegin(self,rect,iid,out,offset,hr);return hr;}
-inline HRESULT STDMETHODCALLTYPE endDraw(IDCompositionSurface* self){using Fn=HRESULT(STDMETHODCALLTYPE*)(IDCompositionSurface*);auto fn=original<Fn>(self,4);if(!fn)return E_FAIL;if(g_depth)return fn(self);Depth guard;auto hr=fn(self);g_end.record(hr);const bool drawn=phoenix_lease::Get().wallpaperDrawn;recordEnd(self,hr);phoenix_lease::EndLease();if(SUCCEEDED(hr)&&g_frameEndCallback)g_frameEndCallback(drawn);return hr;}
-inline HRESULT STDMETHODCALLTYPE resizeVirtual(IDCompositionVirtualSurface* self,UINT width,UINT height){using Fn=HRESULT(STDMETHODCALLTYPE*)(IDCompositionVirtualSurface*,UINT,UINT);auto fn=original<Fn>(self,5);if(!fn)return E_FAIL;if(g_depth)return fn(self,width,height);Depth guard;auto hr=fn(self,width,height);if(SUCCEEDED(hr))surfaceSize(self,width,height);return hr;}
+inline HRESULT STDMETHODCALLTYPE endDraw(IDCompositionSurface* self){using Fn=HRESULT(STDMETHODCALLTYPE*)(IDCompositionSurface*);auto fn=original<Fn>(self,4);if(!fn)return E_FAIL;if(g_depth)return fn(self);Depth guard;if(g_preEndDrawCallback){const auto lease=phoenix_lease::Get();if(lease.active&&lease.resource)g_preEndDrawCallback(lease.resource);}auto hr=fn(self);g_end.record(hr);const bool drawn=phoenix_lease::Get().wallpaperDrawn;recordEnd(self,hr);phoenix_lease::EndLease();if(SUCCEEDED(hr)&&g_frameEndCallback)g_frameEndCallback(drawn);return hr;}
+// IUnknown occupies 0–2. IDCompositionSurface ends with Scroll at 7.
+inline constexpr size_t kVirtualResize = 8;
+inline HRESULT STDMETHODCALLTYPE resizeVirtual(IDCompositionVirtualSurface* self,UINT width,UINT height){using Fn=HRESULT(STDMETHODCALLTYPE*)(IDCompositionVirtualSurface*,UINT,UINT);auto fn=original<Fn>(self,kVirtualResize);if(!fn)return E_FAIL;if(g_depth)return fn(self,width,height);Depth guard;auto hr=fn(self,width,height);if(SUCCEEDED(hr))surfaceSize(self,width,height);return hr;}
 inline HRESULT STDMETHODCALLTYPE setContent(IDCompositionVisual* self,IUnknown* content){
     using Fn=HRESULT(STDMETHODCALLTYPE*)(IDCompositionVisual*,IUnknown*);auto fn=original<Fn>(self,15);if(!fn)return E_FAIL;if(g_depth)return fn(self,content);Depth guard;auto hr=fn(self,content);g_content.record(hr);
     if(SUCCEEDED(hr)){uint32_t kinds=0;g_contentVisual.store(identify(self));g_contentObject.store(identify(content));if(content){
@@ -165,7 +194,7 @@ inline HRESULT STDMETHODCALLTYPE createSurfaceFactory(IDCompositionDevice2* self
 template<bool Virtual> HRESULT STDMETHODCALLTYPE factorySurface(IDCompositionSurfaceFactory* self,UINT w,UINT h,DXGI_FORMAT f,DXGI_ALPHA_MODE a,std::conditional_t<Virtual,IDCompositionVirtualSurface,IDCompositionSurface>** out){using S=std::conditional_t<Virtual,IDCompositionVirtualSurface,IDCompositionSurface>;using Fn=HRESULT(STDMETHODCALLTYPE*)(IDCompositionSurfaceFactory*,UINT,UINT,DXGI_FORMAT,DXGI_ALPHA_MODE,S**);auto fn=original<Fn>(self,Virtual?4:3);if(!fn)return E_FAIL;if(g_depth)return fn(self,w,h,f,a,out);Depth guard;auto hr=fn(self,w,h,f,a,out);(Virtual?g_virtualSurface:g_surface).record(hr);if(SUCCEEDED(hr)&&out&&*out){surfaceExtent(*out,w,h,f,a);probeKnownSurface(*out);}return hr;}
 template<class I,size_t Slot> HRESULT STDMETHODCALLTYPE surfaceFromWindow(I* self,HWND window,IUnknown** out){using Fn=HRESULT(STDMETHODCALLTYPE*)(I*,HWND,IUnknown**);auto fn=original<Fn>(self,Slot);if(!fn)return E_FAIL;if(g_depth)return fn(self,window,out);Depth guard;auto hr=fn(self,window,out);g_fromWindow.record(hr);if(SUCCEEDED(hr)&&out&&*out)probeSurface(*out);return hr;}
 
-inline void installSurface(IDCompositionSurface* value){install(value,3,reinterpret_cast<void*>(&beginDraw));install(value,4,reinterpret_cast<void*>(&endDraw));IDCompositionVirtualSurface* virtualSurface=nullptr;if(SUCCEEDED(value->QueryInterface(__uuidof(IDCompositionVirtualSurface),reinterpret_cast<void**>(&virtualSurface)))&&virtualSurface){install(virtualSurface,5,reinterpret_cast<void*>(&resizeVirtual));virtualSurface->Release();}}
+inline void installSurface(IDCompositionSurface* value){install(value,3,reinterpret_cast<void*>(&beginDraw));install(value,4,reinterpret_cast<void*>(&endDraw));IDCompositionVirtualSurface* virtualSurface=nullptr;if(SUCCEEDED(value->QueryInterface(__uuidof(IDCompositionVirtualSurface),reinterpret_cast<void**>(&virtualSurface)))&&virtualSurface){install(virtualSurface,kVirtualResize,reinterpret_cast<void*>(&resizeVirtual));virtualSurface->Release();}}
 inline void installVisual(IDCompositionVisual* value){install(value,15,reinterpret_cast<void*>(&setContent));install(value,16,reinterpret_cast<void*>(&addVisual));install(value,17,reinterpret_cast<void*>(&removeVisual));install(value,18,reinterpret_cast<void*>(&removeAllVisuals));}
 inline void probeSurface(IUnknown* object){IDCompositionSurface* value=nullptr;if(object&&SUCCEEDED(object->QueryInterface(__uuidof(IDCompositionSurface),reinterpret_cast<void**>(&value)))&&value){installSurface(value);value->Release();}}
 inline void probeKnownSurface(IDCompositionSurface* value){if(value){installSurface(value);probeSurface(value);}}
@@ -233,6 +262,9 @@ inline void* GetCreateDevice3HookPtr(){return reinterpret_cast<void*>(&detail::c
 inline void** GetCreateDevice3OrigSlot(){return reinterpret_cast<void**>(&detail::g_createDevice3);}
 // Renderer bootstrap registers this once; the EndDraw hook calls it on the render thread.
 inline void SetFrameEndCallback(void (*fn)(bool)) { detail::g_frameEndCallback = fn; }
+// Renderer bootstrap registers this once; the EndDraw hook calls it with the
+// lease texture before the original EndDraw commits the frame.
+inline void SetPreEndDrawCallback(void (*fn)(ID3D11Texture2D*)) { detail::g_preEndDrawCallback = fn; }
 inline void RecordIatPatch(unsigned version,bool patched,DWORD error,bool originalPresent,bool installedTarget){auto& value=version==3?detail::g_entry3:detail::g_entry1;value.error.store(error);value.originalPresent.store(originalPresent);value.targetInstalled.store(installedTarget);value.iatState.store(patched?1:-1);}
 // Watcher only: hooks never format JSON or perform IO.
 inline std::string DiagnosticsJson(){

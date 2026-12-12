@@ -5,12 +5,34 @@
 #include <d3d11.h>
 #include <atomic>
 #include <cstdint>
+#include <climits>
 
 // Shared DirectComposition BeginDraw lease state. The composition hook owns
 // publication (BeginDraw/EndDraw); the wallpaper draw hooks only read it and
 // mark completion. The retained resource reference lasts only through the
 // successful BeginDraw-to-EndDraw lease.
 namespace phoenix_lease {
+
+// Surface extents belong to the logical canvas. An update rectangle is
+// only the damaged area, and the texture may be a padded, shared atlas.
+struct Extent {
+    UINT width = 0, height = 0;
+    bool extentKnown = false;
+
+    void resized(HRESULT result, UINT w, UINT h) {
+        if (FAILED(result)) return;
+        width = w;
+        height = h;
+        extentKnown = true;
+    }
+
+    bool resolve(const RECT* requested, RECT& result) const {
+        if (!extentKnown || !width || !height || width > LONG_MAX || height > LONG_MAX) return false;
+        result = requested ? *requested : RECT{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
+        return result.left >= 0 && result.top >= 0 && result.right > result.left && result.bottom > result.top &&
+               result.right <= static_cast<LONG>(width) && result.bottom <= static_cast<LONG>(height);
+    }
+};
 
 struct Snapshot {
     ID3D11Texture2D* resource = nullptr;

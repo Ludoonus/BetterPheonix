@@ -6,11 +6,22 @@
 #include <cstdio>
 #include <string>
 #include "../src/config.hpp"
+#include "../src/heartbeat.hpp"
 #include "../src/theme_css.hpp"
 #include "../src/wallpaper_d3d.hpp"
 
 int wmain(int argc, wchar_t** argv) {
     auto fail = [](const char* message) { std::printf("FAIL: %s\n", message); return 1; };
+    phoenix_status::Heartbeat heartbeat;
+    if (!heartbeat.due(0, 1, "parsed", "")) return fail("Publish the first status promptly");
+    heartbeat.published(0, 1, "parsed", "");
+    if (heartbeat.due(1999, 1, "parsed", "")) return fail("Avoid unchanged writes");
+    if (!heartbeat.due(350, 2, "parsed", "") || !heartbeat.due(350, 1, "resources-ready", "") ||
+        !heartbeat.due(350, 1, "parsed", "new message")) return fail("Publish changes promptly");
+    if (!heartbeat.due(2000, 1, "parsed", "") || !heartbeat.due(2350, 1, "parsed", ""))
+        return fail("Keep alive and retry a failed write");
+    heartbeat.published(2350, 1, "parsed", "");
+    if (heartbeat.due(2700, 1, "parsed", "")) return fail("Successful retry must reset the interval");
     auto zero = phoenix_theme::ParseThemeCss(":root { --background-opacity: 0; --panel-opacity: 0; --radius-scale: 0; }");
     if (!zero.has_background_opacity || zero.background_opacity != 0 || !zero.has_panel_opacity || zero.panel_opacity != 0 || !zero.has_radius_scale) return fail("CSS zero values must be accepted");
     auto invalid = phoenix_theme::ParseThemeCss(":root { --background-opacity: -0.01; --panel-opacity: 1.01; }");

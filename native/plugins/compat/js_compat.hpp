@@ -39,6 +39,7 @@ public:
     const std::wstring& error() const { return error_; }
     // Most recent in-run JS exception (e.g. a callback that threw). Empty
     // when no exception was observed. Reported truthfully; never swallowed.
+    bool timedOut() const;
     const std::wstring& lastError() const { return lastError_; }
     // console.* lines emitted by the plugin source, in order.
     const std::vector<std::string>& pluginLog() const;
@@ -50,22 +51,23 @@ public:
     // Drives one tick: refreshes the viewport, dispatches mousemove and
     // requestAnimationFrame, then renders the styled element.
     void tick();
-    // Overlay z-order/visibility/clip maintenance against the live client.
-    void applyOverlayZOrder(HWND overlay, HWND client);
     // True when module.exports exposed function-typed start/stop (the
     // classic BetterDiscord plugin contract). The host invokes them.
     bool hasLifecycle() const;
     std::string debugRun(const char* script);
-    void paintDomTree();
     bool remount();
     // Invokes lifecycle.start / lifecycle.stop. Returns false with lastError
     // set when the callback threw; the runtime stays usable.
     bool invokeLifecycle(const char* which);
+    // Passive text rows for packages granted the overlay capability.
+    void enableNativePanel() { nativePanel_ = true; }
     // D3D11 compositor channel: when set, every tick publishes the plugin
     // DOM tree as raw BGRA (plugin-surface.bgra) + metadata
     // (plugin-surface.json) into this directory; phoenix-themes.dll composites
     // it into the client's own frame. Empty = overlay-only rendering.
     void setSurfaceOutputDir(const std::filesystem::path& dir);
+    // Explicit channel for isolated renderer probes.
+    void setSurfaceName(std::string name);
     // Rasterizes the current plugin DOM tree into `out` (BGRA straight alpha).
     bool paintCompositorSurface(std::vector<uint8_t>& out, int& width, int& height);
     // Publishes the painted tree to the configured surface dir when set.
@@ -80,13 +82,9 @@ public:
     unsigned long long framesRendered() const;
     // Current value of one element style property (test/diagnostic access).
     std::wstring styleValue(const char* key) const;
-    // True while the sprite overlay window exists and is shown on screen.
+    // True while the native layer exists and is shown on screen.
     // Gate assertion: rendering ticks without a visible window is a failure.
     bool overlayVisible() const;
-    // DOM painter gate: the plugin-tree overlay window and its baked size.
-    bool domOverlayVisible() const;
-    int domOverlayWidth() const;
-    int domOverlayHeight() const;
 
     // Resolves the runtime that owns a native callback invocation. Multiple
     // runtimes may coexist; dispatch never crosses instances.
@@ -98,16 +96,10 @@ public:
 
 private:
     Impl* impl_ = nullptr;
+    bool nativePanel_ = false;
     std::wstring error_;
     std::wstring lastError_;
     std::function<HWND()> resolver_;
-    // Set the first time a client window resolves: once the runtime has a
-    // real client, a transient resolve miss must not re-promote the overlay
-    // to topmost (standalone-demo behavior stays topmost only while no
-    // client was ever seen).
-    bool hadClient_ = false;
-    // Tracks the overlay's actual topmost z-state (SetWindowPos-based).
-    bool overlayTopmost_ = true;
 };
 
 } // namespace bp::compat

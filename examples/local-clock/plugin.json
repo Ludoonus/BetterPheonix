@@ -1,0 +1,9 @@
+{
+  "id": "local-clock",
+  "name": "Local clock",
+  "version": "1.0.0",
+  "api": 1,
+  "runtime": "js",
+  "entry": "index.js",
+  "capabilities": 4
+}

@@ -20,7 +20,7 @@
 
 BetterPhoenix is a native Windows desktop companion for customizing Discord Phoenix. Its compact appearance manager uses Windows controls, file dialogs and image decoding. The executable runs independently of Node.js, browsers and a local server.
 
-The extension platform is inspired by BetterDiscord and Vencord: local custom plugins, managed lifecycle, persistent settings and useful in-client APIs. Oneko, SpotifyControls and SpotifyCrack are the first planned ports. Their [specifications](docs/research/PRIORITY_PLUGINS.md) describe the required behavior and acceptance checks. The plugin runtime is not available yet; the desktop Plugins page records those priorities.
+The current Windows source includes a Quick CSS palette editor and a QuickJS plugin host. Oneko is the first bundled plugin. SpotifyControls and SpotifyCrack are still prototypes. See the [priority specifications](docs/research/PRIORITY_PLUGINS.md).
 
 > [!IMPORTANT]
 > **Early Windows desktop preview.** Ember colors have been observed in native Phoenix build `2.0.101321`. The renderer still uses graphics heuristics, so coverage varies across screens. Read [current support](docs/COMPATIBILITY.md) for tested behavior and remaining gaps.
@@ -31,18 +31,18 @@ The extension platform is inspired by BetterDiscord and Vencord: local custom pl
 
 1. Extract the entire ZIP to a folder you can write to.
 2. Open **betterphoenix.exe**. The app creates its adjacent **data** folder automatically.
-3. Choose your appearance, then use **Client** to find, validate and launch your installed native Phoenix client.
+3. In the new preview, choose **Client → Connect Phoenix**. Earlier downloads may still show **Launch Phoenix**. Check the release notes for the features in your version.
 
 The download runs without Node.js, Git or developer tools. Keep the data folder to preserve themes, backgrounds and settings. Updates are checked automatically and installed through **Restart to update** after verification.
 
-See [setup and first launch](docs/GETTING_STARTED.md), [current support](docs/COMPATIBILITY.md), or [build from source](docs/GETTING_STARTED.md#build-from-source).
+See [setup and first launch](docs/GETTING_STARTED.md), [current support](docs/COMPATIBILITY.md), [live test results](docs/IMPLEMENTATION_STATUS.md), or [build from source](docs/GETTING_STARTED.md#build-from-source).
 
 ## Recent Updates
 
-### 0.1.0 — native desktop preview
+### Current development preview
 
-- **Native manager:** Appearance, Background, Plugins, Client and Updates pages in a standalone Win32 executable.
-- **Better backgrounds:** full image decoding, EXIF orientation, bounded resizing, thumbnails and portable PNG assets; invalid replacements preserve the selected image.
+- **Native manager:** Appearance, Background, Quick CSS, Plugins, Client and Updates pages in a standalone Win32 executable.
+- **Backgrounds** support paste, drag, Fit, Fill, zoom and undo. A damaged image leaves your current photo in place.
 - **Consistent controls:** zero-to-one opacity ranges shared with the renderer, explicit rounding scope and revision-based native status.
 - **Platform direction:** a custom-plugin design, 26 checks for the priority trio, and a pinned catalog of 168 user plugins, six core plugins and 14 API modules.
 
@@ -53,15 +53,18 @@ See [setup and first launch](docs/GETTING_STARTED.md), [current support](docs/CO
 | Theme documents | Three presets, eight palette values, asset references, import/export and saved settings |
 | Native desktop manager | Portable Windows app; presets, palette dialogs, image picker/drop, save/export and client discovery |
 | Native colors | Ember observed on the signed-in Friends screen of the tested Windows build |
-| Wallpaper and opacity | Decoded image import and matching 0–1 controls; broad native visual coverage remains experimental |
+| Wallpaper and opacity | Wallpaper observed across the sidebar and chat on Phoenix 2.0.101321 at 96 DPI. [See opacity checks](docs/IMPLEMENTATION_STATUS.md). |
 | Corner rounding | Partial native effect on eligible existing corners |
 | Apply status | Live session, heartbeat and revision stages; a save alone does not report applied |
 | Blur, spacing, text size | Development studio preview only; omitted from the desktop controls |
-| Custom plugin runtime | Planned; existing BetterDiscord/Vencord addons do not run unchanged |
+| Quick CSS in source | Import CSS or paste root color variables. Clear overrides to restore your palette. |
+| Plugins in source | Oneko followed the pointer on Phoenix 2.0.101321. Load [local packages](docs/LOCAL_PLUGINS.md) using a limited QuickJS or native API. Full BetterDiscord and Vencord compatibility remains open. |
 
 Desktop updates are checked automatically, staged with SHA-256 verification, and applied through a separate helper on restart. See [Update behavior and release setup](docs/UPDATES.md).
 
 ## Native extension roadmap
+
+See the [implementation plan](PLAN.md) for native performance targets and release checks. Track planned coverage in the [Vencord worklist](docs/COMPATIBILITY_BACKLOG.csv) and [BetterDiscord worklist](docs/BETTERDISCORD_BACKLOG.csv).
 
 1. **Native desktop app and reliable appearance:** a clean desktop manager, consistent controls, usable photos and acknowledged native application.
 2. **Custom-plugin foundation:** local packages, settings, lifecycle, cleanup, capabilities and native UI surfaces.

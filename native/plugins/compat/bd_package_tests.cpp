@@ -40,7 +40,7 @@ int main(int argc, char** argv) {
     wc.lpszClassName = L"BdPackageClient";
     RegisterClassExW(&wc);
     HWND client = CreateWindowExW(WS_EX_TOOLWINDOW, L"BdPackageClient", L"", WS_POPUP,
-        100, 100, 800, 600, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        -30000, -30000, 800, 600, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!client) { std::printf("FAIL: client window\n"); return 1; }
 
     // ---- Generic discovery: BD/Vencord-style packages are found by the
@@ -119,7 +119,67 @@ int main(int argc, char** argv) {
         bp::PluginHost host2(workspace, client);
         host2.scan();
         if (!host2.start(L"bd-lifecycle-probe")) { std::printf("FAIL: host did not start lifecycle package\n"); return 1; }
-        host2.stop(L"bd-lifecycle-probe");
+        void* original = nullptr;
+        for (int n = 0; n < 100; ++n) {
+            bool found = false;
+            for (const auto& p : host2.scan()) if (p.id == L"bd-lifecycle-probe") {
+                if (!original) original = p.jsRuntime;
+                found = p.running && original && p.jsRuntime == original;
+            }
+            if (!found) { std::printf("FAIL: scan lost the active JS runtime\n"); return 1; }
+        }
+        auto* timed = static_cast<bp::compat::JsCompatRuntime*>(original);
+        if (timed->debugRun("try{localStorage.setItem('a', 'a'.repeat(65537));false}catch(e){true}") != "true") {
+            std::printf("FAIL: unbounded local storage\n"); return 1;
+        }
+        const auto started = GetTickCount64();
+        timed->debugRun("for (;;) {}");
+        if (!timed->timedOut() || GetTickCount64() - started > 3000 || host2.stopTimedOut().empty()) {
+            std::printf("FAIL: timed-out runtime was not stopped\n"); return 1;
+        }
+        for (const auto& p : host2.scan()) if (p.id == L"bd-lifecycle-probe" && (p.running || p.enabled || p.jsRuntime)) {
+            std::printf("FAIL: interrupted runtime still active\n"); return 1;
+        }
+
+        for (int n = 0; n < 100; ++n) {
+            if (!host2.setEnabled(L"bd-lifecycle-probe", true)) return 1;
+            host2.scan();
+            if (!host2.setEnabled(L"bd-lifecycle-probe", false)) return 1;
+        }
+    }
+
+    // The documented addon is copied like a user package to this isolated workspace.
+    {
+        bp::PluginHost clock(workspace, client);
+        clock.setClientWindowResolver([client] { return client; });
+        clock.scan();
+        if (!clock.setEnabled(L"local-clock", true)) return 1;
+        bp::compat::JsCompatRuntime* runtime = nullptr;
+        for (const auto& p : clock.scan()) if (p.id == L"local-clock" && p.running)
+            runtime = static_cast<bp::compat::JsCompatRuntime*>(p.jsRuntime);
+        if (!runtime) return 1;
+        ShowWindow(client, SW_SHOWNOACTIVATE);
+        runtime->tick();
+        const auto pixels = workspace / L".local/native/plugin-surface-local-clock.bgra";
+        if (runtime->debugRun("document.body.childNodes[0].textContent.startsWith('Local time')") != "true" ||
+            bp::fs::exists(pixels) || !runtime->overlayVisible() || !runtime->framesRendered()) return 1;
+        const auto frames = runtime->framesRendered();
+        runtime->tick();
+        if (runtime->framesRendered() != frames) return 1;
+        ShowWindow(client, SW_HIDE);
+        runtime->tick();
+        if (runtime->overlayVisible()) return 1;
+        ShowWindow(client, SW_SHOWNOACTIVATE);
+        runtime->tick();
+        if (!runtime->overlayVisible()) return 1;
+        if (!runtime->invokeLifecycle("stop") || runtime->debugRun("document.body.childNodes.length") != "0") return 1;
+        runtime->tick();
+        if (runtime->overlayVisible()) return 1;
+        if (!runtime->invokeLifecycle("start")) return 1;
+        runtime->tick();
+        if (!runtime->overlayVisible() || bp::fs::exists(pixels)) return 1;
+        if (!clock.setEnabled(L"local-clock", false) || bp::fs::exists(pixels)) return 1;
+        ShowWindow(client, SW_HIDE);
     }
 
     DestroyWindow(client);

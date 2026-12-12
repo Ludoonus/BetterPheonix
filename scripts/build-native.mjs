@@ -272,18 +272,50 @@ async function build(config) {
       const commonControlsAssemblyIdentity = '6595b64144ccf1df';
       const commonControlsDependency = "/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='amd64' publicKeyToken='" + commonControlsAssemblyIdentity + "' language='*'";
       const desktopLibs = ['user32.lib', 'gdi32.lib', 'gdiplus.lib', 'comctl32.lib', 'comdlg32.lib', 'shell32.lib', 'ole32.lib', 'oleaut32.lib', 'uuid.lib', 'dwmapi.lib', 'uxtheme.lib', 'windowscodecs.lib', 'bcrypt.lib', 'windowsapp.lib', 'runtimeobject.lib', 'shlwapi.lib', 'winhttp.lib'];
-      await run('link-desktop', path.join(msvc.bin, 'link.exe'), ['/nologo', '/MACHINE:X64', '/SUBSYSTEM:WINDOWS', '/DYNAMICBASE', '/NXCOMPAT', '/MANIFEST:EMBED', commonControlsDependency, '/OUT:' + path.join(stageDist, 'betterphoenix.exe'), ...desktopObjects, ...desktopLibs]);
-      // Universal DOM painter live gate: the ORIGINAL Vencord bundle must
-      // evaluate and the runtime must bake + show a plugin-tree overlay.
-      // The gate is part of the build, not a claim (see SC_A_FINDINGS.md).
-      if (config.desktop && config.test) {
-        const domLiveObject = path.join(obj, 'dom-paint-live.obj');
-        await run('compile-dom-paint-live', cl, [...desktopCommon, '/I' + path.join(project, 'vendor', 'quickjs-ng'), '/I' + path.join(project, 'native', 'plugins', 'compat'), '/c', '/Fo' + domLiveObject, path.join(project, 'native', 'probe', 'dom_paint_live.cpp')]);
-        const domLiveExe = path.join(temp, 'dom-paint-live.exe');
-        await run('link-dom-paint-live', cl, [domLiveObject, jsCompatObject, quickJsObject, '/Fe' + domLiveExe, '/link', '/SUBSYSTEM:CONSOLE', ...desktopLibs]);
-        const bundlePath = path.join(project, 'plugins', 'spotify-controls-js', 'bundle', 'spotify-controls-js-bundle.js');
-        const onekoPath = path.join(project, 'plugins', 'oneko', 'assets', 'oneko.gif');
-        await run('dom-paint-live', domLiveExe, [bundlePath, onekoPath, project], [0], 60000);
+      // Keep the established eight-file update contract. The executable carries
+      // the built-in package, while the user's plugins live outside these files.
+      const builtins = ['plugin.json', 'assets/oneko-original.js', 'assets/oneko.gif', 'assets/oneko-LICENSE.txt'];
+      const resourceScript = path.join(stage, 'builtin.rc');
+      const resourceObject = path.join(obj, 'builtin.res');
+      const resources = [];
+      for (const [i, relative] of builtins.entries()) {
+        const file = path.join(project, 'plugins', 'oneko-js', relative);
+        const digest = await hash(file);
+        if ((i === 1 && digest !== 'e5e069ce9461a882e2b39ec00fd576925f1240b7558ffedd70320bc4372c196f') ||
+            (i === 2 && digest !== 'f4c5688eb8ee6f22b08ab8df361222307dc6fe2d5bdcfa12582cea694707e66d'))
+          throw new Error('Oneko source or sprite differs from the pinned original.');
+        await fs.copyFile(file, path.join(stage, 'builtin-' + i + '.bin'));
+        resources.push((2001 + i) + ' RCDATA "builtin-' + i + '.bin"');
+      }
+      await fs.writeFile(resourceScript, resources.join('\r\n') + '\r\n');
+      await run('compile-builtin-resources', path.join(sdkBin, 'rc.exe'), ['/nologo', '/fo', resourceObject, resourceScript]);
+      await run('link-desktop', path.join(msvc.bin, 'link.exe'), ['/nologo', '/MACHINE:X64', '/SUBSYSTEM:WINDOWS', '/DYNAMICBASE', '/NXCOMPAT', '/MANIFEST:EMBED', commonControlsDependency, '/OUT:' + path.join(stageDist, 'betterphoenix.exe'), ...desktopObjects, resourceObject, ...desktopLibs]);
+      if (config.test) {
+        const domObject = path.join(obj, 'plugin-surface.obj');
+        await run('compile-plugin-surface', cl, [...desktopCommon, '/I' + path.join(project, 'vendor', 'quickjs-ng'), '/I' + path.join(project, 'native', 'plugins', 'compat'), '/c', '/Fo' + domObject, path.join(project, 'native', 'probe', 'dom_paint_live.cpp')]);
+        const domExe = path.join(temp, 'plugin-surface.exe');
+        await run('link-plugin-surface', cl, [domObject, jsCompatObject, quickJsObject, '/Fe' + domExe, '/link', '/SUBSYSTEM:CONSOLE', ...desktopLibs]);
+        const fixture = path.join(project, 'tests', 'fixtures', 'plugin-surface.js');
+        const sprite = path.join(project, 'plugins', 'oneko', 'assets', 'oneko.gif');
+        const roots = [0, 1].map(() => path.join(temp, 'bp-probe-' + randomUUID()));
+        const results = await Promise.allSettled(roots.map(async (root, index) => {
+          const result = await run('plugin-surface-' + index, domExe, [fixture, sprite, root], [0], 30000);
+          if (!result.stdout.includes('PASS isolated plugin surface and teardown')) throw new Error('Incomplete surface probe');
+          for (const [seq, color] of [[1, '2941c3ff'], [2, 'e56217ff']]) {
+            const base = path.join(root, 'frame-' + seq);
+            const meta = JSON.parse(await fs.readFile(base + '.json', 'utf8'));
+            const data = await fs.readFile(base + '.bgra');
+            if (meta.seq !== seq || meta.w !== 320 || meta.h !== 22 || data.length !== meta.w * meta.h * 4 ||
+                data.subarray(0, 4).toString('hex') !== color ||
+                data.subarray(-4).toString('hex') !== color) throw new Error('Incorrect frame ' + seq + ' in ' + root);
+          }
+        }));
+        for (const result of results) if (result.status === 'rejected') throw result.reason;
+        // Reusing either completed workspace must fail before the runtime starts.
+        await run('reject-stale-surface', domExe, [fixture, sprite, roots[0]], [2]);
+        receipt.checks.push({ name: 'isolated-plugin-surface', passed: true, mode: 'fake-window',
+          concurrentProcesses: roots.length, framesPerProcess: 2, staleWorkspaceRejected: true,
+          fixtureSha256: await hash(fixture), spriteSha256: await hash(sprite) });
       }
       // Plugins are native DLLs loaded by the desktop host at runtime.
       const pluginDir = await safeDirectory(stage, path.join(stageDist, 'plugins', 'oneko'));
@@ -376,37 +408,46 @@ async function build(config) {
         await run('compile-bd-package-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'bd-package-tests.obj'), path.join(project, 'native', 'plugins', 'compat', 'bd_package_tests.cpp'), '/Fe' + bdTests, ...desktopObjects.slice(4, 7), ...desktopLibs]);
         const bdWorkspace = await safeDirectory(stage, path.join(stage, 'bd-package-workspace', 'plugins'));
         await fs.cp(path.join(project, 'tests', 'fixtures', 'bd-package'), bdWorkspace, { recursive: true });
+        await fs.cp(path.join(project, 'examples', 'local-clock'), path.join(bdWorkspace, 'local-clock'), { recursive: true });
         const bd = await run('test-bd-package-discovery', bdTests, [path.join(stage, 'bd-package-workspace')], [0], 60000);
         if (!bd.stdout.includes('PASS')) throw new Error('BD package discovery gate did not report PASS; inspect the retained log.');
         receipt.checks.push({ name: 'bd-package-discovery', passed: true, metrics: bd.stdout.trim() });
         await fs.copyFile(bdTests, path.join(output, 'bd-package-tests.exe'));
-        // Theme CSS validator gate: the fixture theme must classify as fully
-        // supported; the user's retained themes are reported for the record.
-        const themeValid = await run('validate-theme-css-fixture', process.execPath, [path.join(project, 'scripts', 'validate-theme-css.mjs'), path.join(project, 'tests', 'fixtures', 'theme-valid.theme.css')], [0], 30000);
+        // Validate the actual compiled contract, including strict rejection of unsupported selectors.
+        const compiler = path.join(stage, 'theme-compiler.exe');
+        await run('compile-theme-compiler', cl, [...desktopCommon, '/Fo' + path.join(obj, 'theme-compiler.obj'),
+          path.join(desktopSource, 'theme_compiler.cpp'), ...desktopObjects.slice(0, 3), '/Fe' + compiler, ...desktopLibs]);
+        const cssTool = name => [path.join(project, 'scripts', name + '.mjs'), '--build-dir', stage];
+        const partial = path.join(project, 'tests', 'fixtures', 'theme-palette.theme.css');
+        const supported = path.join(project, 'tests', 'fixtures', 'theme-valid.theme.css');
+        const validateCss = cssTool('validate-theme-css');
+        const themeValid = await run('validate-theme-css-fixture', process.execPath, [...validateCss, supported], [0], 30000);
+        const rejected = await run('reject-unmapped-selectors', process.execPath, [...validateCss, partial], [1], 30000);
+        if (!rejected.stderr.includes('1 skipped')) throw new Error('Expected an unsupported selector diagnostic.');
         receipt.checks.push({ name: 'theme-css-validator', passed: true, metrics: themeValid.stdout.trim() });
-        // Palette extractor gate: the fixture theme must produce a native
-        // contract through the existing native styling route (not CSS injection).
-        const paletteFixture = path.join(stage, 'theme-palette.native-theme.json');
-        const palette = await run('extract-theme-palette-fixture', process.execPath, [path.join(project, 'scripts', 'extract-theme-palette.mjs'), path.join(project, 'tests', 'fixtures', 'theme-palette.theme.css'), '--out', paletteFixture], [0], 30000);
-        if (!palette.stdout.includes('PASS')) throw new Error('Theme palette extractor did not report PASS; inspect the retained log.');
-        receipt.checks.push({ name: 'theme-palette-extractor', passed: true, metrics: palette.stdout.trim() });
-        for (const theme of [
-          'C:/Users/Ludoonus/AppData/Roaming/Vencord/settings/quickCss.css',
-          'C:/Users/Ludoonus/AppData/Roaming/Vencord/themes/system24.theme.css',
-        ]) {
-          try {
-            const report = await run(`validate-theme-css-report-${theme.split('/').pop()}`, process.execPath, [path.join(project, 'scripts', 'validate-theme-css.mjs'), theme], [0, 1], 30000);
-            receipt.checks.push({ name: `theme-css-report:${theme.split('/').pop()}`, passed: true, metrics: report.stdout.trim().split('\n').slice(0, 6) });
-          } catch (err) {
-            receipt.checks.push({ name: `theme-css-report:${theme.split('/').pop()}`, passed: true, metrics: ['theme not present or report captured in log'] });
-          }
-        }
+        const convert = async (file, label, count) => {
+          const target = path.join(stage, label + '.json');
+          const result = await run(label, process.execPath, [...cssTool('extract-theme-palette'), file, '--out', target], [0], 30000);
+          const { colors } = JSON.parse(await fs.readFile(target, 'utf8'));
+          if (!result.stdout.includes(count + '/8 colors') || Object.keys(colors).length !== 8 ||
+              !Object.values(colors).every(value => /^#[0-9a-f]{6}$/.test(value)))
+            throw new Error('Invalid compiled palette: ' + label);
+          return colors;
+        };
+        const all = await convert(partial, 'extract-theme-palette-fixture', 8);
+        const few = await convert(supported, 'extract-theme-defaults', 2);
+        if (all.chat !== '#2b2d31' || all.accent !== '#5865f2' || few.chat !== '#aabbcc' || few.accent !== '#1450f0')
+          throw new Error('Compiled palette color mismatch.');
+        receipt.checks.push({ name: 'theme-palette-extractor', passed: true, fixtures: 2 });
+        await fs.copyFile(compiler, path.join(output, 'theme-compiler.exe'));
       }
       await run('compile-update-helper', cl, [...desktopCommon, '/Fo' + path.join(obj, 'desktop-update-apply.obj'), path.join(desktopSource, 'update_apply.cpp'), ...desktopObjects.slice(0, 3), '/Fe' + path.join(stageDist, 'betterphoenix-update.exe'), ...desktopLibs, '/link', '/SUBSYSTEM:WINDOWS', '/DYNAMICBASE', '/NXCOMPAT', '/MANIFEST:EMBED']);
       publishNames.push('betterphoenix.exe', 'betterphoenix-update.exe', 'LICENSE-BetterPhoenix.txt', 'NOTICE-BetterPhoenix.txt');
       await fs.copyFile(path.join(project, 'LICENSE'), path.join(stageDist, 'LICENSE-BetterPhoenix.txt'));
-      await fs.copyFile(path.join(project, 'NOTICE'), path.join(stageDist, 'NOTICE-BetterPhoenix.txt'));
-      await fs.copyFile(path.join(project, 'vendor', 'quickjs-ng', 'LICENSE'), path.join(stageDist, 'LICENSE-QuickJS-NG.txt'));
+      const notices = await Promise.all(['NOTICE', 'vendor/quickjs-ng/LICENSE', 'plugins/oneko-js/assets/oneko-LICENSE.txt']
+        .map(file => fs.readFile(path.join(project, file), 'utf8')));
+      await fs.writeFile(path.join(stageDist, 'NOTICE-BetterPhoenix.txt'),
+        notices[0] + '\nQuickJS-NG\n' + notices[1] + '\nOneko by adryd\n' + notices[2]);
       if (config.test) {
         const tests = path.join(stage, 'desktop-core-tests.exe');
         await run('compile-desktop-core-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'desktop-core-tests.obj'), path.join(desktopSource, 'core_tests.cpp'), ...desktopObjects.slice(0, 2), '/Fe' + tests, ...desktopLibs]);
@@ -422,10 +463,14 @@ async function build(config) {
         receipt.checks.push({ name: 'desktop-updates-offline', passed: true });
         const applyTests = path.join(stage, 'desktop-update-apply-tests.exe');
         await run('compile-update-transactions', cl, [...desktopCommon, '/Zi', '/Fd' + path.join(obj, 'update-transaction-compiler.pdb'), '/Fo' + path.join(obj, 'desktop-update-apply-tests.obj'), path.join(desktopSource, 'update_apply_tests.cpp'), ...desktopObjects.slice(0, 3), '/Fe' + applyTests, ...desktopLibs, '/link', '/SUBSYSTEM:CONSOLE', '/DEBUG', '/PDB:' + path.join(stage, 'update-transactions.pdb'), '/MAP:' + path.join(stage, 'update-transactions.map')]);
-        const applyWorkspace = await safeDirectory(stage, path.join(stage, 'desktop-update-apply-workspace'));
+        // Leave room for nested rollback fixtures and UUIDs under Win32 MAX_PATH.
+        const applyWorkspace = await safeDirectory(stage, path.join(stage, 'ua'));
         const applyResult = await run('test-update-transactions', applyTests, [applyWorkspace], [0], 30000);
         if (!applyResult.stdout.includes('PASS')) throw new Error('Update transaction tests did not report PASS; inspect the retained log.');
         receipt.checks.push({ name: 'update-file-transactions', passed: true });
+        const idleProbe = path.join(stage, 'manager-idle.exe');
+        await run('compile-manager-idle-probe', cl, [...common, '/Fo' + path.join(obj, 'manager-idle.obj'), path.join(project, 'native', 'probe', 'manager_idle.cpp'), '/Fe' + idleProbe, 'user32.lib', 'psapi.lib']);
+        await fs.copyFile(idleProbe, path.join(output, 'manager-idle.exe'));
         const uiTests = path.join(stage, 'desktop-ui-tests.exe');
         await run('compile-desktop-ui-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'desktop-ui-tests.obj'), path.join(desktopSource, 'ui_tests.cpp'), ...desktopObjects.slice(0, 3), '/Fe' + uiTests, ...desktopLibs, 'psapi.lib']);
         const uiWorkspace = await safeDirectory(stage, path.join(stage, 'desktop-ui-workspace'));
@@ -463,6 +508,39 @@ async function build(config) {
       await run('test-reject-unknown-option', launcher, ['--unknown-option', '--dry-run'], [1], 10000);
       receipt.checks.push({ name: 'launcher-help-and-unknown-option', passed: true });
       console.log('Native tests passed: 3 parser/config/font modes and launcher validation guards.');
+      const surfaceTest = path.join(stage, 'test-plugin-surfaces.exe');
+      await run('compile-plugin-surfaces', cl, [...common, '/Fo' + path.join(obj, 'test-plugin-surfaces.obj'),
+        path.join(vendor, 'tests', 'test_plugin_surfaces.cpp'), '/Fe' + surfaceTest,
+        'user32.lib', 'ole32.lib', 'shell32.lib', 'd3d11.lib', 'dxgi.lib', 'windowscodecs.lib', 'd3dcompiler.lib']);
+      for (const mode of ['warp', 'hardware']) {
+        const name = 'plugin-pixel-readback-' + mode;
+        const testDir = await safeDirectory(stage, path.join(stage, name));
+        const probe = await run(name, surfaceTest, [testDir, mode], mode === 'warp' ? [0] : [0, 77], 30000);
+        if (probe.stdout.startsWith('UNTESTED')) {
+          receipt.untested ??= [];
+          receipt.untested.push({ name, reason: probe.stdout.trim() });
+        } else {
+          if (!probe.stdout.startsWith('PASS plugin surfaces')) throw new Error('Missing GPU readback result');
+          receipt.checks.push({ name, passed: true, mode });
+        }
+      }
+      const wallpaperTest = path.join(stage, 'test-wallpaper-composition.exe');
+      await run('compile-wallpaper-composition', cl, [...common, '/Fo' + path.join(obj, 'test-wallpaper-composition.obj'),
+        path.join(vendor, 'tests', 'test_wallpaper_composition.cpp'), '/Fe' + wallpaperTest,
+        'user32.lib', 'ole32.lib', 'dcomp.lib', 'd3d11.lib', 'dxgi.lib', 'windowscodecs.lib', 'd3dcompiler.lib']);
+      for (const mode of ['warp', 'hardware']) {
+        const name = 'wallpaper-composition-' + mode;
+        const testDir = await safeDirectory(stage, path.join(stage, name));
+        const probe = await run(name, wallpaperTest, [testDir, mode], mode === 'warp' ? [0] : [0, 77], 30000);
+        if (probe.stdout.startsWith('UNTESTED')) {
+          receipt.untested ??= [];
+          receipt.untested.push({ name, reason: probe.stdout.trim() });
+        } else {
+          const match = /^PASS wallpaper composition: (\d+) samples,/.exec(probe.stdout);
+          if (!match || Number(match[1]) < 15000) throw new Error('Missing wallpaper composition readback');
+          receipt.checks.push({ name, passed: true, mode, samples: Number(match[1]) });
+        }
+      }
       const controlSource = path.join(vendor, 'tests', 'test_theme_controls.cpp');
       if (await exists(controlSource)) {
         const controls = path.join(stage, 'test-theme-controls.exe');

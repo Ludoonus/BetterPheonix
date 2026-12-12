@@ -2,6 +2,8 @@
 
 Design as of **2026-12-10, America/New_York**. The interfaces below are proposed, not existing APIs.
 
+For the working API and a tested example, see [Write a local plugin](LOCAL_PLUGINS.md).
+
 ## Purpose
 
 Support real custom addons for native Phoenix: local installation, managed lifecycle, settings, overlays, semantic UI, application events and provider-backed actions. Oneko and the two Spotify plugins are the first concrete users of those APIs.

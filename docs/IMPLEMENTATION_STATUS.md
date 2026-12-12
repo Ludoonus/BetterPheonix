@@ -1,0 +1,74 @@
+# Windows implementation status
+
+The goal is a lightweight Windows companion for native Discord Phoenix. Track functional ports separately from original files that work unchanged. The [plan](../PLAN.md) defines the milestones. The [Vencord inventory](COMPATIBILITY_BACKLOG.csv) and [BetterDiscord inventory](BETTERDISCORD_BACKLOG.csv) are worklists.
+
+## What works in the current checkout
+
+- The Win32 manager detects completed native installations and prefers a running client. Advanced selection remains available. No browser runtime is bundled.
+- Appearance and Quick CSS produce one native palette. The editor and developer tools use the same compiler. Eight color slots, root variables, aliases and fallbacks are available. Custom selectors, remote imports and layout rules do not transfer. Unmapped declarations are reported.
+- The Background page accepts files and pasted images. It normalizes images on a worker and can undo the last replacement or removal. Fill, Fit, drag, keyboard nudging and 100–400% zoom use the same placement math as the renderer. Old themes default to centered Fill.
+- Oneko ships inside the manager, including its license. User packages take precedence over bundled IDs. Only install trusted packages. The existing host still runs plugin code inside the manager.
+- Isolated tests exercise overlapping independent probes, stale output rejection, JS timers and lifecycle, package reloads, GPU readback, file transactions, native desktop controls and updater rollback. A green run establishes those behaviors only.
+
+## Live observations on 12 December 2026
+
+These checks used a fresh extraction of the Windows x64 preview with Phoenix 2.0.101321 at 96 DPI. The manager found the installed client automatically. After a normal exit from the tray, **Connect Phoenix** started a new session. The window measured 1,864 × 1,031 pixels. These observations apply to this build and display configuration.
+
+| Check | Observation |
+| --- | --- |
+| Original build | The renderer reported activity while the chat stayed black. A two-pixel resize and restore refreshed the colors. Only 1,526 samples matched the original wallpaper check. |
+| New background pass | At 0% panel opacity, 11,791 of 15,379 visible samples matched the two test colors exactly. The left, center and right regions had 2,241, 5,463 and 4,087 matches respectively. Text and controls remained visible. |
+| Quick CSS and panel opacity | With a blue chat and green sidebar, 50% gave different blends over each half of the image. At 100%, 7,805 samples matched chat color `#293963` and 1,602 matched sidebar color `#386b57`. A narrow area on the left still showed the wallpaper. Remove the image to clear it completely. |
+| Image framing | Fit showed the full image with margins. At 300% zoom, dragging to the left crop produced 12,049 exact purple samples and no green. The opposite crop produced 12,047 green and no purple. Reset restored the two-color view. |
+| Normal launch | With Discord open the manager asked for a tray exit. After quitting, **Open Discord normally** started the detected Phoenix client with no renderer status file and left the saved configuration unchanged. |
+| Restore | Removing the test image and CSS returned 12,769 samples to the original black. The saved theme, configuration and stylesheet matched the originals. |
+| Custom package | Copied the [Local clock](LOCAL_PLUGINS.md) source to the extracted data folder. Its 320 × 32 panel appeared with 9,631 background pixels and 67 text pixels in the first sample. Disabling the clock removed all its sampled background pixels while Oneko remained visible. Both layers passed pointer hit testing to Phoenix and left no frame files after disable. The test then removed the example package. |
+| Oneko | After enabling it in **Plugins**, a single 32 × 32 native layer followed the pointer. All 18 sampled positions were inside the client, directly above it, with input passing to Phoenix. In 17 samples every opaque pixel matched a frame of the bundled GIF. Disabling removed the layer. No plugin frame files appeared. |
+
+The background sampler counted visible client pixels at 11-pixel intervals. The sprite check compared a 32 × 32 region to the original GIF. Neither check retained chat text or screenshots. **Resources ready** alone cannot establish visible output. The renderer now tracks successful surface resizes independently of damage rectangles and composites the background behind translucent panels. The software and hardware DirectComposition tests each checked 25,614 samples including partial redraws, suspend/resume, resize, Fit margins and aligned zoom.
+
+Oneko uses a passive Windows layer that follows the active client. Coverage includes the original JS engine and GIF. The Vencord TypeScript wrapper and arbitrary Discord UI slots remain unverified. The host test also covers hiding, resuming and ten enable/disable cycles. Mixed-DPI transitions, sustained animation cost and input latency remain unmeasured.
+
+The first file-based clock test required a manual redraw to appear and left 52 sampled background pixels after disable. The new manager displays passive JS panels directly. The test above needed no manual redraw.
+
+## Preliminary idle comparison
+
+One 45-second run per configuration followed a 12-second warm-up in a freshly opened Phoenix session. The manager was closed. The themed runs used the same test image at 100% background and 0% panel opacity. Counters cover the main client process. CPU is the average percentage of one logical core. Memory is the median of 46 readings in MiB. Process write bytes include unrelated Discord activity and are not a disk trace.
+
+| Configuration | CPU | Private | Working set | Write bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Open Discord normally | 3.78% | 158.64 | 255.59 | 1,124,096 |
+| Wallpaper, original status frequency | 4.27% | 160.28 | 260.12 | 2,117,081 |
+| Wallpaper, coalesced status | 4.06% | 157.70 | 257.55 | 1,812,269 |
+
+The status writer went from 20 changes over 7.03 seconds to three over 6.31 seconds between observed timestamps. It still sends new revisions and errors on the next check. The final CPU difference of +0.28 percentage points exceeds the proposed +0.2 target. A single run cannot establish a memory saving, attribute CPU changes to one optimization or pass the [performance gates](../PLAN.md#performance-gates-for-every-milestone). The longer alternating comparison, frame timing, GPU, input latency, wakeups and plugin workloads remain open.
+
+## Build and manager measurements
+
+The local preview ZIP had SHA-256 `f9111461b631dc75afc602854c76f0850d4586a4925511bd36c8a1de537ba0ec`. It is an unsigned development build with the existing 0.1.4 version. It passed 26 recorded native checks, including 80 GUI checks, hardware and WARP pixel readback, and 240 offline updater transaction assertions. The packaging check verified all 11 files, launched a clean extraction and confirmed the bundled Oneko files. Offline transactions do not establish an upgrade from a published release.
+
+An earlier extracted manager build took a separate 30-second idle sample after a five-second warm-up. With updates off, no enabled plugins and no connected client in its disposable workspace, private memory stayed between 2,568 and 2,600 KiB. Working set ranged from 16,756 to 16,776 KiB. The process held 186 handles and recorded zero write bytes. Process CPU time stayed below the counter resolution. This sample cannot establish the incremental cost of themed Discord.
+
+To repeat after a default desktop build, run the following command from the checkout. It opens a fresh instance, writes CSV to standard output and cleans up its own test workspace. The last two numbers specify warm-up and sampling durations in seconds.
+
+```powershell
+rtk proxy .\build\desktop\manager-idle.exe .\build\desktop\dist\betterphoenix.exe .\build\desktop 5 30
+```
+
+For an already running native client, use the same probe with its process ID. The probe reads Windows process counters and leaves the client running. Collect the stock run after **Open Discord normally** and the themed run after **Connect Phoenix**, closing the manager before each run. Replace the example PID each time.
+
+```powershell
+rtk proxy .\build\desktop\manager-idle.exe --client 12345 60 300
+```
+
+Calculate percentage of one logical core by dividing the final cumulative CPU ticks in 100 ns units by elapsed milliseconds and then by 100. Repeat longer runs when the counter is too coarse.
+
+The [local plugin example](LOCAL_PLUGINS.md) exercises a real package through the host with a test window. The test suite also interrupts an infinite loop, disables the affected package, verifies removal of the runtime and repeats enable and disable 100 times. A separate process boundary remains necessary.
+
+## Next acceptance tests
+
+1. Repeat the palette and two-color wallpaper checks across more Phoenix builds. Measure the rail, sidebar and chat separately after scrolling, resizing, restarting and changing scale. Keep the visible check independent of the status file.
+2. Verify a selectable, keyboard-accessible native control and a selected-row-only style with a same-colored negative control. Geometry or color alone cannot establish a semantic role.
+3. Measure unmodified versus modified Phoenix under identical workloads. Record CPU, private memory, frame latency, input latency, idle wakeups and disk writes. Recheck frame traffic for each new plugin type.
+4. Move third-party plugins out of the manager. Prove bounded resource use, recovery, disable and teardown. Check Oneko across displays with different scale factors. Spotify fixtures currently exercise startup only. Implement and test actual supported media actions before advertising them.
+5. Exercise clean setup, updates, rollback and recovery on a separate Windows profile. Publish a signed-off preview only after the applicable release checks pass.

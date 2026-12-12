@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "core.hpp"
+#include "client_refresh.hpp"
 #include "updates.hpp"
 #include <commctrl.h>
 #include <psapi.h>
@@ -110,6 +111,7 @@ ULONGLONG launch(OwnedApp& app, const fs::path& executable, const fs::path& work
     require(!app.process, "Close the previous owned desktop process before relaunching");
     auto command = quote(executable.wstring()) + L" --no-update-check --quit-after-ms 25000";
     if (!workspace.empty()) command += L" --workspace " + quote(workspace.wstring());
+    else command += L" --page plugins";
     if (!image.empty()) command += L" --import-image " + quote(image.wstring());
     STARTUPINFOW startup{}; startup.cb = sizeof(startup);
     startup.dwFlags = STARTF_USESHOWWINDOW; startup.wShowWindow = SW_SHOWNOACTIVATE;
@@ -123,6 +125,7 @@ ULONGLONG launch(OwnedApp& app, const fs::path& executable, const fs::path& work
     } catch (const std::exception& error) {
         throw std::runtime_error(std::string(error.what()) + "; owned PID " + std::to_string(app.pid) + ":" + startupDiagnostics(app));
     }
+    wait(app, [&] { return IsWindowEnabled(control(app, 500)) != FALSE; }, "Startup operation did not finish");
     return GetTickCount64() - started;
 }
 void close(OwnedApp& app) {
@@ -134,7 +137,7 @@ void close(OwnedApp& app) {
 }
 void click(const OwnedApp& app, int id) {
     const auto window = control(app, id);
-    require(IsWindowEnabled(window) != FALSE, "The target desktop control is unexpectedly disabled");
+    if (!IsWindowEnabled(window)) throw std::runtime_error("Disabled control " + std::to_string(id) + ": " + utf8(text(control(app, 700))));
     send(window, BM_CLICK);
 }
 void noFalseReceipt(const OwnedApp& app) {
@@ -176,6 +179,25 @@ int wmain(int argc, wchar_t** argv) {
         updates::Settings updateSettings; updateSettings.automatic = false; updateManager.saveSettings(updateSettings);
         OwnedApp app;
         const auto startupMs = launch(app, executable, workspace);
+        require(refresh::eligible(true, L"resources-ready", "r", "r", "r", L"2.0.101321"), "Loaded theme cannot refresh");
+        require(!refresh::eligible(true, L"parsed", "r", "r", "r", L"2.0.101321") &&
+                !refresh::eligible(true, L"presented", "r", "r", "old", L"2.0.101321") &&
+                !refresh::eligible(true, L"presented", "r", "other", "r", L"2.0.101321") &&
+                !refresh::eligible(true, L"presented", "r", "r", "r", L"2.1.0") &&
+                !refresh::eligible(false, L"presented", "r", "r", "r", L"2.0.101321"),
+                "Refresh accepted a stale, unsupported, or premature session");
+        FILETIME born{}, ended{}, kernel{}, user{};
+        require(GetProcessTimes(app.process, &born, &ended, &kernel, &user) != FALSE, "Cannot identify test process");
+        const auto created = (std::uint64_t(born.dwHighDateTime) << 32) | born.dwLowDateTime;
+        const DWORD appPid = GetProcessId(app.process);
+        require(refresh::matches(appPid, created, executable.native()) &&
+                !refresh::matches(appPid, created + 1, executable.native()) &&
+                !refresh::matches(appPid, created, L"C:\\wrong.exe"), "Window identity mismatch");
+        require(!refresh::redraw(app.window, GetCurrentProcessId()), "Wrong PID accepted");
+        RECT original{}, after{};
+        require(GetWindowRect(app.window, &original) && refresh::redraw(app.window, appPid) &&
+                GetWindowRect(app.window, &after) && EqualRect(&original, &after), "Refresh did not restore the window");
+
         require(IsWindowVisible(control(app, 120)) && !IsWindowVisible(control(app, 400)), "Appearance controls should be visible at startup");
         click(app, 131);
         const std::wstring name = L"UI smoke — 夜の部屋";
@@ -184,6 +206,16 @@ int wmain(int argc, wchar_t** argv) {
         send(app.window, WM_HSCROLL, MAKEWPARAM(TB_THUMBPOSITION, 0), reinterpret_cast<LPARAM>(control(app, 300)));
         save(app, model, [&](const Theme& theme) { return theme.name == name && theme.colors == preset(1).colors && theme.radiusScale == 0; });
 
+        click(app, 105);
+        require(IsWindowVisible(control(app, 820)), "Quick CSS editor not visible");
+        send(control(app, 820), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L":root { --accent: #abc; }"));
+        save(app, model, [](const Theme& theme) { return theme.quickCss == ":root { --accent: #abc; }"; });
+        close(app);
+        launch(app, executable, workspace);
+        click(app, 105);
+        require(text(control(app, 820)) == L":root { --accent: #abc; }", "Quick CSS source lost across restart");
+        click(app, 822);
+        save(app, model, [](const Theme& theme) { return theme.quickCss.empty(); });
         click(app, 101);
         require(IsWindowVisible(control(app, 400)) && !IsWindowVisible(control(app, 120)), "Background navigation should switch native controls");
         const auto bmp = workspace / L"native image fixture.bmp"; makeBmp(bmp);
@@ -203,13 +235,43 @@ int wmain(int argc, wchar_t** argv) {
         wait(app, [&] { const auto value = text(control(app, 700)); return IsWindowEnabled(control(app, 500)) && value.find(L"damaged") != std::wstring::npos; }, "Malformed startup image import did not show a decode error");
         save(app, model, [&](const Theme& theme) { return theme.wallpaperAsset == asset; });
         require(model.imageInfo(asset).width == 8, "Failed image upload must preserve the last good asset");
+        require(IsWindowVisible(control(app, 402)) && !IsWindowEnabled(control(app, 403)), "Paste or initial Undo state");
+        click(app, 305);
+        save(app, model, [](const Theme& t) { return t.framing.fit && t.framing.zoom == 1; });
+        click(app, 304);
+        send(control(app, 303), TBM_SETPOS, TRUE, 200);
+        send(app.window, WM_HSCROLL, MAKEWPARAM(TB_THUMBPOSITION, 0), reinterpret_cast<LPARAM>(control(app, 303)));
+        const auto px = [&](int value) { return MulDiv(value, GetDpiForWindow(app.window), 96); };
+        RECT clientBounds{};
+        GetClientRect(app.window, &clientBounds);
+        const int centerX = (clientBounds.right + px(198)) / 2;
+        send(app.window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(centerX, px(200)));
+        send(app.window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(centerX - px(50), px(220)));
+        send(app.window, WM_LBUTTONUP, 0, MAKELPARAM(centerX - px(50), px(220)));
+        save(app, model, [](const Theme& t) { return !t.framing.fit && t.framing.zoom == 2 && t.framing.x > 0.5 && t.framing.y < 0.5; });
+        const auto crop = model.load().framing;
+        click(app, 401);
+        require(!IsWindowEnabled(control(app, 303)), "Zoom should be disabled without a background");
+        require(IsWindowEnabled(control(app, 403)), "Background removal must be reversible");
+        click(app, 403);
+        wait(app, [&] { return IsWindowEnabled(control(app, 500)) && IsWindowEnabled(control(app, 401)) &&
+            !IsWindowEnabled(control(app, 403)); }, "Undo did not restore the last background");
+        save(app, model, [&](const Theme& t) { return t.wallpaperAsset == asset && t.framing.zoom == 2 && t.framing.x == crop.x && t.framing.y == crop.y; });
+        require(send(control(app, 303), TBM_GETPOS) == 200, "Undo restores zoom");
+        click(app, 306);
+        save(app, model, [](const Theme& t) { return t.framing.centeredFill(); });
         click(app, 401);
         save(app, model, [](const Theme& theme) { return theme.wallpaperAsset.empty(); });
 
         click(app, 102);
         require(IsWindowVisible(control(app, 810)) && !IsWindowVisible(control(app, 500)), "Plugins navigation should show its native page");
         click(app, 103);
-        require(IsWindowVisible(control(app, 603)) && !IsWindowVisible(control(app, 810)), "Client navigation should show native client controls");
+        require(IsWindowVisible(control(app, 605)) && !IsWindowVisible(control(app, 603)) && !IsWindowVisible(control(app, 810)), "Show Connect without raw paths");
+        require(text(control(app, 605)) == L"Connect Phoenix", "Client action should use plain language");
+        require(IsWindowVisible(control(app, 607)) && text(control(app, 607)) == L"Open Discord normally",
+                "Client page should offer a normal launch without opening Advanced");
+        click(app, 606);
+        require(IsWindowVisible(control(app, 603)) && IsWindowVisible(control(app, 602)), "Advanced should expose installation details");
         wait(app, [&] { return IsWindowEnabled(control(app, 600)) != FALSE; }, "Bounded client inventory did not finish");
         click(app, 100);
         require(IsWindowVisible(control(app, 120)) && !IsWindowVisible(control(app, 603)), "Appearance navigation should restore the theme editor");
@@ -235,6 +297,16 @@ int wmain(int argc, wchar_t** argv) {
         require(fs::is_directory(portableData), "Standalone first launch did not create its adjacent data folder");
         require(fs::canonical(portableData).parent_path() == fs::canonical(portableInstall), "Portable data escaped the owned physical install folder");
         Model portableModel(portableData);
+        require(IsWindowVisible(control(app, 810)) && IsWindowEnabled(control(app, 811)), "Opening Plugins directly must populate the page");
+        require(send(control(app, 810), LB_GETCOUNT) == 1, "The portable app must discover exactly one bundled plugin");
+        const auto bundled = portableData / L".local/bundled/oneko-js";
+        require(fs::is_regular_file(bundled / L"assets/oneko.gif") && fs::is_regular_file(bundled / L"assets/oneko-original.js"),
+                "Oneko assets must be installed on first launch");
+        click(app, 811);
+        require(text(control(app, 700)).find(L"Enabled Oneko") == 0, "Enable should start the packaged plugin");
+        click(app, 811);
+        require(text(control(app, 700)).find(L"Disabled Oneko") == 0, "Disable should stop the packaged plugin");
+        click(app, 100);
         wait(app, [&] { return IsWindowEnabled(control(app, 801)) != FALSE; }, "Standalone update settings did not initialize offline");
         require(send(control(app, 800), BM_GETCHECK) == BST_CHECKED, "The session-only offline flag must preserve the default automatic-update preference");
         click(app, 132);
@@ -244,6 +316,7 @@ int wmain(int argc, wchar_t** argv) {
         require(fs::is_regular_file(portableData / L".local" / L"theme.json"), "Portable Save did not publish data/.local/theme.json");
         close(app);
         launch(app, portableExecutable);
+        click(app, 100);
         require(text(control(app, 120)) == portableName, "Standalone restart did not retain the saved portable theme name");
         require(portableModel.load().colors == preset(2).colors, "Standalone restart did not retain the saved portable palette");
         noFalseReceipt(app);

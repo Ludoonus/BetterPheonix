@@ -75,7 +75,7 @@ int main(int argc, char** argv) {
     const int screenW = GetSystemMetrics(SM_CXSCREEN);
     const int screenH = GetSystemMetrics(SM_CYSCREEN);
     HWND client = CreateWindowExW(WS_EX_TOOLWINDOW, L"OnekoJsLiveClient", L"", WS_POPUP,
-        0, 0, screenW, screenH, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        -30000, -30000, screenW, screenH, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!client) { std::printf("FAIL: client window\n"); return 1; }
     // The overlay now tracks the client's visibility (BD/Vencord semantics:
     // the cat lives inside the client window), so the gate's client must be
@@ -126,6 +126,40 @@ int main(int argc, char** argv) {
     const auto cpuAfter = processCpuMs();
     const auto memSteady = workingSetKb();
 
+    auto active = [&host]() -> bp::compat::JsCompatRuntime* {
+        for (const auto& p : host.scan()) if (p.id == L"oneko-js" && p.running)
+            return static_cast<bp::compat::JsCompatRuntime*>(p.jsRuntime);
+        return nullptr;
+    };
+    auto* runtime = active();
+    if (!runtime || !runtime->overlayVisible() || !runtime->framesRendered()) {
+        std::printf("FAIL: enabled package did not present a sprite\n"); return 1;
+    }
+    const auto frameDir = workspace / L".local/native";
+    if (bp::fs::exists(frameDir / L"plugin-surface-oneko-js.json") ||
+        bp::fs::exists(frameDir / L"plugin-surface-oneko-js.bgra")) {
+        std::printf("FAIL: sprite used the disk channel\n"); return 1;
+    }
+    const auto ticks = runtime->tickCount();
+    ShowWindow(client, SW_HIDE);
+    runtime->tick();
+    if (runtime->tickCount() != ticks || runtime->overlayVisible()) {
+        std::printf("FAIL: hidden client kept rendering\n"); return 1;
+    }
+    ShowWindow(client, SW_SHOWNOACTIVATE);
+    runtime->tick();
+    if (runtime->tickCount() != ticks + 1 || !runtime->overlayVisible()) return 1;
+    const auto resources = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    for (int i = 0; i < 10; ++i) {
+        if (!host.setEnabled(L"oneko-js", false) || !host.setEnabled(L"oneko-js", true)) return 1;
+        runtime = active();
+        if (!runtime) return 1;
+        runtime->tick();
+        if (!runtime->overlayVisible() || runtime != active()) return 1;
+    }
+    if (GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) > resources + 1) {
+        std::printf("FAIL: sprite GDI resources grew after ten enable/disable cycles\n"); return 1;
+    }
     host.stop(L"oneko-js");
     const auto memAfterStop = workingSetKb();
     bool stoppedClean = false;

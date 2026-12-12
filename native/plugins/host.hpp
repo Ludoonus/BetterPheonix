@@ -23,6 +23,7 @@ struct PluginInfo {
     fs::path entryFile;      // DLL or original JS source
     std::wstring runtime;    // empty = native DLL; L"js" = shared compat runtime
     fs::path spriteFile;     // original sprite sheet for js plugins
+    bool available = false;  // valid, uniquely identified package
     bool enabled = false;    // persisted state
     bool running = false;    // this session
     std::wstring status;     // human-readable last outcome
@@ -49,6 +50,7 @@ public:
     // Stops one plugin by id; idempotent.
     void stop(const std::wstring& id);
     void startEnabled();
+    std::wstring stopTimedOut();
     void stopAll();
     // Resolves the visible native Phoenix window for overlay plugins.
     HWND clientWindow() const;

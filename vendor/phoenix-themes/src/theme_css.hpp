@@ -1,7 +1,10 @@
 #pragma once
+#include "framing.hpp"
 #include <cstdint>
 
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
@@ -53,6 +56,7 @@ struct Theme {
     std::string background_image; // raw path from url(...)
     bool has_background_opacity = false;
     float background_opacity = 0.35f; // 0.0..1.0
+    phoenix_wallpaper::Framing framing;
     bool has_panel_opacity = false;
     float panel_opacity = 0.78f; // 0.0..1.0
 

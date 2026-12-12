@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "core.hpp"
+#include "quick_css.hpp"
+#include <cstring>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <wincodec.h>
@@ -122,6 +124,68 @@ void testContract(const fs::path& fixture) {
         require(accepted == value.GetNamedBoolean(L"valid"), "Shared contract mismatch: " + name);
     }
 }
+void testQuickCss(const fs::path& root) {
+    const auto dir = root / L"quick-css";
+    fs::create_directory(dir);
+    Model model(dir);
+    Theme base = preset(1);
+    base.quickCss = R"(/* @name Sample */
+        :root { --primary: #abc; --background-primary: var(--primary); --accent: rgb(20, 80, 240); }
+        .irrelevant { --background-primary: #fff; }
+        :root { --text-normal: var(--absent, #ffeedd); }
+    )";
+    const auto result = quick_css::compile(base, base.quickCss);
+    require(result.mapped == 3 && result.skipped == 1, "CSS should report partial coverage");
+    require(result.theme.colors[2] == RGB(170,187,204) && result.theme.colors[4] == RGB(20,80,240) &&
+            result.theme.colors[6] == RGB(255,238,221) && result.theme.colors[1] == base.colors[1], "CSS variable resolution and inheritance");
+    model.save(base);
+    const auto cssPath = dir / L".local/native/themes/betterphoenix.theme.css";
+    const auto saved = read(cssPath);
+    const auto restored = model.load();
+    require(restored.colors == base.colors && restored.quickCss == base.quickCss, "Quick CSS should preserve the source and base palette");
+    require(saved.find("--bg-primary: #aabbcc") != std::string::npos, "Quick CSS must reach the renderer contract");
+    for (const auto* bad : {":root{--accent:#123", "}", ":root{--accent:var(--accent);}", "@import url('https://example.invalid');",
+                            ":root{--accent:#1234;}", ":root{--accent:rgba(1,2,3,0.5);}", ".foo{--accent:#fed;}"}) {
+        base.quickCss = bad;
+        rejects([&]{ model.save(base); }, "Unsupported CSS");
+        require(read(cssPath) == saved && model.load().quickCss == restored.quickCss, "Invalid CSS must preserve the last good revision");
+    }
+    base.quickCss.clear();
+    model.save(base);
+    require(model.load().quickCss.empty() && read(cssPath) != saved, "Removing CSS should restore the base theme");
+}
+
+void testDiscovery(const fs::path& root) {
+    const auto base = root / "installs";
+    require(discoverPhoenix(base, {}, {}).empty(), "Missing Phoenix should be empty");
+    wchar_t exe[MAX_PATH]{};
+    require(GetModuleFileNameW(nullptr, exe, MAX_PATH) != 0, "Missing test image");
+    auto fixture = [&](const wchar_t* channel, const wchar_t* version) {
+        const auto folder = base / channel / version;
+        write(folder / "discord-packaging.json", R"({"platform":"win","runtime_executable":"Discord.exe"})");
+        fs::copy_file(exe, folder / "Discord.exe");
+        return folder / "Discord.exe";
+    };
+    const auto old = fixture(L"Discord", L"phoenix-2.0.9");
+    const auto current = fixture(L"DiscordCanary", L"phoenix-2.0.10");
+    fixture(L"Discord", L"phoenix-2.0.11.installing");
+    fixture(L"Discord", L"app-99");
+    const auto electron = fixture(L"Discord", L"phoenix-2.0.12");
+    write(electron.parent_path() / "resources/app.asar", "Electron");
+    const auto damaged = fixture(L"Discord", L"phoenix-2.0.13");
+    write(damaged, "incomplete");
+    write(base / "Discord/phoenix-2.0.14/discord-packaging.json", "{}");
+    const auto all = discoverPhoenix(base, {}, {});
+    require(all.size() == 2 && all.front().executable == current, "Choose numeric version 10 over 9 and ignore incomplete installs");
+    require(discoverPhoenix(base, old, {}).front().executable == old, "Prefer a saved version when available");
+    auto running = current.wstring();
+    CharLowerBuffW(running.data(), static_cast<DWORD>(running.size()));
+    const auto active = discoverPhoenix(base, old, {running});
+    require(active.front().running && active.front().executable == current, "Prefer the running version");
+    fs::remove(old);
+    require(discoverPhoenix(base, old, {}).front().executable == current, "Recover after an update");
+}
+
 void testModel(const fs::path& root) {
     Model model(root);
     require(model.load().name == L"Ember", "Missing settings must load defaults");
@@ -129,6 +193,20 @@ void testModel(const fs::path& root) {
         auto theme = preset(index); auto parsed = parseTheme(serializeTheme(theme));
         require(parsed.colors == theme.colors && parsed.name == theme.name, "Preset JSON round trip failed");
     }
+    auto framed = preset(1);
+    require(framed.framing.centeredFill(), "Legacy placement defaults");
+    framed.framing = {true, 1.75, 0.25, 1};
+    model.save(framed);
+    const auto savedFrame = model.load().framing;
+    require(savedFrame.fit && savedFrame.zoom == 1.75 && savedFrame.x == 0.25 && savedFrame.y == 1, "Framing round trip");
+    const auto nativeFrame = json(root / L".local/native/config.json");
+    require(nativeFrame.GetNamedBoolean(L"wallpaper_fit") && nativeFrame.GetNamedNumber(L"wallpaper_zoom") == 1.75 &&
+        nativeFrame.GetNamedNumber(L"wallpaper_x") == 0.25 && nativeFrame.GetNamedNumber(L"wallpaper_y") == 1, "Renderer framing");
+    framed.framing.zoom = 4.01;
+    rejects([&] { model.save(framed); }, "Oversized zoom");
+    framed.framing.zoom = 1;
+    framed.framing.y = -0.01;
+    rejects([&] { model.save(framed); }, "Negative alignment");
     auto theme = preset(1); theme.name = L"夜の部屋 — Café"; theme.wallpaperOpacity = 0; theme.panelOpacity = 1; theme.radiusScale = 0;
     auto revision = model.save(theme);
     require(revision.size() == 36, "Save must create a revision UUID");
@@ -174,6 +252,7 @@ void testModel(const fs::path& root) {
     receipt(statusPath, wrongProcess);
     require(!model.nativeStatus().online, "Reused process identity must be rejected");
     write(statusPath, "not json"); require(!model.nativeStatus().online, "Corrupt status must be handled safely");
+    rejects([&] { model.openNormally(root / L"missing/Discord.exe"); }, "Unrecognized normal launch");
     rejects([&] { model.launchClient(root / L"missing/Discord.exe", true); }, "Missing native payload dry run");
 }
 void testImages(const fs::path& root) {
@@ -189,6 +268,21 @@ void testImages(const fs::path& root) {
     const auto reopened = Model(root).imageInfo(image.assetPath);
     require(reopened.displayName == image.displayName && reopened.sourceBytes == image.sourceBytes, "Image details must survive reopening");
     require(model.importImage(source).assetPath == image.assetPath, "Identical images should reuse one content-addressed asset");
+    const auto pasted = importPastedImage(root, std::vector<BYTE>(original.begin(), original.end()), false);
+    require(pasted.assetPath == image.assetPath && pasted.displayName == L"Pasted image", "Pasted PNG should use the normal importer");
+    BITMAPINFOHEADER dibHeader{};
+    dibHeader.biSize = sizeof(dibHeader); dibHeader.biWidth = 3; dibHeader.biHeight = -2;
+    dibHeader.biPlanes = 1; dibHeader.biBitCount = 24;
+    std::vector<BYTE> dib(sizeof(dibHeader) + 24, 0x88);
+    std::memcpy(dib.data(), &dibHeader, sizeof(dibHeader));
+    const auto bitmap = importPastedImage(root, dib, true);
+    require(bitmap.width == 3 && bitmap.height == 2 && bitmap.file.extension() == L".png", "Clipboard DIB conversion");
+    dib.pop_back();
+    rejects([&] { importPastedImage(root, dib, true); }, "Truncated DIB");
+    dibHeader.biWidth = 60000; dibHeader.biHeight = 60000;
+    std::memcpy(dib.data(), &dibHeader, sizeof(dibHeader));
+    rejects([&] { importPastedImage(root, dib, true); }, "Oversized DIB");
+    rejects([&] { importPastedImage(root, { 0, 1, 2 }, true); }, "Missing DIB header");
     const auto wideSource = inputs / L"wide.png"; makeImage(wideSource, 4200, 2);
     const auto resized = model.importImage(wideSource);
     require(resized.width == 4096 && resized.height >= 1 && resized.sourceWidth == 4200, "Image import must enforce the 4096-pixel derived edge limit");
@@ -239,7 +333,7 @@ int wmain(int argc, wchar_t** argv) {
         fs::create_directories(workspace); workspace = fs::canonical(workspace);
         testRoot = workspace / (L"native-core-" + unique()); fs::create_directory(testRoot);
         testContract(fs::path(argv[2]));
-        testModel(testRoot); testImages(testRoot);
+        testQuickCss(testRoot); testDiscovery(testRoot); testModel(testRoot); testImages(testRoot);
         std::cout << "PASS: Native desktop core: " << checks << " checks passed (shared theme contract, WIC images, persistence, receipts, portable export).\n";
         // This unique task-owned directory is the only recursive cleanup target.
         const auto physical = fs::canonical(testRoot);

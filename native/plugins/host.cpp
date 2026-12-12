@@ -2,6 +2,9 @@
 #include "host.hpp"
 #include "compat/js_compat.hpp"
 #include <fstream>
+#include <list>
+#include <algorithm>
+#include <charconv>
 #include <sstream>
 #include <cctype>
 #include <iterator>
@@ -103,7 +106,7 @@ bool readEnabled(const fs::path& dir) {
 
 struct PluginHost::Impl {
     fs::path workspace;
-    std::vector<PluginInfo> plugins;
+    std::list<PluginInfo> plugins;
 
     explicit Impl(fs::path ws) : workspace(std::move(ws)) {}
     fs::path root() const { return workspace / L"plugins"; }
@@ -119,10 +122,13 @@ PluginHost::PluginHost(fs::path workspace, HWND)
 PluginHost::~PluginHost() { stopAll(); delete impl_; }
 
 std::vector<PluginInfo> PluginHost::scan() {
-    std::vector<PluginInfo> previous;
-    previous.swap(impl_->plugins);
+    std::list<PluginInfo> discovered;
     std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(impl_->root(), ec)) {
+    std::vector<fs::directory_entry> entries;
+    for (const auto& entry : fs::directory_iterator(impl_->root(), ec)) entries.push_back(entry);
+    const auto builtin = impl_->workspace / L".local" / L"bundled" / L"oneko-js";
+    if (fs::is_regular_file(builtin / L"plugin.json", ec)) entries.emplace_back(builtin);
+    for (const auto& entry : entries) {
         if (!entry.is_directory()) continue;
         auto manifestPath = entry.path() / L"plugin.json";
         std::ifstream in(manifestPath);
@@ -142,49 +148,31 @@ std::vector<PluginInfo> PluginHost::scan() {
                 info.id = narrowToWide(jsonGetString(bdJson, "name"));
                 if (info.id.empty()) info.id = entry.path().filename().wstring();
                 info.name = info.id;
+                info.available = true;
                 info.runtime = L"js";
                 info.entryFile = bdEntry;
                 info.capabilities = BPH_CAP_OVERLAY;
                 info.status = info.enabled ? L"Ready to start" : L"Disabled";
-                impl_->plugins.push_back(info);
+                discovered.push_back(std::move(info));
                 continue;
             }
         }
         PluginInfo info;
         info.directory = entry.path();
         info.enabled = readEnabled(entry.path());
-        // Preserve runtime state across rescans so the UI reflects what is
-        // actually loaded in this session.
-        std::wstring manifestId;
-        {
-            std::stringstream peek;
-            if (in) { peek << in.rdbuf(); in.clear(); in.seekg(0); }
-            manifestId = narrowToWide(jsonGetString(peek.str(), "id"));
-        }
-        if (!manifestId.empty()) {
-            for (const auto& old : previous) {
-                if (old.id == manifestId) {
-                    info.running = old.running;
-                    info.module = old.module;
-                    info.entry = old.entry;
-                    info.exit = old.exit;
-                    info.hostCtx = old.hostCtx;
-                    info.host = old.host;
-                    info.jsRuntime = old.jsRuntime;
-                    break;
-                }
-            }
-        }
         if (!in) {
             info.name = entry.path().filename().wstring();
             info.status = L"No plugin.json manifest; skipped";
-            impl_->plugins.push_back(info);
+            discovered.push_back(std::move(info));
             continue;
         }
         std::stringstream buf;
         buf << in.rdbuf();
         const auto json = buf.str();
         info.id = narrowToWide(jsonGetString(json, "id"));
+        if (entry.path() == builtin && std::any_of(discovered.begin(), discovered.end(), [&](const auto& p) {
+                return _wcsicmp(p.id.c_str(), info.id.c_str()) == 0;
+            })) continue;
         info.name = narrowToWide(jsonGetString(json, "name"));
         info.version = narrowToWide(jsonGetString(json, "version"));
         std::string entryName = jsonGetString(json, "entry");
@@ -198,34 +186,75 @@ std::vector<PluginInfo> PluginHost::scan() {
         // Capability bits are decimal integers in the manifest.
         uint32_t caps = 0;
         if (const auto capPos = json.find("\"capabilities\""); capPos != std::string::npos) {
-            caps = static_cast<uint32_t>(std::stoul(json.substr(json.find(':', capPos) + 1)));
+            const auto colon = json.find(':', capPos);
+            const auto start = colon == std::string::npos ? colon : json.find_first_not_of(" \t\r\n", colon + 1);
+            if (start == std::string::npos ||
+                std::from_chars(json.data() + start, json.data() + json.size(), caps).ec != std::errc{})
+                caps = ~kKnownCapabilities;
         }
         info.capabilities = caps;
         std::wstring problem;
         if (info.id.empty()) problem = L"Manifest is missing an id";
         else if (caps & ~kKnownCapabilities) problem = L"Manifest requests unknown capabilities";
         else if (!fs::exists(info.entryFile)) problem = L"Entry DLL is missing";
+        info.available = problem.empty();
         if (!problem.empty()) {
             info.status = problem;
         } else {
             info.status = info.enabled ? L"Ready to start" : L"Disabled";
         }
-        impl_->plugins.push_back(info);
+        discovered.push_back(std::move(info));
     }
-    return impl_->plugins;
+    // Keep the original node alive. Both the DLL and HostCtx hold addresses
+    // inside it, and JS packages must retain their single runtime across scans.
+    for (auto& candidate : discovered) {
+        if (candidate.id.empty()) continue;
+        const auto duplicates = std::count_if(discovered.begin(), discovered.end(), [&](const auto& p) {
+            return _wcsicmp(p.id.c_str(), candidate.id.c_str()) == 0;
+        });
+        if (duplicates > 1) {
+            candidate.status = L"Duplicate plugin ID";
+            candidate.available = false;
+            candidate.enabled = false;
+        }
+    }
+    for (auto& old : impl_->plugins) {
+        if (!old.running) continue;
+        auto match = std::find_if(discovered.begin(), discovered.end(), [&](const auto& p) {
+            return p.available && p.id == old.id && p.entryFile == old.entryFile &&
+                p.runtime == old.runtime && p.version == old.version &&
+                p.spriteFile == old.spriteFile && p.capabilities == old.capabilities;
+        });
+        if (match == discovered.end()) stop(old.id);
+    }
+    std::list<PluginInfo> next;
+    while (!discovered.empty()) {
+        const auto& item = discovered.front();
+        auto old = std::find_if(impl_->plugins.begin(), impl_->plugins.end(), [&](const auto& p) {
+            return p.running && p.id == item.id;
+        });
+        if (old != impl_->plugins.end()) {
+            next.splice(next.end(), impl_->plugins, old);
+            discovered.pop_front();
+        } else {
+            next.splice(next.end(), discovered, discovered.begin());
+        }
+    }
+    impl_->plugins.swap(next);
+    return {impl_->plugins.begin(), impl_->plugins.end()};
 }
 
 bool PluginHost::start(const std::wstring& id) {
     auto* p = impl_->byId(id);
-    if (!p) return false;
+    if (!p || !p->available) return false;
     if (p->running) return true;
     if (p->runtime == L"js") {
         if (!fs::exists(p->entryFile) || (!p->spriteFile.empty() && !fs::exists(p->spriteFile))) { p->status = L"Plugin source or sprite is missing"; return false; }
         auto* runtime = new bp::compat::JsCompatRuntime(clientWindow(), p->spriteFile, p->entryFile);
         runtime->setClientWindowResolver([this] { return clientWindow(); });
-        // Compositor channel for the injected phoenix-themes.dll: the DLL reads
-        // these files and composites the plugin tree into the client's frame.
-        runtime->setSurfaceOutputDir(impl_->workspace / L".local" / L"native");
+        // Use one passive, in-memory layer per visual JS package. Discord's
+        // partial redraws cannot reliably retire a stale text row or sprite.
+        if (p->spriteFile.empty() && (p->capabilities & BPH_CAP_OVERLAY)) runtime->enableNativePanel();
         if (!runtime->start()) { p->status = runtime->error(); delete runtime; return false; }
         p->jsRuntime = runtime;
         p->running = true;
@@ -323,6 +352,17 @@ void PluginHost::stop(const std::wstring& id) {
     if (p->hostCtx) { delete static_cast<HostCtx*>(p->hostCtx); p->hostCtx = nullptr; }
 }
 
+std::wstring PluginHost::stopTimedOut() {
+    for (auto& plugin : impl_->plugins) {
+        const auto* runtime = static_cast<bp::compat::JsCompatRuntime*>(plugin.jsRuntime);
+        if (!runtime || !runtime->timedOut()) continue;
+        const bool saved = setEnabled(plugin.id, false);
+        if (!saved) stop(plugin.id);
+        return plugin.name + (saved ? L" took too long and was disabled." : L" timed out. Stopped for this session only.");
+    }
+    return {};
+}
+
 void PluginHost::startEnabled() {
     for (const auto& p : impl_->plugins) if (p.enabled) start(p.id);
 }
@@ -333,11 +373,22 @@ void PluginHost::stopAll() {
 
 bool PluginHost::setEnabled(const std::wstring& id, bool enabled) {
     auto* p = impl_->byId(id);
-    if (!p) return false;
-    p->enabled = enabled;
-    std::ofstream out(p->directory / L"state.json", std::ios::trunc);
+    if (!p || !p->available) return false;
+    const bool wasRunning = p->running;
+    if (enabled && !start(id)) return false;
+    const auto file = p->directory / L"state.json";
+    const auto tmp = p->directory / L"state.json.tmp";
+    std::ofstream out(tmp, std::ios::trunc);
     out << "{\"enabled\":" << (enabled ? "true" : "false") << "}\n";
-    if (enabled) start(id); else stop(id);
+    out.close();
+    if (!out || !MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        if (!wasRunning && enabled) stop(id);
+        std::error_code ec;
+        fs::remove(tmp, ec);
+        return false;
+    }
+    if (!enabled) stop(id);
+    p->enabled = enabled;
     return true;
 }
 

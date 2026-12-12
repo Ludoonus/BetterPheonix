@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "core.hpp"
+#include "client_refresh.hpp"
+#include "quick_css.hpp"
+#include <fstream>
 #include "updates.hpp"
 #include "../plugins/host.hpp"
 #include <commctrl.h>
@@ -28,9 +31,11 @@
 namespace {
 constexpr wchar_t kWindowClass[] = L"BetterPhoenix.Desktop";
 constexpr UINT kWorkerResult = WM_APP + 1;
+constexpr UINT kRefreshResult = WM_APP + 3;
 constexpr UINT kUpdateResult = WM_APP + 2;
 constexpr UINT_PTR kStatusTimer = 1;
 constexpr UINT_PTR kQuitTimer = 2;
+constexpr UINT_PTR kCssTimer = 3;
 constexpr COLORREF kBackground = RGB(31, 27, 34);
 constexpr COLORREF kSidebar = RGB(22, 19, 26);
 constexpr COLORREF kCard = RGB(38, 33, 42);
@@ -48,8 +53,14 @@ constexpr int kColorFirst = 200;
 constexpr int kRadius = 300;
 constexpr int kOpacity = 301;
 constexpr int kPanelOpacity = 302;
+constexpr int kZoom = 303;
+constexpr int kFill = 304;
+constexpr int kFit = 305;
+constexpr int kResetFrame = 306;
 constexpr int kChooseImage = 400;
 constexpr int kRemoveImage = 401;
+constexpr int kPasteImage = 402;
+constexpr int kUndoImage = 403;
 constexpr int kSave = 500;
 constexpr int kExport = 501;
 constexpr int kOpenFiles = 502;
@@ -60,6 +71,8 @@ constexpr int kClientList = 602;
 constexpr int kClientPath = 603;
 constexpr int kDryRun = 604;
 constexpr int kLaunch = 605;
+constexpr int kAdvancedClient = 606;
+constexpr int kNormal = 607;
 constexpr int kMessage = 700;
 constexpr int kConnection = 701;
 constexpr int kAutomaticUpdates = 800;
@@ -68,10 +81,11 @@ constexpr int kApplyUpdate = 802;
 constexpr int kUpdateStatus = 803;
 constexpr int kPluginList = 810;
 constexpr int kPluginToggle = 811;
+constexpr int kCss = 820, kImportCss = 821, kClearCss = 822;
 constexpr std::array<const wchar_t*, 8> kColorNames = {
     L"Server rail", L"Sidebar", L"Chat", L"Cards", L"Accent", L"Borders", L"Text", L"Muted text"
 };
-constexpr std::array<const wchar_t*, 5> kPageNames = { L"Appearance", L"Background", L"Plugins", L"Client", L"Updates" };
+constexpr std::array<const wchar_t*, 6> kPageNames = { L"Appearance", L"Background", L"Plugins", L"Client", L"Updates", L"Quick CSS" };
 
 struct Options {
     bp::fs::path workspace;
@@ -165,7 +179,8 @@ Options parseOptions() {
                 else if (page == L"plugins") result.page = 2;
                 else if (page == L"client") result.page = 3;
                 else if (page == L"updates") result.page = 4;
-                else throw std::runtime_error("Page must be appearance, background, plugins, client or updates.");
+                else if (page == L"quick-css") result.page = 5;
+                else throw std::runtime_error("Page must be appearance, background, plugins, client, updates or quick-css.");
             } else if (option == L"--quit-after-ms" && i + 1 < count) {
                 std::size_t consumed = 0;
                 const std::wstring value = values[++i];
@@ -251,6 +266,7 @@ struct Result {
     std::wstring message;
     std::wstring error;
     bool markChanged = true;
+    bool undoImage = false;
 };
 
 enum class UpdateKind { Inspect, Check, Preference, Apply };
@@ -260,49 +276,22 @@ enum class UpdateKind { Inspect, Check, Preference, Apply };
 HWND findClientWindowForPid(DWORD pid) {
     if (!pid) return nullptr;
     HWND found = nullptr;
-    struct Ctx { DWORD pid; HWND* found; } ctx{pid, &found};
+    struct Ctx { DWORD pid; HWND* found; long long area; } ctx{pid, &found, 0};
     EnumWindows([](HWND hwnd, LPARAM param) -> BOOL {
-        const auto* context = reinterpret_cast<const Ctx*>(param);
+        auto* context = reinterpret_cast<Ctx*>(param);
         DWORD windowPid = 0;
         GetWindowThreadProcessId(hwnd, &windowPid);
         if (windowPid != context->pid || !IsWindowVisible(hwnd)) return TRUE;
-        wchar_t title[256]{};
-        if (GetWindowTextW(hwnd, title, static_cast<int>(std::size(title))) <= 0) return TRUE;
-        *context->found = hwnd;
-        return FALSE;
+        RECT bounds{};
+        if (!GetWindow(hwnd, GW_OWNER) && GetClientRect(hwnd, &bounds)) {
+            const auto area = static_cast<long long>(bounds.right) * bounds.bottom;
+            if (area > context->area) { *context->found = hwnd; context->area = area; }
+        }
+        return TRUE;
     }, reinterpret_cast<LPARAM>(&ctx));
     return found;
 }
 
-// Fallback client discovery: the first visible top-level window owned by a
-// running Discord.exe, cached for two seconds (the resolver runs per tick).
-HWND findRunningDiscordWindow() {
-    static HWND cached = nullptr;
-    static unsigned long long lastScanMs = 0;
-    const unsigned long long nowMs = GetTickCount64();
-    if (nowMs - lastScanMs < 2000) return cached;
-    lastScanMs = nowMs;
-    cached = nullptr;
-    EnumWindows([](HWND hwnd, LPARAM param) -> BOOL {
-        auto* found = reinterpret_cast<HWND*>(param);
-        if (!IsWindowVisible(hwnd) || GetWindow(hwnd, GW_OWNER) != nullptr) return TRUE;
-        DWORD windowPid = 0;
-        GetWindowThreadProcessId(hwnd, &windowPid);
-        HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, windowPid);
-        if (!process) return TRUE;
-        wchar_t image[1024]{};
-        DWORD length = static_cast<DWORD>(std::size(image));
-        const BOOL named = QueryFullProcessImageNameW(process, 0, image, &length);
-        CloseHandle(process);
-        if (!named) return TRUE;
-        const std::wstring path = image;
-        const auto slash = path.find_last_of(L"\\/");
-        const std::wstring file = slash == std::wstring::npos ? path : path.substr(slash + 1);
-        if (_wcsicmp(file.c_str(), L"Discord.exe") == 0) { *found = hwnd; return FALSE; }
-        return TRUE;
-    }, reinterpret_cast<LPARAM>(&cached));
-    return cached;
-}
 struct UpdateResult {
     UpdateKind kind = UpdateKind::Inspect;
     bp::updates::Settings updateSettings;
@@ -317,20 +306,19 @@ struct UpdateResult {
 class App {
 public:
     App(bp::fs::path workspace, Options options) : workspace_(std::move(workspace)), model_(workspace_, physicalDirectory(executablePath().parent_path())), updates_(model_.root(), executablePath().parent_path(), BETTERPHOENIX_VERSION), plugins_(workspace_), options_(std::move(options)), page_(options_.importImage.empty() ? (options_.clientPath.empty() ? options_.page : 3) : 1) {
+        model_.prepareBundledPlugins();
         theme_ = model_.load();
         selectedClient_ = options_.clientPath;
-        // BD/Vencord bind to the running client: prefer the session pid, fall
-        // back to any visible Discord.exe top-level window so overlays stay
-        // inside the client even before a renderer session reports.
+        // Only bind to the Phoenix session identified by this workspace.
         plugins_.setClientWindowResolver([this]() -> HWND {
-            const HWND session = findClientWindowForPid(native_.pid);
-            return session ? session : findRunningDiscordWindow();
+            return native_.online ? findClientWindowForPid(native_.pid) : nullptr;
         });
         pluginList_ = plugins_.scan();
         plugins_.startEnabled();
     }
     ~App() {
         closing_.store(true);
+        if (refreshThread_.joinable()) refreshThread_.join();
         plugins_.stopAll();
         updates_.cancel();
         if (updateWorker_.joinable()) updateWorker_.join();
@@ -364,16 +352,31 @@ public:
         BOOL dark = TRUE; DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
         const COLORREF caption = kSidebar; DwmSetWindowAttribute(hwnd_, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
         const DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_ROUND; DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
-        ShowWindow(hwnd_, show); UpdateWindow(hwnd_);
         SetTimer(hwnd_, kStatusTimer, 1000, nullptr);
         if (options_.quitAfterMs) SetTimer(hwnd_, kQuitTimer, options_.quitAfterMs, nullptr);
         updateNativeStatus();
+        if (page_ == 2) refreshPlugins();
         if (!options_.importImage.empty()) importImage(options_.importImage);
         else if (!theme_.wallpaperAsset.empty()) loadCurrentImage();
-        if (page_ == 3 && selectedClient_.empty()) scanClients();
+        else if (selectedClient_.empty()) scanClients();
         maybeCheckUpdates();
+        ShowWindow(hwnd_, show); UpdateWindow(hwnd_);
         MSG message{};
         while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+            if (message.message == WM_KEYDOWN && canPan() && (GetKeyState(VK_CONTROL) & 0x8000) &&
+                message.wParam >= VK_LEFT && message.wParam <= VK_DOWN) {
+                const int step = scale(8);
+                pan(theme_.framing, step * ((message.wParam == VK_RIGHT) - (message.wParam == VK_LEFT)),
+                    step * ((message.wParam == VK_DOWN) - (message.wParam == VK_UP)));
+                continue;
+            }
+            if (message.message == WM_KEYDOWN && page_ == 1 && (GetKeyState(VK_CONTROL) & 0x8000) &&
+                (message.wParam == 'V' || message.wParam == 'Z')) {
+                if (!busy_ && !updateRestarting_ && !(message.lParam & (1LL << 30))) {
+                    if (message.wParam == 'V') importImage({}, true); else undoBackground();
+                }
+                continue;
+            }
             if (message.message == WM_KEYDOWN && message.wParam == VK_RETURN) {
                 const HWND focus = GetFocus(); wchar_t type[32]{}; GetClassNameW(focus, type, static_cast<int>(std::size(type)));
                 if (std::wstring(type) == L"Button") { SendMessageW(focus, BM_CLICK, 0, 0); continue; }
@@ -393,18 +396,24 @@ private:
     Options options_;
     bp::Theme theme_;
     bp::ImageInfo image_;
+    std::optional<std::wstring> undoAsset_;
+    phoenix_wallpaper::Framing undoFrame_, dragFrame_;
+    std::optional<POINT> dragStart_;
+    double previewAspect_ = 16.0 / 9.0;
     std::unique_ptr<Gdiplus::Image> preview_;
     std::vector<bp::ClientInfo> clients_;
     bp::fs::path selectedClient_;
     bp::NativeStatus native_;
     std::string pendingRevision_;
     std::wstring nativeFeedback_;
+    std::wstring cssSummary_;
     std::wstring message_ = L"Ready. Choose a theme and save when you are happy with it.";
     bool messageError_ = false;
     bool dirty_ = false;
     bool updating_ = false;
     bool busy_ = false;
     bool scanned_ = false;
+    bool advancedClient_ = false;
     bp::updates::Settings updateSettings_;
     std::optional<bp::updates::Pending> pendingUpdate_;
     bool updatesLoaded_ = false;
@@ -414,6 +423,9 @@ private:
     bool updateError_ = false;
     std::wstring updateMessage_ = L"Reading update settings...";
     std::atomic<bool> closing_{ false };
+    std::atomic<bool> refreshing_{false};
+    ULONGLONG refreshUntil_ = 0;
+    std::thread refreshThread_;
     std::thread worker_;
     std::thread updateWorker_;
     HWND hwnd_ = nullptr;
@@ -477,14 +489,20 @@ private:
         button(L"Ember", kPresetFirst); button(L"Midnight", kPresetFirst + 1); button(L"Moss", kPresetFirst + 2);
         for (unsigned i = 0; i < kColorNames.size(); ++i) button(kColorNames[i], kColorFirst + static_cast<int>(i));
         slider(L"Corner scale", kRadius, 200); slider(L"Background opacity", kOpacity, 100); slider(L"Panel opacity", kPanelOpacity, 100);
+        button(L"Fill", kFill); button(L"Fit", kFit);
+        slider(L"Zoom", kZoom, 400);
+        SendMessageW(control(kZoom), TBM_SETRANGEMIN, TRUE, 100);
+        button(L"Reset crop", kResetFrame);
         button(L"Choose image...", kChooseImage); button(L"Remove", kRemoveImage);
+        button(L"Paste image", kPasteImage); button(L"Undo", kUndoImage);
         button(L"Save and apply", kSave); button(L"Export theme", kExport);
         button(L"Open files", kOpenFiles); button(L"View plugin platform", kOpenPlan);
-        button(L"Scan installations", kScan); button(L"Browse...", kBrowseClient);
+        button(L"Find again", kScan); button(L"Advanced", kAdvancedClient); button(L"Browse...", kBrowseClient);
         add(L"LISTBOX", L"Installed Discord clients", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_HSCROLL, kClientList, WS_EX_CLIENTEDGE);
         add(L"EDIT", L"", ES_AUTOHSCROLL | ES_READONLY, kClientPath, WS_EX_CLIENTEDGE);
         SetWindowTextW(control(kClientPath), selectedClient_.c_str());
-        button(L"Validate files", kDryRun); button(L"Launch Phoenix", kLaunch);
+        button(L"Check files", kDryRun); button(L"Connect Phoenix", kLaunch);
+        button(L"Open Discord normally", kNormal);
         add(L"BUTTON", L"Check for updates automatically", BS_AUTOCHECKBOX, kAutomaticUpdates);
         button(L"Check now", kCheckUpdates); button(L"Restart to update", kApplyUpdate);
         HWND updateStatus = add(L"STATIC", updateMessage_.c_str(), SS_LEFT | SS_NOPREFIX, kUpdateStatus);
@@ -493,12 +511,24 @@ private:
         button(L"Enable / Disable", kPluginToggle);
         SendMessageW(control(kAutomaticUpdates), BM_SETCHECK, BST_CHECKED, 0);
         HWND status = add(L"STATIC", message_.c_str(), SS_LEFT | SS_NOPREFIX, kMessage);
-        HWND connection = add(L"STATIC", L"Renderer offline", SS_RIGHT | SS_NOPREFIX, kConnection);
+        HWND connection = add(L"STATIC", L"Not connected", SS_RIGHT | SS_NOPREFIX, kConnection);
         SetWindowLongPtrW(status, GWL_STYLE, GetWindowLongPtrW(status, GWL_STYLE) & ~WS_TABSTOP);
         SetWindowLongPtrW(connection, GWL_STYLE, GetWindowLongPtrW(connection, GWL_STYLE) & ~WS_TABSTOP);
+        add(L"EDIT", L"", ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL, kCss, WS_EX_CLIENTEDGE);
+        SendMessageW(control(kCss), EM_SETLIMITTEXT, 512 * 1024, 0);
+        SetWindowTextW(control(kCss), bp::wide(theme_.quickCss).c_str());
+        button(L"Import CSS...", kImportCss);
+        button(L"Clear CSS", kClearCss);
         refreshFonts(); syncControls(); DragAcceptFiles(hwnd_, TRUE);
+        showCssSummary();
+    }
+    void syncFrame() {
+        SendMessageW(control(kZoom), TBM_SETPOS, TRUE, static_cast<LPARAM>(std::lround(theme_.framing.zoom * 100)));
+        InvalidateRect(control(kFill), nullptr, FALSE);
+        InvalidateRect(control(kFit), nullptr, FALSE);
     }
     void syncControls() {
+        syncFrame();
         updating_ = true;
         SetWindowTextW(control(kThemeName), theme_.name.c_str());
         SendMessageW(control(kRadius), TBM_SETPOS, TRUE, static_cast<LPARAM>(std::lround(theme_.radiusScale * 100)));
@@ -516,24 +546,36 @@ private:
         move(kConnection, width_ - 230, 41, 198, 22); show(kConnection, true);
         move(kMessage, left, height_ - 65, std::max(250, content - 312), 48); show(kMessage, true);
         move(kExport, width_ - 304, height_ - 60, 122, 36); show(kExport, page_ < 2);
-        move(kSave, width_ - 170, height_ - 60, 138, 36); show(kSave, page_ < 2);
+        move(kSave, width_ - 170, height_ - 60, 138, 36); show(kSave, page_ < 2 || page_ == 5);
+        move(kImportCss, left, 120, 150, 36); show(kImportCss, page_ == 5);
+        move(kClearCss, left + 162, 120, 120, 36); show(kClearCss, page_ == 5);
+        move(kCss, left, 176, content, height_ - 355); show(kCss, page_ == 5);
         move(kThemeName, left, 128, 246, 34); show(kThemeName, page_ == 0);
         const int presetLeft = left + 274, presetWidth = std::max(90, (content - 274 - 16) / 3);
         for (int i = 0; i < 3; ++i) { move(kPresetFirst + i, presetLeft + i * (presetWidth + 8), 128, presetWidth, 34); show(kPresetFirst + i, page_ == 0); }
         const int colorWidth = (content - 40 - 36) / 4;
         for (int i = 0; i < 8; ++i) { move(kColorFirst + i, left + 20 + (i % 4) * (colorWidth + 12), 230 + (i / 4) * 82, colorWidth, 66); show(kColorFirst + i, page_ == 0); }
         move(kRadius, left + 16, 487, content - 110, 34); show(kRadius, page_ == 0);
+        move(kFill, left, 376, 65, 34); show(kFill, page_ == 1);
+        move(kFit, left + 72, 376, 65, 34); show(kFit, page_ == 1);
+        move(kZoom, left + 214, 378, content - 405, 30); show(kZoom, page_ == 1);
+        move(kResetFrame, left + content - 112, 376, 112, 34); show(kResetFrame, page_ == 1);
         move(kChooseImage, left, 428, 154, 36); show(kChooseImage, page_ == 1);
-        move(kRemoveImage, left + 166, 428, 102, 36); show(kRemoveImage, page_ == 1);
+        move(kPasteImage, left + 166, 428, 130, 36); show(kPasteImage, page_ == 1);
+        move(kRemoveImage, left + 308, 428, 102, 36); show(kRemoveImage, page_ == 1);
+        move(kUndoImage, left + content - 92, 428, 92, 36); show(kUndoImage, page_ == 1);
         move(kOpacity, left + 8, 507, content - 108, 30); show(kOpacity, page_ == 1);
         move(kPanelOpacity, left + 8, 574, content - 108, 30); show(kPanelOpacity, page_ == 1);
         move(kOpenPlan, left, 461, 146, 36); show(kOpenPlan, false);
-        move(kClientPath, left + 18, 164, content - 154, 34); show(kClientPath, page_ == 3);
-        move(kBrowseClient, left + content - 124, 164, 106, 34); show(kBrowseClient, page_ == 3);
-        move(kScan, left + 18, 216, 172, 34); show(kScan, page_ == 3);
-        move(kClientList, left, 310, content, 184); show(kClientList, page_ == 3);
-        move(kDryRun, left, 544, 146, 38); show(kDryRun, page_ == 3);
-        move(kLaunch, left + 158, 544, 164, 38); show(kLaunch, page_ == 3);
+        const bool details = page_ == 3 && advancedClient_;
+        move(kLaunch, left + 20, 232, 178, 40); show(kLaunch, page_ == 3);
+        move(kNormal, left + 210, 232, 205, 40); show(kNormal, page_ == 3);
+        move(kScan, left + content - 130, 311, 130, 34); show(kScan, page_ == 3);
+        move(kAdvancedClient, left + content - 156, 232, 136, 40); show(kAdvancedClient, page_ == 3);
+        move(kClientList, left, 350, content, 102); show(kClientList, details);
+        move(kClientPath, left, 493, content - 124, 34); show(kClientPath, details);
+        move(kBrowseClient, left + content - 112, 493, 112, 34); show(kBrowseClient, details);
+        move(kDryRun, left, 548, 146, 38); show(kDryRun, details);
         move(kAutomaticUpdates, left + 20, 197, content - 40, 30); show(kAutomaticUpdates, page_ == 4);
         move(kCheckUpdates, left + 20, 254, 126, 38); show(kCheckUpdates, page_ == 4);
         move(kApplyUpdate, left + 20, 470, 170, 38); show(kApplyUpdate, page_ == 4);
@@ -547,8 +589,10 @@ private:
             const int id = GetDlgCtrlID(child);
             const bool permanent = (id >= kNavFirst && id < kNavFirst + static_cast<int>(kPageNames.size())) || id == kOpenFiles || id == kMessage || id == kConnection;
             bool enabled = !busy_ || permanent;
+            if (id >= kZoom && id <= kResetFrame && !preview_) enabled = false;
             if (id == kRemoveImage && theme_.wallpaperAsset.empty()) enabled = false;
-            if ((id == kDryRun || id == kLaunch) && selectedClient_.empty()) enabled = false;
+            if (id == kUndoImage && !undoAsset_) enabled = false;
+            if ((id == kDryRun || id == kLaunch || id == kNormal) && selectedClient_.empty()) enabled = false;
             if (id == kAutomaticUpdates || id == kCheckUpdates) enabled = !updateBusy_ && updatesLoaded_;
             if (id == kApplyUpdate) enabled = !updateBusy_ && !busy_ && updatesLoaded_ && pendingUpdate_.has_value() && !dirty_;
             if (id == kUpdateStatus) enabled = true;
@@ -565,33 +609,77 @@ private:
     std::wstring nativeFeedbackKey() const {
         return native_.phase + L"|" + bp::wide(native_.reportedRevision) + (native_.online ? L"|online" : L"|offline") + (native_.presented ? L"|presented" : L"|pending");
     }
+    void refreshSavedPanels() {
+        if (!refreshUntil_ || GetTickCount64() > refreshUntil_ || pendingRevision_.empty()) return;
+        for (const auto& client : clients_) {
+            if (!bp::refresh::eligible(native_.online, native_.phase, pendingRevision_,
+                                      native_.requestedRevision, native_.reportedRevision, client.version) ||
+                !bp::refresh::matches(native_.pid, native_.processCreationTime, client.executable.native())) continue;
+            refreshUntil_ = 0;
+            const auto window = findClientWindowForPid(native_.pid);
+            if (!window || refreshing_.exchange(true)) return;
+            if (refreshThread_.joinable()) refreshThread_.join();
+            try {
+                refreshThread_ = std::thread([this, window, pid = native_.pid] {
+                    const bool refreshed = bp::refresh::redraw(window, pid);
+                    if (!closing_) PostMessageW(hwnd_, kRefreshResult, refreshed, 0);
+                    refreshing_ = false;
+                });
+            } catch (...) {
+                refreshing_ = false;
+                setMessage(L"Saved. Resize Phoenix to refresh the colors.");
+            }
+            return;
+        }
+    }
+    void updatePreviewAspect() {
+        if (page_ != 1 || dragStart_ || !native_.online) return;
+        const auto client = findClientWindowForPid(native_.pid);
+        RECT bounds{};
+        if (!client || IsIconic(client) || !GetClientRect(client, &bounds) || bounds.right <= 0 || bounds.bottom <= 0) return;
+        const double ratio = static_cast<double>(bounds.right) / bounds.bottom;
+        if (ratio != previewAspect_) { previewAspect_ = ratio; invalidate(); }
+    }
     void updateNativeStatus() {
+        const auto oldFeedback = nativeFeedbackKey();
+        const auto oldMessage = native_.message;
         try { native_ = model_.nativeStatus(); }
         catch (const std::exception& error) { native_ = {}; native_.message = bp::wide(error.what()); }
-        std::wstring state = L"Renderer offline";
-        if (native_.online) state = native_.presented ? L"Native theme presented" : L"Renderer connected";
+        updatePreviewAspect();
+        std::wstring state = L"Not connected";
+        if (native_.online) state = L"Connected";
         const bool failed = native_.phase == L"error" || native_.phase == L"failed" || native_.phase == L"rejected";
-        if (native_.online && failed) state = L"Native apply failed";
-        SetWindowTextW(control(kConnection), state.c_str());
+        if (native_.online && failed) state = L"Theme unavailable";
         const std::wstring feedback = nativeFeedbackKey();
+        if (feedback != oldFeedback || oldMessage != native_.message) {
+            SetWindowTextW(control(kConnection), state.c_str());
+            if (page_ == 3) invalidate();
+        }
         if (!pendingRevision_.empty() && !busy_ && feedback != nativeFeedback_) {
             nativeFeedback_ = feedback;
+            refreshSavedPanels();
             if (native_.online && native_.reportedRevision == pendingRevision_) {
-                if (native_.presented) { pendingRevision_.clear(); setMessage(dirty_ ? L"The saved revision was applied. Your newer changes are still unsaved." : L"Applied: the native renderer presented this theme revision."); }
+                if (native_.presented || native_.phase == L"resources-ready") {
+                    pendingRevision_.clear();
+                    setMessage(dirty_ ? L"Newer changes are still unsaved." : L"Theme loaded. If the old colors remain, resize Phoenix once.");
+                }
                 else if (failed) { pendingRevision_.clear(); setMessage(native_.message, true); }
-                else if (!dirty_) setMessage(L"Saved. Native resources are loading; waiting for presentation.");
-            } else if (!native_.online && !dirty_) setMessage(L"Saved locally. Launch Phoenix with the compatible renderer to apply it.");
+                else if (!dirty_) setMessage(L"Saved. Waiting for Phoenix to display the change.");
+            } else if (!native_.online && !dirty_) setMessage(L"Theme saved. Open Client and choose Connect Phoenix.");
         }
-        invalidate();
     }
     void startJob(ResultKind kind, const wchar_t* message, std::function<void(Result&)> work) {
         if (updateRestarting_) return;
         if (busy_) { setMessage(L"The current operation is finishing. Please try this action again in a moment."); return; }
         if (worker_.joinable()) worker_.join();
         busy_ = true; refreshEnabled(); setMessage(message);
-        worker_ = std::thread([this, kind, work = std::move(work)] {
+        const bool discover = kind == ResultKind::Image && !scanned_ && selectedClient_.empty();
+        worker_ = std::thread([this, kind, discover, work = std::move(work)] {
             const HRESULT initialized = RoInitialize(RO_INIT_SINGLETHREADED);
             auto result = std::make_unique<Result>(); result->kind = kind;
+            if (discover) {
+                try { result->clients = model_.inspectClients(); } catch (...) {}
+            }
             try { work(*result); }
             catch (const std::exception& error) { result->error = bp::wide(error.what()); }
             catch (...) { result->error = L"The operation failed unexpectedly. The previous theme was kept."; }
@@ -610,6 +698,9 @@ private:
     void complete(std::unique_ptr<Result> result) {
         if (worker_.joinable()) worker_.join();
         busy_ = false;
+        if (result->kind == ResultKind::Launch) refreshUntil_ = 0;
+        if (result->kind == ResultKind::Image && !scanned_ && selectedClient_.empty())
+            acceptClients(std::move(result->clients));
         if (!result->error.empty()) {
             if (result->kind == ResultKind::Image && !preview_ && !result->fallbackImage.file.empty()) {
                 try { setPreview(std::move(result->fallbackImage)); }
@@ -624,28 +715,29 @@ private:
         try {
             switch (result->kind) {
             case ResultKind::Image:
-                setPreview(std::move(result->image)); theme_.wallpaperAsset = image_.assetPath;
+                setPreview(std::move(result->image));
+                if (result->undoImage) {
+                    theme_.framing = undoFrame_;
+                    undoAsset_.reset();
+                } else if (result->markChanged && theme_.wallpaperAsset != image_.assetPath) {
+                    undoAsset_ = theme_.wallpaperAsset;
+                    undoFrame_ = theme_.framing;
+                    theme_.framing = {};
+                }
+                syncFrame();
+                theme_.wallpaperAsset = image_.assetPath;
                 if (result->markChanged) { changed(); setMessage(L"Image ready: " + image_.displayName + L". Save to apply this background."); }
                 else setMessage(L"Saved background loaded.");
                 break;
             case ResultKind::Scan:
-                clients_ = std::move(result->clients); scanned_ = true;
-                SendMessageW(control(kClientList), LB_RESETCONTENT, 0, 0);
-                for (const auto& client : clients_) {
-                    const std::wstring item = L"[" + client.kind + L"]  " + client.executable.wstring();
-                    SendMessageW(control(kClientList), LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item.c_str()));
-                }
-                SendMessageW(control(kClientList), LB_SETHORIZONTALEXTENT, scale(1400), 0);
-                for (std::size_t i = 0; i < clients_.size(); ++i) {
-                    if (clients_[i].kind == L"native-candidate" && clients_[i].x64) {
-                        SendMessageW(control(kClientList), LB_SETCURSEL, static_cast<WPARAM>(i), 0);
-                        selectedClient_ = clients_[i].executable; SetWindowTextW(control(kClientPath), selectedClient_.c_str()); break;
-                    }
-                }
-                setMessage(clients_.empty() ? L"No client executable found in the standard folders. Browse to an installed native Phoenix executable." : L"Scan complete. Select a native candidate and validate its files before launch."); break;
+                acceptClients(std::move(result->clients));
+                if (page_ == 3) setMessage(clients_.empty() ? L"Could not find an installed copy of Phoenix." : L"Phoenix is ready to connect.");
+                else setMessage(dirty_ ? L"Unsaved changes." : L"");
+                break;
             case ResultKind::Save:
                 theme_ = result->savedTheme; dirty_ = false; pendingRevision_ = result->revision; nativeFeedback_.clear();
-                setMessage(L"Saved locally. Waiting for the native renderer."); updateNativeStatus(); break;
+                refreshUntil_ = GetTickCount64() + 5000;
+                setMessage(L"Saved. Waiting for Phoenix."); updateNativeStatus(); break;
             case ResultKind::Export:
                 setMessage(L"Exported to " + result->output.wstring()); break;
             case ResultKind::Launch:
@@ -780,10 +872,34 @@ private:
         const std::wstring asset = theme_.wallpaperAsset;
         startJob(ResultKind::Image, L"Loading the saved background...", [this, asset](Result& result) { result.image = model_.imageInfo(asset); result.markChanged = false; });
     }
-    void importImage(const bp::fs::path& source) {
+    void removeBackground() {
+        undoAsset_ = theme_.wallpaperAsset;
+        undoFrame_ = theme_.framing;
+        theme_.framing = {};
+        syncFrame();
+        theme_.wallpaperAsset.clear();
+        image_ = {};
+        preview_.reset();
+        changed();
+        setMessage(L"Background removed. Save to apply or undo to restore it.");
+    }
+    void undoBackground() {
+        if (!undoAsset_ || busy_ || updateRestarting_) return;
+        if (undoAsset_->empty()) {
+            removeBackground();
+            undoAsset_.reset();
+            refreshEnabled();
+            return;
+        }
+        startJob(ResultKind::Image, L"Restoring your background...", [this, asset = *undoAsset_](Result& result) {
+            result.image = model_.imageInfo(asset);
+            result.undoImage = true;
+        });
+    }
+    void importImage(const bp::fs::path& source, bool paste = false) {
         const std::wstring fallbackAsset = theme_.wallpaperAsset;
-        startJob(ResultKind::Image, L"Decoding and preparing your image...", [this, source, fallbackAsset](Result& result) {
-            try { result.image = model_.importImage(source); }
+        startJob(ResultKind::Image, L"Decoding and preparing your image...", [this, source, fallbackAsset, paste](Result& result) {
+            try { result.image = paste ? model_.pasteImage() : model_.importImage(source); }
             catch (...) {
                 if (!fallbackAsset.empty()) {
                     try { result.fallbackImage = model_.imageInfo(fallbackAsset); }
@@ -803,6 +919,70 @@ private:
         if (GetOpenFileNameW(&picker)) importImage(filename);
         else if (CommDlgExtendedError()) setMessage(L"Windows could not open the image picker. You can also drop an image onto this window.", true);
     }
+    bool readCssEditor() {
+        // Multiline EDIT controls do not send EN_CHANGE for WM_SETTEXT.
+        const auto edit = control(kCss);
+        const int length = GetWindowTextLengthW(edit);
+        std::wstring value(static_cast<size_t>(length) + 1, L'\0');
+        value.resize(GetWindowTextW(edit, value.data(), length + 1));
+        try {
+            auto source = bp::utf8(value);
+            if (theme_.quickCss != source) {
+                theme_.quickCss = std::move(source);
+                changed();
+                SetTimer(hwnd_, kCssTimer, 250, nullptr);
+            }
+            return true;
+        } catch (const std::exception& error) {
+            setMessage(bp::wide(error.what()), true);
+            return false;
+        }
+    }
+    void showCssSummary() {
+        try {
+            const auto result = bp::quick_css::compile(theme_, theme_.quickCss);
+            cssSummary_ = result.mapped ? std::to_wstring(result.mapped) + L" of 8 colors overridden." : L"Using your Appearance colors.";
+            if (result.skipped) cssSummary_ += L"  " + bp::wide(result.firstGap) + L".";
+        } catch (const std::exception& error) {
+            cssSummary_ = bp::wide(error.what());
+        }
+        invalidate();
+    }
+    void loadCss(bp::fs::path file = {}) {
+        if (file.empty()) {
+            wchar_t filename[32768]{};
+            OPENFILENAMEW picker{}; picker.lStructSize = sizeof(picker); picker.hwndOwner = hwnd_;
+            picker.lpstrFilter = L"CSS themes\0*.css\0\0"; picker.lpstrFile = filename;
+            picker.nMaxFile = static_cast<DWORD>(std::size(filename));
+            picker.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+            if (!GetOpenFileNameW(&picker)) return;
+            file = filename;
+        }
+        try {
+            if (!bp::fs::is_regular_file(file) || bp::fs::file_size(file) > 512 * 1024)
+                throw std::runtime_error("Choose a local CSS file up to 512 KiB.");
+            std::ifstream input(file, std::ios::binary);
+            if (!input) throw std::runtime_error("Could not open the theme file.");
+            const std::string source((std::istreambuf_iterator<char>(input)), {});
+            bp::quick_css::compile(theme_, source);
+            auto value = bp::wide(source);
+            if (!value.empty() && value.front() == 0xfeff) value.erase(0, 1);
+            std::wstring editor;
+            for (wchar_t c : value) {
+                if (c == L'\n' && !editor.empty() && editor.back() != L'\r') editor += L'\r';
+                editor += c;
+            }
+            if (bp::utf8(editor).size() > 512 * 1024)
+                throw std::runtime_error("The imported CSS is too large for the editor.");
+            if (!theme_.quickCss.empty() && MessageBoxW(hwnd_, L"Replace the current CSS in the editor? Your saved theme stays unchanged until you save.",
+                    L"Import CSS", MB_YESNO | MB_DEFBUTTON2) != IDYES) return;
+            page_ = 5;
+            layout();
+            SetWindowTextW(control(kCss), editor.c_str());
+            if (!readCssEditor()) return;
+            setMessage(L"CSS imported. Review the colors, then save.");
+        } catch (const std::exception& error) { setMessage(bp::wide(error.what()), true); }
+    }
     void browseClient() {
         wchar_t filename[32768]{};
         OPENFILENAMEW picker{}; picker.lStructSize = sizeof(picker); picker.hwndOwner = hwnd_;
@@ -811,10 +991,27 @@ private:
         picker.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
         if (GetOpenFileNameW(&picker)) {
             selectedClient_ = filename; SetWindowTextW(control(kClientPath), filename);
-            setMessage(L"Executable selected. Validate its files before launching."); refreshEnabled();
+            setMessage(L"Location selected. Choose Connect Phoenix to continue."); refreshEnabled();
         } else if (CommDlgExtendedError()) setMessage(L"Windows could not open the executable picker.", true);
     }
-    void scanClients() { startJob(ResultKind::Scan, L"Scanning the standard installation folders...", [this](Result& result) { result.clients = model_.inspectClients(); }); }
+    void acceptClients(std::vector<bp::ClientInfo> found) {
+        clients_ = std::move(found);
+        scanned_ = true;
+        selectedClient_.clear();
+        SendMessageW(control(kClientList), LB_RESETCONTENT, 0, 0);
+        for (const auto& client : clients_) {
+            const std::wstring item = client.channel + L"   " + client.version + (client.running ? L"   (open)" : L"");
+            SendMessageW(control(kClientList), LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item.c_str()));
+        }
+        if (!clients_.empty()) {
+            SendMessageW(control(kClientList), LB_SETCURSEL, 0, 0);
+            selectedClient_ = clients_.front().executable;
+        }
+        SetWindowTextW(control(kClientPath), selectedClient_.c_str());
+    }
+    void scanClients() {
+        startJob(ResultKind::Scan, L"Looking for Phoenix...", [this](Result& result) { result.clients = model_.inspectClients(); });
+    }
     void refreshPlugins() {
         pluginList_ = plugins_.scan();
         SendMessageW(control(kPluginList), LB_RESETCONTENT, 0, 0);
@@ -834,28 +1031,34 @@ private:
             return;
         }
         auto& plugin = pluginList_[static_cast<std::size_t>(selected)];
-        plugins_.setEnabled(plugin.id, !plugin.enabled);
-        setMessage(plugin.enabled ? L"Enabled " + plugin.name + L"." : L"Disabled " + plugin.name + L".");
+        const bool enable = !plugin.enabled;
+        if (plugins_.setEnabled(plugin.id, enable))
+            setMessage((enable ? L"Enabled " : L"Disabled ") + plugin.name + L".");
+        else
+            setMessage(L"Couldn't change " + plugin.name + L". Check its files and settings.", true);
         refreshPlugins();
     }
     void save() {
+        if (!readCssEditor()) return;
         wchar_t value[161]{}; GetWindowTextW(control(kThemeName), value, static_cast<int>(std::size(value)));
         theme_.name = value;
         const auto snapshot = theme_;
         startJob(ResultKind::Save, L"Saving your theme...", [this, snapshot](Result& result) { result.revision = model_.save(snapshot); result.savedTheme = snapshot; });
     }
     void exportTheme() {
+        if (!readCssEditor()) return;
         const auto snapshot = theme_;
         startJob(ResultKind::Export, L"Preparing the native theme bundle...", [this, snapshot](Result& result) { result.output = model_.exportTheme(snapshot); });
     }
     void launch(bool dryRun) {
+        if (!readCssEditor()) return;
         if (selectedClient_.empty()) { setMessage(L"Choose a native Phoenix executable first.", true); return; }
         const auto executable = selectedClient_;
         const auto snapshot = theme_;
         startJob(ResultKind::Launch, dryRun ? L"Validating the selected files..." : L"Starting the selected Phoenix client...", [this, executable, snapshot, dryRun](Result& result) {
             if (!dryRun) { result.revision = model_.save(snapshot); result.savedTheme = snapshot; }
             model_.launchClient(executable, dryRun);
-            result.message = dryRun ? L"File validation passed. No Discord process was started or modified." : L"Launch requested. Waiting for the renderer to report its session.";
+            result.message = dryRun ? L"File validation passed. No Discord process was started or modified." : L"Waiting for Phoenix to connect...";
         });
     }
     void open(const bp::fs::path& file) {
@@ -871,11 +1074,13 @@ private:
     void command(int id, int notification) {
         if (id >= kNavFirst && id < kNavFirst + static_cast<int>(kPageNames.size())) {
             page_ = static_cast<unsigned>(id - kNavFirst); layout();
+            if (page_ == 1) updatePreviewAspect();
             if (page_ == 3 && selectedClient_.empty() && !scanned_ && !busy_) scanClients();
             if (page_ == 2) refreshPlugins();
             return;
         }
         if (updateRestarting_ && id != kOpenFiles) return;
+        if (id == kCss && notification == EN_CHANGE && !updating_) { readCssEditor(); return; }
         if (id == kThemeName && notification == EN_CHANGE && !updating_) {
             wchar_t value[161]{}; GetWindowTextW(control(kThemeName), value, static_cast<int>(std::size(value))); theme_.name = value; changed(); return;
         }
@@ -889,16 +1094,32 @@ private:
         }
         if (notification != BN_CLICKED) return;
         if (id >= kPresetFirst && id < kPresetFirst + 3) {
+            const auto overrides = theme_.quickCss;
+            const auto framing = theme_.framing;
             const auto wallpaper = theme_.wallpaperAsset;
             const double opacity = theme_.wallpaperOpacity, panelOpacity = theme_.panelOpacity;
-            theme_ = bp::preset(static_cast<unsigned>(id - kPresetFirst)); theme_.wallpaperAsset = wallpaper;
+            theme_ = bp::preset(static_cast<unsigned>(id - kPresetFirst)); theme_.wallpaperAsset = wallpaper; theme_.quickCss = overrides;
+            theme_.framing = framing;
             theme_.wallpaperOpacity = opacity; theme_.panelOpacity = panelOpacity; syncControls(); changed(); return;
         }
         if (id >= kColorFirst && id < kColorFirst + 8) { chooseColor(static_cast<unsigned>(id - kColorFirst)); return; }
         switch (id) {
+        case kFit:
+        case kFill:
+        case kResetFrame:
+            if (!busy_ && preview_) {
+                theme_.framing = {};
+                theme_.framing.fit = id == kFit;
+                syncFrame(); changed();
+            }
+            break;
         case kChooseImage: chooseImage(); break;
-        case kRemoveImage: theme_.wallpaperAsset.clear(); image_ = {}; preview_.reset(); changed(); refreshEnabled(); break;
+        case kPasteImage: importImage({}, true); break;
+        case kUndoImage: undoBackground(); break;
+        case kRemoveImage: removeBackground(); break;
         case kSave: save(); break;
+        case kImportCss: loadCss(); break;
+        case kClearCss: SetWindowTextW(control(kCss), L""); readCssEditor(); break;
         case kExport: exportTheme(); break;
         case kOpenFiles: open(model_.root()); break;
         case kOpenPlan: {
@@ -908,10 +1129,20 @@ private:
                 setMessage(L"Windows could not open the plugin platform documentation in your browser.", true);
             break;
         }
+        case kAdvancedClient:
+            advancedClient_ = !advancedClient_;
+            SetWindowTextW(control(kAdvancedClient), advancedClient_ ? L"Hide details" : L"Advanced");
+            layout(); break;
         case kScan: scanClients(); break;
         case kBrowseClient: browseClient(); break;
         case kDryRun: launch(true); break;
         case kLaunch: launch(false); break;
+        case kNormal:
+            startJob(ResultKind::Launch, L"Opening Discord...", [this, executable = selectedClient_](Result& result) {
+                model_.openNormally(executable);
+                result.message = L"Started Discord without BetterPhoenix. Your saved theme is unchanged.";
+            });
+            break;
         case kAutomaticUpdates: changeAutomaticUpdates(); break;
         case kCheckUpdates: checkUpdates(); break;
         case kApplyUpdate: applyUpdate(); break;
@@ -931,6 +1162,9 @@ private:
         COLORREF foreground = disabled ? RGB(112, 101, 119) : kText;
         if (selectedNav) { fill = RGB(56, 41, 48); border = fill; foreground = kAccent; }
         if (id >= kPresetFirst && id < kPresetFirst + 3 && bp::preset(static_cast<unsigned>(id - kPresetFirst)).colors == theme_.colors) { fill = RGB(56, 41, 48); border = RGB(132, 91, 76); foreground = kAccent; }
+        if (!disabled && id == (theme_.framing.fit ? kFit : kFill)) {
+            fill = RGB(56, 41, 48); border = RGB(132, 91, 76); foreground = kAccent;
+        }
         if (primary && !disabled) { fill = pressed ? RGB(219, 150, 116) : kAccent; border = fill; foreground = RGB(45, 30, 34); }
         if (pressed && !primary) fill = RGB(62, 48, 63);
         if (focused) border = kAccent;
@@ -954,29 +1188,54 @@ private:
     void label(HDC dc, const std::wstring& value, int x, int y, int width, int height = 22, bool strong = false, COLORREF color = kMuted) const {
         text(dc, value, rect(x, y, width, height), strong ? strong_ : body_, color);
     }
+    RECT previewBounds() const { return rect(230, 115, std::max(600, width_ - 262), 211); }
+    RECT imageBounds() const {
+        auto bounds = previewBounds();
+        InflateRect(&bounds, -scale(10), -scale(10));
+        const int w = bounds.right - bounds.left, h = bounds.bottom - bounds.top;
+        if (w > h * previewAspect_) {
+            const int width = std::max(1, static_cast<int>(std::lround(h * previewAspect_)));
+            bounds.left += (w - width) / 2;
+            bounds.right = bounds.left + width;
+        } else {
+            const int height = std::max(1, static_cast<int>(std::lround(w / previewAspect_)));
+            bounds.top += (h - height) / 2;
+            bounds.bottom = bounds.top + height;
+        }
+        return bounds;
+    }
+    bool canPan() const { return page_ == 1 && preview_ && !busy_ && !updateRestarting_; }
+    void pan(phoenix_wallpaper::Framing start, int dx, int dy) {
+        const auto bounds = imageBounds();
+        const int w = bounds.right - bounds.left, h = bounds.bottom - bounds.top;
+        const auto frame = phoenix_wallpaper::place(start, w, h, preview_->GetWidth(), preview_->GetHeight());
+        if (std::abs(w - frame.width) >= 1) start.x = std::clamp(start.x + dx / (w - frame.width), 0.0, 1.0);
+        if (std::abs(h - frame.height) >= 1) start.y = std::clamp(start.y + dy / (h - frame.height), 0.0, 1.0);
+        if (start.x == theme_.framing.x && start.y == theme_.framing.y) return;
+        theme_.framing = start;
+        if (!dirty_) changed();
+        else InvalidateRect(hwnd_, &bounds, FALSE);
+    }
     void drawImage(HDC dc, RECT bounds) {
         roundedRect(dc, bounds, RGB(24, 21, 29), kBorder, scale(14));
         if (!preview_) {
             RECT title{ bounds.left + scale(20), bounds.top + scale(82), bounds.right - scale(20), bounds.top + scale(116) };
             text(dc, L"Choose a background", title, strong_, kText, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
             title.top += scale(37); title.bottom += scale(37);
-            text(dc, L"Select an image or drop it onto this window.", title, body_, kMuted, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+            text(dc, L"Drop an image here or press Ctrl+V to paste.", title, body_, kMuted, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
             return;
         }
-        const int inset = scale(10); InflateRect(&bounds, -inset, -inset);
+        bounds = imageBounds();
         const int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
-        const unsigned sourceWidth = preview_->GetWidth(), sourceHeight = preview_->GetHeight();
-        if (!sourceWidth || !sourceHeight || width <= 0 || height <= 0) return;
-        // Match the supported native centered-cover mode, preserving image aspect ratio.
-        const double factor = std::max(static_cast<double>(width) / sourceWidth, static_cast<double>(height) / sourceHeight);
-        const auto cropWidth = static_cast<Gdiplus::REAL>(width / factor);
-        const auto cropHeight = static_cast<Gdiplus::REAL>(height / factor);
+        const auto frame = phoenix_wallpaper::place(theme_.framing, width, height, preview_->GetWidth(), preview_->GetHeight());
+        if (frame.width <= 0 || frame.height <= 0) return;
+        fillRect(dc, bounds, theme_.colors[0]);
         Gdiplus::Graphics graphics(dc);
-        graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
         graphics.SetClip(Gdiplus::Rect(bounds.left, bounds.top, width, height));
-        graphics.DrawImage(preview_.get(), Gdiplus::RectF(static_cast<Gdiplus::REAL>(bounds.left), static_cast<Gdiplus::REAL>(bounds.top), static_cast<Gdiplus::REAL>(width), static_cast<Gdiplus::REAL>(height)),
-            (static_cast<Gdiplus::REAL>(sourceWidth) - cropWidth) / 2,
-            (static_cast<Gdiplus::REAL>(sourceHeight) - cropHeight) / 2, cropWidth, cropHeight, Gdiplus::UnitPixel);
+        graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+        graphics.DrawImage(preview_.get(), Gdiplus::RectF(static_cast<float>(bounds.left + frame.left),
+            static_cast<float>(bounds.top + frame.top), static_cast<float>(frame.width), static_cast<float>(frame.height)),
+            0.0f, 0.0f, static_cast<float>(preview_->GetWidth()), static_cast<float>(preview_->GetHeight()), Gdiplus::UnitPixel);
     }
     void paint() {
         PAINTSTRUCT painting{}; HDC target = BeginPaint(hwnd_, &painting);
@@ -989,7 +1248,7 @@ private:
         text(dc, L"DESKTOP", rect(26, 68, 158, 18), small_, kMuted);
         const int left = 230, content = std::max(600, width_ - 262);
         text(dc, kPageNames[page_], rect(left, 30, content - 215, 39), heading_, kText);
-        const std::array<const wchar_t*, 5> descriptions = { L"A theme that feels like yours.", L"Your image, prepared for the native client.", L"The next chapter: native extensions.", L"Connect your installed Phoenix client.", L"Keep BetterPhoenix current." };
+        const std::array<const wchar_t*, 6> descriptions = { L"Choose a palette or edit individual colors.", L"Drag the image or use Ctrl + arrow keys to move it. Zoom in to crop.", L"Manage your installed plugins.", L"Use your theme in Discord for Windows.", L"Keep BetterPhoenix current.", L"Paste CSS or drop a theme file here. Save to apply supported colors." };
         label(dc, descriptions[page_], left, 76, content);
         if (page_ == 0) {
             label(dc, L"Theme name", left, 103, 246, 20);
@@ -1002,10 +1261,12 @@ private:
             label(dc, radius, left + content - 85, 492, 67, 22, true, kAccent);
             label(dc, L"Scales eligible existing rounded corners. Square elements may keep their shape.", left + 20, 538, content - 40, 22);
         } else if (page_ == 1) {
-            drawImage(dc, rect(left, 115, content, 268));
+            drawImage(dc, previewBounds());
             std::wstring info = L"No background selected";
-            if (!theme_.wallpaperAsset.empty()) info = image_.width && image_.height ? image_.displayName + L"  ·  " + std::to_wstring(image_.width) + L" × " + std::to_wstring(image_.height) + L"  ·  Centered cover" : bp::fs::path(theme_.wallpaperAsset).filename().wstring() + L"  ·  Preview unavailable";
-            label(dc, info, left, 392, content, 24);
+            if (!theme_.wallpaperAsset.empty()) info = image_.width && image_.height ? image_.displayName + L"  ·  " + std::to_wstring(image_.width) + L" × " + std::to_wstring(image_.height) : bp::fs::path(theme_.wallpaperAsset).filename().wstring() + L"  ·  Preview unavailable";
+            label(dc, info, left, 334, content, 24);
+            label(dc, L"Zoom", left + 158, 382, 56, 22, true, kText);
+            label(dc, std::to_wstring(std::lround(theme_.framing.zoom * 100)) + L"%", left + content - 180, 382, 62, 22, true, kAccent);
             label(dc, L"Background opacity", left, 479, content - 85, 24, true, kText);
             label(dc, std::to_wstring(static_cast<int>(std::lround(theme_.wallpaperOpacity * 100))) + L"%", left + content - 73, 508, 73, 22, true, kAccent);
             label(dc, L"Panel opacity", left, 546, content - 85, 24, true, kText);
@@ -1013,14 +1274,28 @@ private:
         } else if (page_ == 2) {
             label(dc, L"Installed plugins", left, 121, content - 200, 24, true, kText);
             label(dc, L"Plugins run inside this app and bind to the connected Phoenix client. Select one, then Enable or Disable.", left, 153, content, 24);
-            label(dc, L"Install a plugin by placing its folder (manifest plugin.json plus its DLL) in your workspace's plugins folder.", left, 490 + 44, content, 24);
+            label(dc, L"Add trusted local packages to the plugins folder. Open this page again to refresh.", left, 490 + 44, content, 24);
         } else if (page_ == 3) {
-            roundedRect(dc, rect(left, 118, content, 150), kCard, kBorder, scale(14));
-            label(dc, L"Native executable", left + 18, 133, content - 36, 22, true, kText);
-            label(dc, L"Validation checks files only; launch starts the selected client with the renderer.", left + 210, 220, content - 228, 30);
-            label(dc, L"Installed clients", left, 280, content, 22, true, kText);
-            label(dc, selectedClient_.empty() ? L"Select a native candidate or browse to its executable." : selectedClient_.filename().wstring(), left, 505, content, 26);
-            label(dc, native_.message, left + 340, 542, content - 340, 43);
+            roundedRect(dc, rect(left, 118, content, 178), kCard, kBorder, scale(14));
+            std::wstring title = !scanned_ && selectedClient_.empty() ? L"Looking for Phoenix..." :
+                selectedClient_.empty() ? L"Phoenix not found" : L"Discord Phoenix";
+            for (const auto& installation : clients_) if (installation.executable == selectedClient_) {
+                title = installation.channel + L" Phoenix   " + installation.version;
+                if (installation.running) title += L"   (open)";
+            }
+            label(dc, title, left + 20, 143, content - 40, 28, true, kText);
+            label(dc, selectedClient_.empty() ? L"Install Phoenix for Windows or choose its location under Advanced." :
+                  native_.online ? L"Connected. Quit Discord from the tray before starting it again." :
+                  L"Save your theme and start Phoenix. If Discord is open, quit it first.", left + 20, 182, content - 40, 36);
+            if (advancedClient_) {
+                label(dc, L"Phoenix installations", left, 316, content - 150, 24, true, kText);
+                label(dc, L"Application location", left, 465, content, 24);
+                label(dc, native_.message, left + 170, 548, content - 180, 44);
+            }
+        } else if (page_ == 5) {
+            label(dc, L"Example    :root { --background-primary: #182033; --accent-color: #ff9768; }",
+                  left, height_ - 163, content, 26, false, kMuted);
+            label(dc, cssSummary_, left, height_ - 131, content, 30, true, kText);
         } else if (page_ == 4) {
             roundedRect(dc, rect(left, 118, content, 444), kCard, kBorder, scale(14));
             label(dc, L"BetterPhoenix " + bp::wide(BETTERPHOENIX_VERSION), left + 20, 139, content - 40, 28, true, kText);
@@ -1045,6 +1320,28 @@ private:
             SetWindowPos(hwnd_, nullptr, bounds->left, bounds->top, bounds->right - bounds->left, bounds->bottom - bounds->top, SWP_NOZORDER | SWP_NOACTIVATE);
             layout(); return 0;
         }
+        case WM_LBUTTONDOWN: {
+            const POINT point{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
+            const auto bounds = imageBounds();
+            if (canPan() && PtInRect(&bounds, point)) {
+                SetCapture(hwnd_); dragStart_ = point; dragFrame_ = theme_.framing;
+            }
+            return 0;
+        }
+        case WM_MOUSEMOVE:
+            if (dragStart_ && canPan() && GetCapture() == hwnd_ && (wparam & MK_LBUTTON))
+                pan(dragFrame_, static_cast<short>(LOWORD(lparam)) - dragStart_->x,
+                    static_cast<short>(HIWORD(lparam)) - dragStart_->y);
+            return 0;
+        case WM_LBUTTONUP:
+            if (dragStart_ && GetCapture() == hwnd_) ReleaseCapture();
+            dragStart_.reset();
+            return 0;
+        case WM_CANCELMODE:
+            if (dragStart_ && GetCapture() == hwnd_) ReleaseCapture();
+            dragStart_.reset();
+            break;
+        case WM_CAPTURECHANGED: dragStart_.reset(); break;
         case WM_ERASEBKGND: return 1;
         case WM_PAINT: paint(); return 0;
         case WM_DRAWITEM: drawButton(*reinterpret_cast<DRAWITEMSTRUCT*>(lparam)); return TRUE;
@@ -1053,9 +1350,10 @@ private:
             if (updating_ || updateRestarting_) return 0;
             const HWND sliderWindow = reinterpret_cast<HWND>(lparam);
             const int id = GetDlgCtrlID(sliderWindow);
-            if (id != kRadius && id != kOpacity && id != kPanelOpacity) return 0;
+            if (id != kRadius && id != kOpacity && id != kPanelOpacity && id != kZoom) return 0;
             const auto position = static_cast<double>(SendMessageW(sliderWindow, TBM_GETPOS, 0, 0)) / 100.0;
             if (id == kRadius) theme_.radiusScale = position;
+            else if (id == kZoom) theme_.framing.zoom = position;
             else if (id == kOpacity) theme_.wallpaperOpacity = position;
             else if (id == kPanelOpacity) theme_.panelOpacity = position;
             changed(); return 0;
@@ -1079,7 +1377,7 @@ private:
         }
         case WM_NOTIFY: {
             const auto header = reinterpret_cast<NMHDR*>(lparam);
-            if ((header->idFrom == kRadius || header->idFrom == kOpacity || header->idFrom == kPanelOpacity) && header->code == NM_CUSTOMDRAW) {
+            if ((header->idFrom == kRadius || header->idFrom == kOpacity || header->idFrom == kPanelOpacity || header->idFrom == kZoom) && header->code == NM_CUSTOMDRAW) {
                 const auto draw = reinterpret_cast<NMCUSTOMDRAW*>(lparam);
                 if (draw->dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
                 if (draw->dwDrawStage == CDDS_ITEMPREPAINT) {
@@ -1091,16 +1389,28 @@ private:
         }
         case WM_DROPFILES: {
             const HDROP dropped = reinterpret_cast<HDROP>(wparam); wchar_t filename[32768]{};
-            if (updateRestarting_) { DragFinish(dropped); return 0; }
+            if (busy_ || updateRestarting_) { DragFinish(dropped); return 0; }
             const UINT count = DragQueryFileW(dropped, 0xFFFFFFFF, nullptr, 0);
-            if (count == 1 && DragQueryFileW(dropped, 0, filename, static_cast<UINT>(std::size(filename)))) { page_ = 1; layout(); importImage(filename); }
-            else setMessage(L"Drop one image at a time.", true);
+            if (count == 1 && DragQueryFileW(dropped, 0, filename, static_cast<UINT>(std::size(filename)))) {
+                if (_wcsicmp(bp::fs::path(filename).extension().c_str(), L".css") == 0) loadCss(filename);
+                else { page_ = 1; layout(); importImage(filename); }
+            }
+            else setMessage(L"Drop one image or CSS file at a time.", true);
             DragFinish(dropped); return 0;
         }
+        case kRefreshResult:
+            if (!dirty_ && !busy_ && pendingRevision_.empty() && !closing_)
+                setMessage(wparam ? L"Theme loaded. Phoenix was refreshed." : L"Theme loaded. Resize Phoenix once if the colors haven’t changed.");
+            return 0;
         case kWorkerResult: complete(std::unique_ptr<Result>(reinterpret_cast<Result*>(lparam))); return 0;
         case kUpdateResult: completeUpdate(std::unique_ptr<UpdateResult>(reinterpret_cast<UpdateResult*>(lparam))); return 0;
         case WM_TIMER:
-            if (wparam == kStatusTimer) { updateNativeStatus(); maybeCheckUpdates(); }
+            if (wparam == kCssTimer) { KillTimer(hwnd_, kCssTimer); showCssSummary(); return 0; }
+            if (wparam == kStatusTimer) {
+                updateNativeStatus(); maybeCheckUpdates();
+                auto warning = plugins_.stopTimedOut();
+                if (!warning.empty()) { if (page_ == 2) refreshPlugins(); setMessage(std::move(warning), true); }
+            }
             else if (wparam == kQuitTimer) { KillTimer(hwnd_, kQuitTimer); PostMessageW(hwnd_, WM_CLOSE, 0, 0); }
             return 0;
         case WM_CLOSE:
@@ -1144,7 +1454,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
     try {
         Options options = parseOptions();
         if (options.help) {
-            std::fwprintf(stdout, L"BetterPhoenix native desktop manager\nUsage: betterphoenix.exe [--workspace <folder>] [--page appearance|background|plugins|client|updates] [--import-image <absolute-path>] [--client-path <absolute-exe>] [--no-update-check] [--quit-after-ms <100..3600000>]\nWithout --workspace, packaged apps use their adjacent data folder. --client-path selects a client without starting it. --no-update-check skips automatic checks for this session; Check now remains available.\n");
+            std::fwprintf(stdout, L"BetterPhoenix native desktop manager\nUsage: betterphoenix.exe [--workspace <folder>] [--page appearance|background|plugins|client|updates|quick-css] [--import-image <absolute-path>] [--client-path <absolute-exe>] [--no-update-check] [--quit-after-ms <100..3600000>]\nWithout --workspace, packaged apps use their adjacent data folder. --client-path selects a client without starting it. --no-update-check skips automatic checks for this session; Check now remains available.\n");
             result = 0;
         } else {
             if (options.workspace.empty()) options.workspace = findWorkspace();

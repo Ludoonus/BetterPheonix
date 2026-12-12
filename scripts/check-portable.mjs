@@ -47,10 +47,19 @@ try {
   await execute(path.join(temporary, 'betterphoenix.exe'), ['--no-update-check', '--quit-after-ms', '1000'], { cwd: base, env: environment, windowsHide: false, timeout: 15000, maxBuffer: 65536 });
   const data = path.join(temporary, 'data'), dataAttributes = await lstat(data), physicalData = await realpath(data);
   if (!dataAttributes.isDirectory() || dataAttributes.isSymbolicLink() || path.dirname(physicalData) !== await realpath(temporary)) throw new Error('First launch did not create adjacent portable data.');
+  for (const file of ['plugin.json', 'assets/oneko-original.js', 'assets/oneko.gif', 'assets/oneko-LICENSE.txt']) {
+    const bundled = await readFile(path.join(data, '.local', 'bundled', 'oneko-js', file));
+    const source = await readFile(path.join(project, 'plugins', 'oneko-js', file));
+    if (!bundled.equals(source)) throw new Error('Packaged Oneko differs from source: ' + file);
+  }
+  const notice = await readFile(path.join(temporary, 'NOTICE-BetterPhoenix.txt'), 'utf8');
+  for (const license of ['vendor/quickjs-ng/LICENSE', 'plugins/oneko-js/assets/oneko-LICENSE.txt']) {
+    if (!notice.includes(await readFile(path.join(project, license), 'utf8'))) throw new Error('Missing license: ' + license);
+  }
   const after = await readFile(originalPath).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
   if ((original === null) !== (after === null) || (original && !original.equals(after))) throw new Error('Portable first launch changed checkout appearance settings.');
   passed = true;
-  console.log('PASS: portable ZIP extracted by Windows tar, all eleven files verified, standalone EXE first launch created adjacent data and preserved checkout settings.');
+  console.log('PASS: portable ZIP extracted by Windows tar, all eleven files verified, Oneko and dependency notices verified, standalone EXE first launch created adjacent data and preserved checkout settings.');
 } finally {
   if (passed) {
     const physical = await realpath(temporary);

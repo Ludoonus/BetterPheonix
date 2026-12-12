@@ -25,39 +25,59 @@ The manager can edit and export themes independently of Discord. Phoenix mobile 
 ## Make it yours
 
 1. In **Appearance**, start with Ember, Midnight or Moss, name the theme and choose palette colors using the native dialogs.
-2. In **Background**, choose or drop a local image. Review its thumbnail, source name and dimensions, then set background and panel opacity.
-3. Click **Save and apply**. The footer distinguishes saved files from live native renderer status.
-4. Use **Export theme** to create a portable theme directory containing its configuration and selected image.
+2. In **Background**, choose or drop a local image, or use **Ctrl+V** to paste a PNG or bitmap. **Ctrl+Z** restores the last image and its crop after replacement or removal.
+3. Choose **Fill** to cover the window or **Fit** to show the whole image. Drag the image or press **Ctrl + arrow keys** to move it. **Zoom** goes from 100% to 400%. If the picture already fits along an axis, zoom in to move it along that axis. **Reset crop** returns to centered Fill. Switching modes also resets zoom and position.
+4. Start with background opacity at 100% and panel opacity at 40% to see the image through chat. Raising panel opacity makes text easier to read. To hide the image everywhere, remove it.
+5. Choose **Save and apply**. The footer distinguishes saved files from live native renderer status.
+6. Use **Export theme** to create a portable theme directory. Keep the configuration and image together to preserve placement.
+
+The preview shows image framing. It uses the connected window's proportions when available and starts at 16∶9 otherwise. Opacity and panel colors are easiest to judge in Phoenix itself.
 
 Images are fully decoded before acceptance, with source limits of **20 MiB / 32 megapixels**. Supported EXIF orientation is applied and output is a PNG with a longest edge of at most **4096 pixels**. Input formats depend on available Windows WIC codecs; animated images use their first frame. Invalid replacements keep the prior image.
 
-The **Plugins** page lists Oneko, SpotifyControls and SpotifyCrack as planned priorities. The plugin runtime is not included in this preview. Native wallpaper presentation and the wider visual matrix are still being repaired; image import success does not establish native compositing. [Current support](COMPATIBILITY.md) records the distinction.
+## Quick CSS and plugins in the new preview
+
+These controls are in the current source build. Earlier downloads may have different labels and fewer features.
+
+Open **Quick CSS** to paste a snippet, choose **Import CSS**, or drop a local UTF-8 CSS file up to 512 KiB. Select **Save and apply**. To change the chat and accent colors, try this snippet.
+
+```css
+:root {
+  --background-primary: #182033;
+  --accent-color: #ff9768;
+}
+```
+
+Overrides sit above your Appearance palette. **Clear CSS** and save to return to that palette. Import copies the text into the editor and leaves the original file unchanged. The editor reports mapped colors and skipped rules or variables. It reads supported opaque color variables under `:root` and `html`. It does not fetch imports, follow external edits or apply arbitrary layout selectors. A failed save preserves the previous theme.
+
+Open **Plugins**, select **Oneko** and choose **Enable / Disable**. Bring Phoenix to the foreground and move the pointer inside the window. The cat follows without intercepting clicks. You can minimize the manager. Closing it stops plugins. Built-in code is restored from the executable under `data/.local/bundled/`. Your own packages belong in `data/plugins/<name>/`. Try the [Local clock example](LOCAL_PLUGINS.md). Use only trusted packages. Native DLLs run with the app's privileges and the JS host still lacks full fault isolation. SpotifyControls and SpotifyCrack remain development fixtures. See [current support](COMPATIBILITY.md).
 
 ## Use the native Windows renderer
 
 ### 1. Find your installed native client
 
-Open **Client** and scan the standard installation folders, or browse to your installed executable. Choose the x64 native payload in the versioned phoenix directory. The inventory labels bootstraps, Electron and native candidates separately. Re-scan after Discord updates if a selected path disappears.
+Open **Client**. BetterPhoenix looks for complete Windows x64 Phoenix installations at startup. It prefers an open copy, then a previously connected version, then the newest usable version. Choose **Find again** after an update. Open **Advanced** to select another installation or locate the application manually.
 
-### 2. Validate and launch
+### 2. Connect
 
-Click **Validate files** to check the executable, renderer and data paths without starting Discord. Click **Launch Phoenix** to save the current theme and request a themed instance.
+Quit Discord if it is already running, then choose **Connect Phoenix**. This saves your theme and starts the selected client. **Advanced → Check files** checks the selected files without launching Discord. Older releases call these actions **Launch Phoenix** and **Validate files**.
 
-Close an older themed instance before replacing it. BetterPhoenix does not silently stop Discord sessions or replace the ordinary Discord shortcut. Its manager can close after saving; the client-side renderer keeps watching that workspace's theme files.
+To use Discord without a theme, quit Discord from the system tray and choose **Open Discord normally**. This starts the selected installed Phoenix client directly and leaves saved settings alone. For a custom location outside the detected installations, use your Discord shortcut.
+
+The normal Discord shortcut stays unchanged. The renderer can keep watching saved appearance files after the manager closes. Plugins require the manager.
 
 ### 3. Understand native feedback
 
 | State | Meaning |
 | --- | --- |
-| Saved locally / offline | Files exist, but no fresh compatible session is reporting |
-| Applying / parsed | The requested revision was read; visible presentation is unverified |
-| Resources ready | Resources are prepared; a verified visible frame is still pending |
-| Applied | That exact revision reached the supported visible-frame acknowledgement path |
-| Error | A preparation or application stage failed; read the message |
+| Not connected | The theme is saved locally. Open Client and choose Connect Phoenix. |
+| Connected | Phoenix is reporting status. Check the footer after saving. |
+| Theme loaded | The renderer read the saved revision. Check the visible result in Discord. |
+| Theme unavailable | The renderer rejected the change. The footer gives more details. |
 
-Status expires after five seconds without a valid heartbeat. Minimized/occluded or unsupported render paths cannot acknowledge a new visible frame. The current tested client still has an unresolved presentation-path gap. A presentation receipt also does not prove every UI element matches its intended role.
+A connection expires after five seconds without a valid heartbeat. Phoenix 2.0.101321 can keep the previous colors on screen even after loading new ones. On that build, **Save and apply** briefly changes the width of an eligible window by two pixels and restores it. If the colors stay unchanged, restore the window from maximized or snapped mode and resize it once. If the picture is hidden behind chat, lower panel opacity. See [test results and limits](IMPLEMENTATION_STATUS.md).
 
-To return to ordinary Discord, quit the themed instance and open Discord using its normal shortcut.
+To return to ordinary Discord, quit the themed instance and choose **Open Discord normally** on the Client page.
 
 ## Updates and your data
 
@@ -83,7 +103,7 @@ Advanced users can select an existing workspace on the same physical volume expl
 
 ## Build from source
 
-Install [Node.js 22+](https://nodejs.org/en/download), [Git](https://git-scm.com/downloads) and [Visual Studio / Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio) with **Desktop development with C++**, x64 MSVC tools and a Windows SDK with C++/WinRT headers.
+Install [Node.js 22+](https://nodejs.org/en/download), [Git](https://git-scm.com/downloads) and [Visual Studio / Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio) with **Desktop development with C++**, x64 MSVC tools and a Windows SDK with C++/WinRT headers. The desktop build also needs LLVM with `clang-cl.exe` in `C:\Program Files\LLVM\bin` for QuickJS-NG.
 
 The builder uses installed tools and downloads nothing. Allow at least **512 MiB free on the physical project drive** for compilation; Visual Studio installation requires additional space. No npm dependency-install step is needed.
 

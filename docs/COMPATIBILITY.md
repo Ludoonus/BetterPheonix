@@ -13,9 +13,9 @@ BetterPhoenix is an **early source preview**. Its Windows desktop app runs nativ
 
 | Feature | Implemented behavior | Scope / remaining gap |
 | --- | --- | --- |
-| Desktop controls | Native preset/color dialogs, name, rounding, image picker/drop, opacity, save/export and client discovery | Custom-plugin controls await the runtime |
+| Desktop controls | Native preset/color dialogs, name, rounding, image picker, drop, paste, undo, opacity, save/export and client discovery | Plugins can be toggled. Per-plugin settings remain in development. |
 | Eight palette colors | Shared versioned theme document and native tokens | Graphics matching/geometry heuristics can miss or group elements; no semantic selectors |
-| Local wallpaper | Full desktop WIC decode; normalized PNG; source-name/dimension metadata; preview | Centered cover crop; fit/focal editing remains planned |
+| Local wallpaper | Full desktop WIC decode; normalized PNG; source-name/dimension metadata; preview | Fit, Fill, drag, Ctrl + arrows and 100–400% zoom. Placement travels in the native configuration. |
 | Background opacity | 0–1 inclusive, including explicit zero | Visual coverage across all client surfaces is incomplete |
 | Panel opacity | Uniform configured alpha cap on matched panels; 0–1 inclusive | Intrinsically translucent quads retain their lower alpha; full-window structural backdrop stays transparent over wallpaper |
 | Corner scale | 0–2 inclusive | Scales eligible existing radii; does not round square/excluded large-radius elements |
@@ -29,13 +29,15 @@ The optional development studio retains a legacy signature-based upload route. I
 
 ## Native feedback
 
-Saving writes a unique revision into the renderer configuration. An atomic live status file includes session/PID/process-creation identity, heartbeat, revision, resource stage and effective settings/scope. The desktop validates process identity and heartbeat freshness, and reports applied only for the exact requested revision in a successful visible Present/Present1 frame. Test, minimized and occluded presentations do not acknowledge a new revision.
+Saving writes a unique revision into the renderer configuration. An atomic live status file includes session/PID/process-creation identity, heartbeat, revision, resource stage and effective settings/scope. The desktop checks process identity and heartbeat freshness. It reports when the renderer loads the current revision. A DirectComposition surface update alone cannot prove a visible change. See [live test results](IMPLEMENTATION_STATUS.md). Test, minimized and occluded presentations do not acknowledge a new revision.
 
 A stale status file or historical screenshot cannot establish a live connection. A current presentation receipt establishes that stage of the renderer pipeline; it does not prove every visual element matches its intended role. Multi-surface screenshots and behavior checks remain necessary.
 
 ## Plugins
 
-The native custom-plugin host is **planned**. Oneko, SpotifyControls and SpotifyCrack are source-assessed priorities, not installed or working addons. Existing BetterDiscord DOM/React plugins and Vencord webpack patches cannot run unchanged in GPUI.
+The source build has a native host and QuickJS runtime. Oneko is embedded in the manager. Test coverage includes startup, timers, rescan, shutdown and isolated surface rendering. [Oneko followed the pointer](IMPLEMENTATION_STATUS.md) on Phoenix 2.0.101321 at 96 DPI. Other builds and scales need independent confirmation. SpotifyControls and SpotifyCrack have startup fixtures only. Existing Discord React components and webpack patches need native equivalents.
+
+Quick CSS supports a limited palette layer. See [setup](GETTING_STARTED.md) for supported input and [the implementation plan](../PLAN.md) for remaining work.
 
 The inventory covers 168 top-level Vencord plugins, six core plugins and 14 internal API modules. See the [priority specifications](research/PRIORITY_PLUGINS.md) and [SDK design](PLUGIN_PLATFORM.md).
 

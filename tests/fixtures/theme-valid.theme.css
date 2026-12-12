@@ -1,10 +1,6 @@
-/* Minimal valid theme fixture for the validator gate: plain selectors and
- * properties only, no at-rules. Applied natively by the existing client
- * styling route. */
-.app {
-  border-radius: 8px;
-}
-.sidebar-1 .container-2 {
-  background-color: #2b2d31;
-  color: #dbdee1;
+/* Short hex, RGB, nested references and omitted palette slots. */
+:root {
+  --value: #abc;
+  --chat-bg: var(--value);
+  --accent: rgb(20, 80, 240);
 }
