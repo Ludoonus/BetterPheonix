@@ -457,7 +457,8 @@ async function build(config) {
         receipt.checks.push({ name: 'desktop-model-and-images', passed: true });
         const updateTests = path.join(stage, 'desktop-update-tests.exe');
         await run('compile-desktop-update-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'desktop-update-tests.obj'), path.join(desktopSource, 'update_tests.cpp'), ...desktopObjects.slice(0, 3), '/Fe' + updateTests, ...desktopLibs]);
-        const updateWorkspace = await safeDirectory(stage, path.join(stage, 'desktop-update-workspace'));
+        // Allow for two nested production GUID names in long checkout paths.
+        const updateWorkspace = await safeDirectory(stage, path.join(stage, 'us'));
         const updateResult = await run('test-desktop-updates-offline', updateTests, [updateWorkspace], [0], 30000);
         if (!updateResult.stdout.includes('PASS')) throw new Error('Updater tests did not report PASS; inspect the retained log.');
         receipt.checks.push({ name: 'desktop-updates-offline', passed: true });
