@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Build the pinned Windows adapter with installed MSVC/SDK tools only. */
+import { embedVencordTools } from './vencord-tools/embed.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createReadStream, createWriteStream } from 'node:fs';
@@ -248,8 +249,9 @@ async function build(config) {
         await run('compile-desktop-' + name, cl, [...desktopCommon, '/c', '/Fo' + object, path.join(desktopSource, name + '.cpp')]);
         desktopObjects.push(object);
       }
+      await embedVencordTools(path.join(obj, 'vencord_bundle.hpp'));
       const hostObject = path.join(obj, 'plugin-host.obj');
-      await run('compile-plugin-host', cl, [...desktopCommon, '/c', '/Fo' + hostObject, path.join(project, 'native', 'plugins', 'host.cpp')]);
+      await run('compile-plugin-host', cl, [...desktopCommon, '/I' + obj, '/c', '/Fo' + hostObject, path.join(project, 'native', 'plugins', 'host.cpp')]);
       desktopObjects.push(hostObject);
       // Shared JS compatibility runtime: QuickJS-NG v0.18.0 amalgamated
       // embedding distribution (VS2022 + Clang supported build/runtime;
@@ -368,8 +370,11 @@ async function build(config) {
         // Second, distinct source proving two runtimes never cross-mutate.
         const marker = path.join(liveWorkspace, '..', '..', 'marker.js'); await safeFile(stage, marker);
         await fs.writeFile(marker, '(function(){var el=document.createElement("div");el.style.backgroundPosition="-96px -96px";window.requestAnimationFrame(function(){});})();\n');
-        const live = await run('test-oneko-js-live-adapter', liveTests, [path.join(stage, 'oneko-js-live-workspace')], [0], 60000);
-        if (!live.stdout.includes('PASS')) throw new Error('Oneko JS live adapter did not report PASS; inspect the retained log.');
+        const live = await run('test-oneko-js-live-adapter', liveTests, [path.join(stage, 'oneko-js-live-workspace'), path.join(project, 'tests', 'fixtures', 'bd-package', 'ts-fixture', 'index.ts')], [0], 60000);
+        if (!live.stdout.includes('PASS oneko-original-wrapper offline-fetch sprite stop reload'))
+          throw new Error('Original Vencord wrapper did not run from the local source.');
+        receipt.checks.push({ name: 'oneko-original-wrapper', passed: true });
+        if (!live.stdout.includes('PASS oneko-js-live')) throw new Error('Oneko JS live adapter did not report PASS; inspect the retained log.');
         receipt.checks.push({ name: 'oneko-js-live-adapter', passed: true, metrics: live.stdout.trim() });
         // Retain the exact binary for post-run crash diagnosis (monitoring
         // requires the tested hash, not a rebuilt approximation).
@@ -386,6 +391,15 @@ async function build(config) {
         await fs.copyFile(musicTests, path.join(output, 'music-tests.exe'));
         const spotifyLiveTests = path.join(stage, 'spotify-js-live-tests.exe');
         await run('compile-spotify-js-live-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'spotify-js-live-tests.obj'), path.join(project, 'native', 'plugins', 'compat', 'spotify_js_live_tests.cpp'), '/Fe' + spotifyLiveTests, ...desktopObjects.slice(4), ...desktopLibs]);
+        for (const [id, pkg, entry] of [['SpotifyControls', 'spotify-controls-js', ''], ['SpotifyCrack', 'spotify-crack-js', 'index.ts']]) {
+          const folder = await safeDirectory(stage, path.join(stage, 'source-' + pkg));
+          const result = await run('test-source-' + pkg, spotifyLiveTests,
+            [folder, id, path.join(project, 'plugins', pkg, 'upstream', entry)], [0], 60000);
+          if (!result.stdout.includes('PASS local-source-install disabled remove undo') ||
+              !result.stdout.includes(entry ? 'PASS unsupported-webpack-patches' : 'PASS spotify-js-live original-tree css svg events retirement pixels native-input'))
+            throw new Error(id + ' local source gate failed.');
+          receipt.checks.push({ name: 'source-' + pkg, passed: true, metrics: result.stdout.trim() });
+        }
         const spotifyLiveWorkspace = await safeDirectory(stage, path.join(stage, 'spotify-js-live-workspace', 'plugins', 'spotify-controls-js'));
         for (const rel of ['plugin.json', 'bundle/spotify-controls-js-bundle.js']) {
           const target = path.join(spotifyLiveWorkspace, rel); await safeFile(stage, target);
@@ -416,6 +430,8 @@ async function build(config) {
         await fs.copyFile(path.join(project, 'examples', 'WelcomeBack.plugin.js'), path.join(stage, 'bd-package-workspace', 'WelcomeBack.plugin.js'));
         const bd = await run('test-bd-package-discovery', bdTests, [path.join(stage, 'bd-package-workspace')], [0], 60000);
         if (!bd.stdout.includes('PASS')) throw new Error('BD package discovery gate did not report PASS; inspect the retained log.');
+        if (!bd.stdout.includes('PASS source-graph independent local-only duplicate rejection cached-modules') ||
+            !bd.stdout.includes('PASS bd-package-discovery')) throw new Error('Incomplete package checks.');
         receipt.checks.push({ name: 'bd-package-discovery', passed: true, metrics: bd.stdout.trim() });
         await fs.copyFile(bdTests, path.join(output, 'bd-package-tests.exe'));
         // Validate the actual compiled contract, including strict rejection of unsupported selectors.
@@ -449,10 +465,10 @@ async function build(config) {
       await run('compile-update-helper', cl, [...desktopCommon, '/Fo' + path.join(obj, 'desktop-update-apply.obj'), path.join(desktopSource, 'update_apply.cpp'), ...desktopObjects.slice(0, 3), '/Fe' + path.join(stageDist, 'betterphoenix-update.exe'), ...desktopLibs, '/link', '/SUBSYSTEM:WINDOWS', '/DYNAMICBASE', '/NXCOMPAT', '/MANIFEST:EMBED']);
       publishNames.push('betterphoenix.exe', 'betterphoenix-update.exe', 'LICENSE-BetterPhoenix.txt', 'NOTICE-BetterPhoenix.txt');
       await fs.copyFile(path.join(project, 'LICENSE'), path.join(stageDist, 'LICENSE-BetterPhoenix.txt'));
-      const notices = await Promise.all(['NOTICE', 'vendor/quickjs-ng/LICENSE', 'plugins/oneko-js/assets/oneko-LICENSE.txt']
+      const notices = await Promise.all(['NOTICE', 'vendor/quickjs-ng/LICENSE', 'plugins/oneko-js/assets/oneko-LICENSE.txt', 'scripts/vencord-tools/NOTICE.txt']
         .map(file => fs.readFile(path.join(project, file), 'utf8')));
       await fs.writeFile(path.join(stageDist, 'NOTICE-BetterPhoenix.txt'),
-        notices[0] + '\nQuickJS-NG\n' + notices[1] + '\nOneko by adryd\n' + notices[2]);
+        notices[0] + '\nQuickJS-NG\n' + notices[1] + '\nOneko by adryd\n' + notices[2] + '\nVencord source importer and shared plugin host\n' + notices[3]);
       if (config.test) {
         const tests = path.join(stage, 'desktop-core-tests.exe');
         await run('compile-desktop-core-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'desktop-core-tests.obj'), path.join(desktopSource, 'core_tests.cpp'), ...desktopObjects.slice(0, 2), '/Fe' + tests, ...desktopLibs]);
@@ -481,6 +497,8 @@ async function build(config) {
         await run('compile-desktop-ui-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'desktop-ui-tests.obj'), path.join(desktopSource, 'ui_tests.cpp'), ...desktopObjects.slice(0, 3), '/Fe' + uiTests, ...desktopLibs, 'psapi.lib']);
         const uiWorkspace = await safeDirectory(stage, path.join(stage, 'desktop-ui-workspace'));
         await fs.copyFile(path.join(project, 'examples', 'WelcomeBack.plugin.js'), path.join(uiWorkspace, 'WelcomeBack.plugin.js'));
+        await fs.cp(path.join(project, 'plugins', 'spotify-controls-js', 'upstream'),
+          path.join(uiWorkspace, 'original player'), { recursive: true });
         const uiResult = await run('test-desktop-window-controls', uiTests, [path.join(stageDist, 'betterphoenix.exe'), uiWorkspace], [0], 35000);
         if (!uiResult.stdout.includes('PASS')) throw new Error('Desktop UI tests did not report PASS; inspect the retained log.');
         receipt.checks.push({ name: 'desktop-window-controls', passed: true });

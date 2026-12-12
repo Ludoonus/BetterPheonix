@@ -5,6 +5,7 @@
 #include "worker.hpp"
 #include <memory>
 #include "compat/js_compat.hpp"
+#include "compat/source_import.hpp"
 #include <fstream>
 #include <list>
 #include <algorithm>
@@ -85,6 +86,7 @@ std::string jsonGetString(const std::string& json, const std::string& key) {
 }
 
 bool isScript(const fs::path& file) {
+    if (vencord::generated(file)) return true;
     const auto name = file.filename().wstring();
     constexpr wchar_t suffix[] = L".plugin.js";
     return name.size() > std::size(suffix) - 1 &&
@@ -126,9 +128,17 @@ PluginInfo scriptInfo(const fs::path& file) {
     info.id = field("@name ");
     info.version = field("@version ");
     info.author = field("@author ");
+    if (vencord::generated(file) && field("@media ") == L"playback")
+        info.capabilities |= BPH_CAP_MEDIA_READ | BPH_CAP_MEDIA_CONTROL;
     if (info.id.empty() || info.id.size() > 128) {
         info.status = L"Missing or invalid @name";
         return info;
+    }
+    const auto sprite = field("@sprite ");
+    if (vencord::generated(file) && vencord::registeredSprite(sprite)) {
+        const auto cache = info.directory.parent_path() / L".local" / L"bundled";
+        info.spriteFile = cache / sprite;
+        if (!fs::is_regular_file(info.spriteFile)) info.spriteFile = info.directory / sprite;
     }
     info.name = info.id;
     info.available = true;
@@ -568,7 +578,7 @@ bool PluginHost::reload(const std::wstring& id) {
 
 fs::path PluginHost::archiveScript(const std::wstring& id) {
     auto* p = impl_->byId(id);
-    if (!p || !p->available || !p->singleFile) throw std::runtime_error("Select an installed .plugin.js file.");
+    if (!p || !p->available || !p->singleFile) throw std::runtime_error("Select an installed script.");
     const auto workspace = fs::canonical(impl_->workspace);
     const auto file = p->entryFile;
     const auto attrs = GetFileAttributesW(file.c_str());
@@ -596,21 +606,35 @@ fs::path PluginHost::archiveScript(const std::wstring& id) {
 }
 
 std::wstring PluginHost::installScript(const fs::path& source) {
-    if (!isScript(source) || !fs::is_regular_file(source)) throw std::runtime_error("Choose a .plugin.js file.");
-    const auto candidate = scriptInfo(source);
-    if (!candidate.available) throw std::runtime_error("Expected a .plugin.js file with a BetterDiscord @name header, up to 8 MiB.");
+    vencord::Output compiled;
+    PluginInfo candidate;
+    auto filename = source.filename();
+    if (fs::is_directory(source) || vencord::entry(source)) {
+        compiled = vencord::compile(source);
+        candidate.runtime = L"js";
+        candidate.capabilities = BPH_CAP_OVERLAY | BPH_CAP_SETTINGS;
+        if (compiled.media) candidate.capabilities |= BPH_CAP_MEDIA_READ | BPH_CAP_MEDIA_CONTROL;
+        candidate.id = narrowToWide(compiled.name);
+        filename = L"vc-" + candidate.id + L".vencord.js";
+    } else {
+        if (!isScript(source) || !fs::is_regular_file(source))
+            throw std::runtime_error("Choose a BetterDiscord .plugin.js or a Vencord index.ts or index.tsx.");
+        candidate = scriptInfo(source);
+        if (!candidate.available) throw std::runtime_error("Expected a script with a valid name, up to 8 MiB.");
+    }
     for (const auto& p : scan())
         if (!_wcsicmp(p.id.c_str(), candidate.id.c_str())) throw std::runtime_error("This plugin is already installed.");
     const auto root = impl_->root();
     fs::create_directories(root);
     if (fs::canonical(root) != fs::canonical(impl_->workspace) / L"plugins") throw std::runtime_error("Choose a normal plugins folder.");
     auto installed = candidate;
-    installed.entryFile = root / source.filename();
+    installed.entryFile = root / filename;
     addon::Store db(impl_->workspace);
     const auto key = switchOwner(installed, impl_->workspace);
     if (!db.save(key, db.load(key), {{"enabled", "0"}})) throw std::runtime_error("Could not save plugin preferences.");
     std::error_code ec;
-    if (!fs::copy_file(source, installed.entryFile, fs::copy_options::none, ec))
+    if (!compiled.script.empty()) vencord::publish(installed.entryFile, compiled.script);
+    else if (!fs::copy_file(source, installed.entryFile, fs::copy_options::none, ec))
         throw std::runtime_error("Could not copy the plugin. Check for an existing file with that name.");
     return installed.id;
 }

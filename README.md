@@ -20,7 +20,7 @@
 
 BetterPhoenix aims to run original Vencord and BetterDiscord plugins and themes on native Windows Discord Phoenix, preserving their appearance and behavior. [Compatibility requirements](PLAN.md#what-counts-as-compatible) describe how we verify each addon. Its compact appearance manager uses Windows controls, file dialogs and image decoding. The executable runs independently of Node.js, browsers and a local server.
 
-The current Windows source includes a Quick CSS palette editor and a QuickJS plugin host. Turn on the bundled Oneko or try the [WelcomeBack plugin](examples/WelcomeBack.plugin.js) with **Plugins → Add plugin...**. SpotifyControls and SpotifyCrack are still prototypes. See the [priority specifications](docs/research/PRIORITY_PLUGINS.md).
+The Windows source build can [import Vencord source folders](docs/LOCAL_PLUGINS.md#install-a-vencord-plugin) and BetterDiscord `.plugin.js` files. Drop a folder on BetterPhoenix, or choose **Plugins → Add plugin...** and select its entry file. No Node.js setup is needed in the extracted app. Oneko and SpotifyControls have [specific verification results](docs/IMPLEMENTATION_STATUS.md). SpotifyCrack remains unsupported.
 
 > [!IMPORTANT]
 > **Early Windows desktop preview.** Ember colors have been observed in native Phoenix build `2.0.101321`. The renderer still uses graphics heuristics, so coverage varies across screens. Read [current support](docs/COMPATIBILITY.md) for tested behavior and remaining gaps.

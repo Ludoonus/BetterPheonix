@@ -463,6 +463,7 @@ static JSValue bpElementAppendChild(JSContext* ctx, JSValueConst thisVal, int ar
     if (argc < 1 || !JS_IsObject(argv[0])) return JS_ThrowTypeError(ctx, "appendChild expects a node");
     JSValue child = JS_DupValue(ctx, argv[0]); // consumed by the childNodes array
     JS_SetPropertyStr(ctx, child, "parentNode", JS_DupValue(ctx, thisVal));
+    JS_SetPropertyStr(ctx, child, "isConnected", JS_TRUE);
     JSValue result = JS_DupValue(ctx, argv[0]); // fresh ref returned to the script
     JSValue kids = JS_GetPropertyStr(ctx, thisVal, "childNodes");
     JSValue lenVal = JS_GetPropertyStr(ctx, kids, "length");
@@ -535,8 +536,21 @@ static JSValue bpElementRemoveChild(JSContext* ctx, JSValueConst thisVal, int ar
     }
     JS_FreeValue(ctx, kids);
     JS_SetPropertyStr(ctx, child, "parentNode", JS_NULL);
+    JS_SetPropertyStr(ctx, child, "isConnected", JS_FALSE);
     JS_FreeValue(ctx, child);
     return JS_DupValue(ctx, argv[0]);
+}
+
+static JSValue bpElementRemove(JSContext* ctx, JSValueConst node, int, JSValueConst*) {
+    auto parent = JS_GetPropertyStr(ctx, node, "parentNode");
+    if (JS_IsObject(parent)) {
+        JSValue arg = node;
+        auto removed = bpElementRemoveChild(ctx, parent, 1, &arg);
+        JS_FreeValue(ctx, parent);
+        if (JS_IsException(removed)) return removed;
+        JS_FreeValue(ctx, removed);
+    } else JS_FreeValue(ctx, parent);
+    return JS_UNDEFINED;
 }
 
 static JSValue bpElementSetAttribute(JSContext* ctx, JSValueConst thisVal, int argc, JSValueConst* argv) {
@@ -622,6 +636,7 @@ static JSValue bpCreateRealElement(JSContext* ctx, JSValueConst doc, const char*
     JS_SetPropertyStr(ctx, element, "ownerDocument", JS_DupValue(ctx, doc));
     JS_SetPropertyStr(ctx, element, "appendChild", JS_NewCFunction(ctx, bpElementAppendChild, "appendChild", 0));
     JS_SetPropertyStr(ctx, element, "insertBefore", JS_NewCFunction(ctx, bpElementInsertBefore, "insertBefore", 0));
+    JS_SetPropertyStr(ctx, element, "remove", JS_NewCFunction(ctx, bpElementRemove, "remove", 0));
     JS_SetPropertyStr(ctx, element, "removeChild", JS_NewCFunction(ctx, bpElementRemoveChild, "removeChild", 0));
     JS_SetPropertyStr(ctx, element, "setAttribute", JS_NewCFunction(ctx, bpElementSetAttribute, "setAttribute", 0));
     JS_SetPropertyStr(ctx, element, "getAttribute", JS_NewCFunction(ctx, bpElementGetAttribute, "getAttribute", 0));
@@ -1112,6 +1127,22 @@ bool JsCompatRuntime::start() {
     JS_SetPropertyStr(i->context, win, "innerHeight", JS_NewInt32(i->context, 600));
     JS_SetPropertyStr(i->context, i->global, "window", win);
     JS_SetPropertyStr(i->context, i->global, "document", doc);
+    constexpr char lookup[] = R"JS(
+        document.getElementById = function(id) {
+            const stack = [document.body, document.head];
+            for (let n=0; stack.length && n<2048; n++) {
+                const node = stack.pop();
+                if (node.id === id) return node;
+                const children = node.childNodes || [];
+                if (children.length > 2048) return null;
+                for (let j=children.length-1; j>=0; j--) stack.push(children[j]);
+            }
+            return null;
+        };
+    )JS";
+    auto lookupResult = JS_Eval(i->context, lookup, sizeof(lookup)-1, "<dom>", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(lookupResult)) { error_ = L"Could not create DOM lookup."; stop(); return false; }
+    JS_FreeValue(i->context, lookupResult);
     // React resolves containerInfo.ownerDocument.defaultView — point it at global
     // which carries the HTML classes and window properties.
     JS_SetPropertyStr(i->context, doc, "defaultView", JS_DupValue(i->context, i->global));

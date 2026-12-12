@@ -2,6 +2,27 @@
 
 The [local plugin guide](LOCAL_PLUGINS.md) documents the current QuickJS subset. Verify the original entry point, UI, styles and event paths against the [compatibility requirements](../PLAN.md#what-counts-as-compatible). Native replacements receive no credit. An original script passing a fixture cannot prove that its UI or actions work in Phoenix.
 
+## Source import
+
+For normal use, follow [Install a Vencord plugin](LOCAL_PLUGINS.md#install-a-vencord-plugin). The desktop app embeds the import tools. It runs Sucrase and a module lexer in a short-lived compiler context and validates generated JavaScript without executing the plugin. Activation runs the installed copy in a QuickJS worker. No npm install, network fetch or web renderer is required at runtime.
+
+Supported entries have a literal `definePlugin` name. The importer follows static local TS, TSX, JS, JSX and CSS imports, supports `?managed` CSS and a [limited host module list](../scripts/vencord-aliases.mjs). Limits are 96 modules, 1 MiB per source file, 4 MiB total source and 8 MiB compiled. General network requests, dynamic imports, browser-only plugins and arbitrary Webpack patches are unsupported.
+
+The [resource manifest](../scripts/vencord-tools/assets.json) pins Oneko's original script and sprite by URL and SHA-256. Only registered resources are available offline. The script requested by the wrapper differs from the later built-in JS revision. The original wrapper runs its own startup and teardown logic.
+
+### Rebuild the embedded tools
+
+These commands are for maintainers changing the compiler or shared adapters. Run from the project root. The checked-in bundles keep a normal Windows build offline.
+
+```powershell
+$tools = Join-Path $PWD ".local/vencord-compiler"
+New-Item -ItemType Directory -Force -Path $tools | Out-Null
+Copy-Item scripts/vencord-tools/package*.json $tools
+npm ci --prefix $tools --ignore-scripts --no-audit --no-fund
+node scripts/vencord-tools/build.mjs $tools
+git diff --exit-code -- scripts/vencord-tools
+```
+
 ## Verification gates
 
 ```
@@ -13,6 +34,8 @@ Must exit 0 with:
 - The desktop controls test starts two worker processes, forces one test worker to exit and checks recovery and persistence after a manager restart.
 - `isolated-plugin-surface` verifies two concurrent fake-window runtimes, exact pixels, sequence numbers, stale-output rejection and cleanup.
 - `plugin-pixel-readback-warp` checks atlas clipping, BGRA ordering, state restoration and channel retirement. The hardware test is recorded separately when a GPU is available.
+- `oneko-original-wrapper` verifies offline resource lookup, actual sprite output, DOM removal and reactivation.
+- `source-spotify-controls-js` and `source-spotify-crack-js` start from the original source folders. One checks actual component output and the other checks unsupported patch reporting.
 - `verify-vencord-fixtures` compares each bundle's recorded source hashes with the complete adjacent upstream folder. This detects stale inputs. Rebuild and compare the generated files to check the bundle itself.
 - `test-spotify-js-live-adapter` checks the original React component, the five rasterized SVGs, title, artist, both times, progress track and hit-tested Pause control. A live stylesheet edit must recolor the native pause icon. It also checks callbacks and layer retirement.
 - `test-spotify-crack-js-live-adapter` must report `PASS unsupported-webpack-patches`. This checks that the host rejects the package and gives it no compatibility credit.
@@ -32,7 +55,7 @@ node scripts/verify-vencord-fixtures.mjs
 git diff --exit-code -- plugins/spotify-controls-js/bundle plugins/spotify-crack-js/bundle
 ```
 
-For a different source directory, use `--source <directory> --out <file.js>`. The bundler resolves a limited set of Vencord imports from `native/plugins/compat/vencord`. New imports may require shared host support. This developer workflow still requires a build step.
+For a different source directory, use `--source <directory> --out <file.js>`. The bundler resolves a limited set of Vencord imports from `native/plugins/compat/vencord`. New imports may require shared host support. This separate developer workflow produces the reference fixture bundles for comparison. The desktop importer accepts source directly.
 
 After the native test build above, run the following in an interactive Windows session with media controls available.
 

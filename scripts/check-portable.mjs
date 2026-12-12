@@ -52,14 +52,21 @@ try {
     const source = await readFile(path.join(project, 'plugins', 'oneko-js', file));
     if (!bundled.equals(source)) throw new Error('Packaged Oneko differs from source: ' + file);
   }
+  const source = path.join(project, 'plugins', 'spotify-controls-js', 'upstream');
+  await execute(path.join(temporary, 'betterphoenix.exe'),
+    ['--install-plugin', source, '--no-update-check', '--quit-after-ms', '1100'],
+    { cwd: base, env: { ...environment, NODE_PATH: '', PATH: path.dirname(tar) }, windowsHide: true, timeout: 15000 });
+  const imported = await readFile(path.join(data, 'plugins', 'vc-SpotifyControls.vencord.js'), 'utf8');
+  if (!imported.includes('@source Vencord') || !imported.includes('vc-spotify-player') ||
+      !imported.includes('PlayerComponent.tsx')) throw Error('Portable source import failed.');
   const notice = await readFile(path.join(temporary, 'NOTICE-BetterPhoenix.txt'), 'utf8');
-  for (const license of ['vendor/quickjs-ng/LICENSE', 'plugins/oneko-js/assets/oneko-LICENSE.txt']) {
+  for (const license of ['vendor/quickjs-ng/LICENSE', 'plugins/oneko-js/assets/oneko-LICENSE.txt', 'scripts/vencord-tools/NOTICE.txt']) {
     if (!notice.includes(await readFile(path.join(project, license), 'utf8'))) throw new Error('Missing license: ' + license);
   }
   const after = await readFile(originalPath).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
   if ((original === null) !== (after === null) || (original && !original.equals(after))) throw new Error('Portable first launch changed checkout appearance settings.');
   passed = true;
-  console.log('PASS: portable ZIP extracted by Windows tar, all eleven files verified, Oneko and dependency notices verified, standalone EXE first launch created adjacent data and preserved checkout settings.');
+  console.log('PASS: portable ZIP extracted by Windows tar, all eleven files verified, Oneko and dependency notices verified, standalone EXE created adjacent data, imported original TSX offline and preserved checkout settings.');
 } finally {
   if (passed) {
     const physical = await realpath(temporary);

@@ -32,7 +32,7 @@ the DOM painter contract, and the verification gates.
 | `module.exports` object or class | host invokes start after eval and stop before teardown; a throwing start fails the plugin with the original error | observed in the package gate (`bd-lifecycle`) |
 | other `BdApi` members (Components, Plugins, Patcher, Alerts, Modal, ContextMenu, webpack, Logger, Notifier) | getter throws actionable TypeError | explicit rejection, never silent no-op |
 | `Vencord`, `require` | getter throws actionable TypeError | explicit rejection, never silent no-op |
-| TypeScript sources | evaluation fails with the original error | retained Vencord oneko wrapper fixture |
+| Vencord source import | Local TS, TSX, JS, JSX and CSS with static dependencies | Original Oneko and SpotifyControls entry points run in native tests. Raw TS files still require import. |
 
 ## Native Quick CSS
 
@@ -42,20 +42,13 @@ The native editor reads local UTF-8 CSS and applies a subset of opaque root-leve
 
 - `BdApi` / `Vencord` APIs (React, webpack, Discord internal modules, modals and context menus).
 - Arbitrary browser selectors, layout, stylesheet URL imports and file watching.
-- TypeScript sources (install-time compilation not yet wired).
-- Multi-element DOM, events beyond `mousemove`, `fetch`/network.
+- Dynamic imports, arbitrary node_modules dependencies, out-of-folder dependencies and general TypeScript project configuration.
+- Complete browser DOM and network access. The source host serves a small offline cache of pinned resources.
 - reduced-motion honoring via the system animation setting.
 
-## Vertical slice
+## Oneko
 
-`plugins/oneko-js/` ships the UNMODIFIED upstream original `oneko-original.js`
-(MIT, adryd325/oneko.js `main` as of 2026-12-11 — the same file Vencord's oneko
-plugin bundles; it adds the `beforeunload` + `AbortController` teardown path)
-and the original `oneko.gif` (SHA-256 pinned in `scripts/build-native.mjs`). The
-native C++ transcription under `plugins/oneko/` remains a parity/reference
-fixture (80-tick differential gate), not the compatibility claim.
-
-The December 12 [extracted app test](IMPLEMENTATION_STATUS.md) verified the sprite layer with Phoenix 2.0.101321. It followed the pointer, passed input to Phoenix and disappeared on disable. This result covers the Oneko JS package only.
+The built-in Oneko package and the original Vencord wrapper use different upstream script revisions. The wrapper requests the [pinned engine](../scripts/vencord-tools/oneko-c4ee663.js) and uses the same GIF as the built-in package. [Resource hashes](../scripts/vencord-tools/assets.json) identify the exact cache entries. The native C++ transcription remains a differential test fixture.
 
 ## Gates (all run by `node scripts/build-native.mjs --desktop --test`)
 
@@ -63,5 +56,5 @@ The December 12 [extracted app test](IMPLEMENTATION_STATUS.md) verified the spri
   PluginHost; lifecycle, two-runtime isolation, failed-start cleanup, honest
   CPU/working-set metrics (GetProcessTimes kernel+user; single-instant samples).
 - `bd-package-discovery`: generic BD package discovery, shared console/timer/
-  storage contracts, actionable BdApi rejection, honest TS rejection.
+  storage contracts, independent module graphs, local import boundaries and rejection of uncompiled TypeScript in the JavaScript loader.
 - `theme-css-validator`: fixture theme classification.

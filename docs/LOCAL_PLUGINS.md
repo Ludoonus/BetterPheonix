@@ -2,6 +2,25 @@
 
 Use the [Windows source build](GETTING_STARTED.md) for these steps. Install only plugins you trust. You can minimize BetterPhoenix while using plugins. Closing the manager stops them.
 
+## Install a Vencord plugin
+
+Use the Windows build from this checkout. A previous release may only offer the BetterDiscord file picker.
+
+1. Keep the plugin's source folder together, including its local imports and stylesheets. If you downloaded a repository ZIP, extract it first.
+2. Drop the individual plugin folder onto BetterPhoenix, or choose **Plugins → Add plugin...** and select its **index.ts** or **index.tsx**. JavaScript and JSX entry points are accepted too.
+3. Check the plugin name and access label. **Media controls** means the script can read Windows playback information and send supported playback commands. Choose **Enable** only if you trust the source.
+4. **Disable** stops the worker. To install a changed source folder, choose **Remove**, then add the folder again. **Undo remove** restores the archived copy with its switch off.
+
+For a first test, use [Oneko's original wrapper](../tests/fixtures/bd-package/ts-fixture/index.ts). Disable the built-in Oneko first to avoid two cats. The app supplies the pinned script and GIF offline. For the player, drop the [SpotifyControls source folder](../plugins/spotify-controls-js/upstream/) or select its `index.tsx`. The player needs a compatible Windows media session and a visible Phoenix account row. [Current limitations](VENCORD_COMPAT.md#placement-in-phoenix) include English account labels and an overlay that can cover the sidebar. SpotifyCrack cannot run because its Webpack patch target is unavailable.
+
+The importer compiles local static imports once and stores a self-contained `vc-<name>.vencord.js` copy under **Open folder**. The source remains untouched. Changes to the source folder require a new import. A missing module, unsupported alias or import outside the chosen folder stops installation. A plugin can also fail when enabled if it needs unsupported runtime APIs. Only a small part of the Vencord API is implemented.
+
+You can also open the manager with a local folder from PowerShell. The path must be absolute.
+
+```powershell
+.\betterphoenix.exe --install-plugin "D:\Plugins\spotifyControls"
+```
+
 ## Try a single file
 
 1. Save [WelcomeBack.plugin.js](../examples/WelcomeBack.plugin.js) with its full filename.
@@ -37,7 +56,7 @@ The entry script exports an object with `start()` and `stop()`. Both methods rec
 
 ## Settings and recovery
 
-Each plugin has its own storage keyed by ID. Single-file IDs come from `@name`. Data and activation switches live in `data/.local/plugins.sqlite3` beside the portable app. With `--workspace`, look in `.local` under that folder. Close BetterPhoenix before copying the profile. The manager ignores enable flags shipped in third-party `state.json` files. Enable previously installed third-party packages once after upgrading. Legacy DLL settings files need manual migration.
+Each plugin has its own storage keyed by ID. BetterDiscord files use `@name`. Vencord sources use the literal `name` in `definePlugin`. Data and activation switches live in `data/.local/plugins.sqlite3` beside the portable app. With `--workspace`, look in `.local` under that folder. Close BetterPhoenix before copying the profile. The manager ignores enable flags shipped in third-party `state.json` files. Enable previously installed third-party packages once after upgrading. Legacy DLL settings files need manual migration.
 
 The script store allows 1,024 entries, 512 bytes per encoded key, 64 KiB per value and 1 MiB total per plugin. Changes are batched during execution and saved on normal shutdown. A crash can lose recent changes.
 

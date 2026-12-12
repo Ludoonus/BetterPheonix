@@ -78,13 +78,30 @@ int main(int argc, char** argv) {
 
     bp::PluginHost host(workspace, client);
     host.setClientWindowResolver([client] { return client; });
+    if (argc == 4) {
+        const auto source = bp::fs::path(argv[3]);
+        try {
+            if (host.installScript(source) != pluginId) throw std::runtime_error("Wrong plugin ID");
+            const auto installed = host.scan();
+            if (installed.size() != 1 || installed.front().enabled || !installed.front().available ||
+                !installed.front().singleFile) throw std::runtime_error("Import must leave one disabled package");
+            const auto backup = host.archiveScript(pluginId);
+            if (!host.scan().empty() || host.installScript(backup) != pluginId)
+                throw std::runtime_error("Remove or Undo failed");
+            std::puts("PASS local-source-install disabled remove undo");
+        } catch (const std::exception& e) {
+            std::printf("FAIL source import: %s\n", e.what());
+            DestroyWindow(client); CoUninitialize();
+            return 1;
+        }
+    }
     bool found = false;
     for (const auto& p : host.scan()) if (p.id == pluginId) found = true;
     if (!found) { std::printf("FAIL: plugin not scanned\n"); return 1; }
 
     const auto memBaseline = workingSetKb();
     const bool enabled = host.setEnabled(pluginId, true);
-    if (pluginId == L"spotify-crack-js") {
+    if (pluginId == L"spotify-crack-js" || pluginId == L"SpotifyCrack") {
         const bool rejected = !enabled && host.status(pluginId).find(L"webpack patches") != std::wstring::npos;
         DestroyWindow(client); CoUninitialize();
         std::puts(rejected ? "PASS unsupported-webpack-patches" : "FAIL patch-only package must be reported unsupported");

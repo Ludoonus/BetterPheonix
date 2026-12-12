@@ -150,6 +150,47 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Import a package unrelated to any built-in. Its top-level code would
+    // throw if the installer tried to evaluate it in the compiler realm.
+    {
+        const auto root = workspace / L"source-sample";
+        bp::fs::create_directories(root / L"library");
+        const auto entry = root / L"index.ts";
+        bp::PluginHost imported(workspace, client);
+        std::ofstream(root / L"library" / L"message.ts") << "export const value: number = 42;";
+        std::ofstream(entry) << R"TS(
+            import definePlugin from "@utils/types";
+            import { value } from "./library/message";
+            if (!globalThis.document) throw Error("Importer ran the plugin");
+            export default definePlugin({
+                name: "SourceSample",
+                start() { globalThis.localValue = value; },
+                stop() { delete globalThis.localValue; }
+            });
+        )TS";
+        const auto id = imported.installScript(root);
+        if (id != L"SourceSample") return 1;
+        bool duplicate = false;
+        try { imported.installScript(entry); } catch (const std::exception&) { duplicate = true; }
+        if (!duplicate) return 1;
+        std::ofstream(root / L"library" / L"message.ts") << "throw Error('Unexpected external read');";
+        imported.scan();
+        if (!imported.setEnabled(id, true)) return 1;
+        bp::compat::JsCompatRuntime* script = nullptr;
+        for (const auto& plugin : imported.scan()) if (plugin.id == id && plugin.running)
+            script = static_cast<bp::compat::JsCompatRuntime*>(plugin.jsRuntime);
+        if (!script || script->debugRun("localValue") != "42" ||
+            script->debugRun("typeof BetterPhoenixMedia") != "undefined") return 1;
+        imported.archiveScript(id);
+        for (const auto spec : {"../other", "./missing", "@api/Unknown", "node:fs", "https://invalid.example/module.js"}) {
+            std::ofstream(entry) << "import '" << spec << "'; export default definePlugin({name:'Unsupported'});";
+            bool rejected = false;
+            try { imported.installScript(root); } catch (const std::exception&) { rejected = true; }
+            if (!rejected || bp::fs::exists(workspace / L"plugins/vc-Unsupported.vencord.js")) return 1;
+        }
+        std::puts("PASS source-graph independent local-only duplicate rejection cached-modules");
+    }
+
     // The documented addon is copied like a user package to this isolated workspace.
     {
         bp::PluginHost clock(workspace, client);

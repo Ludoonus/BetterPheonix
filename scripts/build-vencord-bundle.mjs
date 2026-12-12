@@ -4,6 +4,7 @@
 // Dev-time only: esbuild, react and react-reconciler resolve from a dev scratch
 // install (path via --esbuild-root or $VENCORD_ESBUILD_ROOT). Nothing npm is
 // shipped in the distribution; the bundle output is checked in.
+import { aliases } from "./vencord-aliases.mjs";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
@@ -30,28 +31,7 @@ if (args.includes("--source") && !args.includes("--out")) throw new Error("Suppl
 const source = path.resolve(read("--source", path.join(project, "plugins", pluginId, "upstream")));
 const shim = path.join(project, "native", "plugins", "compat", "vencord");
 const entry = path.join(source, "index");
-const alias = {
-    "@api/Settings": path.join(shim, "api-Settings.js"),
-    "@api/Styles": path.join(shim, "api-Styles.js"),
-    "@api/PluginManager": path.join(shim, "api-PluginManager.js"),
-    "@components/ErrorBoundary": path.join(shim, "components-ErrorBoundary.jsx"),
-    "@components/Flex": path.join(shim, "components-Flex.jsx"),
-    "@components/Icons": path.join(shim, "components-Icons.jsx"),
-    "@components/Paragraph": path.join(shim, "components-text.jsx"),
-    "@components/Span": path.join(shim, "components-text.jsx"),
-    "@shared/debounce": path.join(shim, "shared-debounce.js"),
-    "@utils/constants": path.join(shim, "utils-constants.js"),
-    "@utils/css": path.join(shim, "utils-css.js"),
-    "@utils/discord": path.join(shim, "utils-discord.js"),
-    "@utils/lazyReact": path.join(shim, "utils-lazyReact.js"),
-    "@utils/misc": path.join(shim, "utils-misc.js"),
-    "@utils/react": path.join(shim, "utils-react.js"),
-    "@utils/text": path.join(shim, "utils-text.js"),
-    "@utils/types": path.join(shim, "utils-types.js"),
-    "@webpack/common": path.join(shim, "webpack-common.js"),
-    "@webpack": path.join(shim, "webpack.js"),
-    "@plugins/openInApp": path.join(shim, "plugins-openInApp.js"),
-};
+const alias = Object.fromEntries(Object.entries(aliases).map(([id, file]) => [id, path.join(shim, file)]));
 function shimPlugin() {
     return [
         {

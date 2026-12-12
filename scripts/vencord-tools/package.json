@@ -1,0 +1,12 @@
+{
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "es-module-lexer": "1.7.0",
+    "esbuild": "0.25.11",
+    "react": "19.2.0",
+    "react-reconciler": "0.33.0",
+    "scheduler": "0.27.0",
+    "sucrase": "3.35.0"
+  }
+}

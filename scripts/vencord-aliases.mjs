@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+export const aliases = {
+    "@api/Settings": "api-Settings.js",
+    "@api/Styles": "api-Styles.js",
+    "@api/PluginManager": "api-PluginManager.js",
+    "@components/ErrorBoundary": "components-ErrorBoundary.jsx",
+    "@components/Flex": "components-Flex.jsx",
+    "@components/Icons": "components-Icons.jsx",
+    "@components/Paragraph": "components-text.jsx",
+    "@components/Span": "components-text.jsx",
+    "@shared/debounce": "shared-debounce.js",
+    "@utils/constants": "utils-constants.js",
+    "@utils/css": "utils-css.js",
+    "@utils/discord": "utils-discord.js",
+    "@utils/lazyReact": "utils-lazyReact.js",
+    "@utils/misc": "utils-misc.js",
+    "@utils/react": "utils-react.js",
+    "@utils/text": "utils-text.js",
+    "@utils/types": "utils-types.js",
+    "@webpack/common": "webpack-common.js",
+    "@webpack": "webpack.js",
+    "@plugins/openInApp": "plugins-openInApp.js",
+};

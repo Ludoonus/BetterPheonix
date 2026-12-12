@@ -93,6 +93,7 @@ constexpr std::array<const wchar_t*, 6> kPageNames = { L"Appearance", L"Backgrou
 struct Options {
     bp::fs::path workspace;
     bp::fs::path importImage;
+    bp::fs::path installPlugin;
     bp::fs::path clientPath;
     unsigned page = 0;
     unsigned quitAfterMs = 0;
@@ -167,6 +168,11 @@ Options parseOptions() {
             if (option == L"--help" || option == L"-h") result.help = true;
             else if (option == L"--no-update-check") result.noUpdateCheck = true;
             else if (option == L"--workspace" && i + 1 < count) result.workspace = bp::fs::absolute(values[++i]);
+            else if (option == L"--install-plugin" && i + 1 < count) {
+                result.installPlugin = values[++i];
+                if (!result.installPlugin.is_absolute()) throw std::runtime_error("--install-plugin requires an absolute plugin path.");
+                result.page = 2;
+            }
             else if (option == L"--import-image" && i + 1 < count) {
                 result.importImage = values[++i];
                 if (!result.importImage.is_absolute()) throw std::runtime_error("--import-image requires an absolute image path.");
@@ -360,6 +366,7 @@ public:
         if (options_.quitAfterMs) SetTimer(hwnd_, kQuitTimer, options_.quitAfterMs, nullptr);
         updateNativeStatus();
         if (page_ == 2) refreshPlugins();
+        if (!options_.installPlugin.empty()) installScript(options_.installPlugin);
         if (!options_.importImage.empty()) importImage(options_.importImage);
         else if (!theme_.wallpaperAsset.empty()) loadCurrentImage();
         else if (selectedClient_.empty()) scanClients();
@@ -1057,7 +1064,9 @@ private:
             const std::wstring item = plugin.name.empty() ? plugin.id : plugin.name;
             const auto fields = item + L" " + plugin.id + L" " + plugin.author;
             if (filter[0] && FindStringOrdinal(FIND_FROMSTART, fields.c_str(), -1, filter, -1, TRUE) < 0) continue;
-            const auto type = plugin.runtime == L"js" ? L"JS" : L"Native DLL";
+            const auto type = plugin.singleFile && plugin.entryFile.filename().wstring().ends_with(L".vencord.js")
+                ? ((plugin.capabilities & BPH_CAP_MEDIA_CONTROL) ? L"Vencord · media controls" : L"Vencord")
+                : plugin.runtime == L"js" ? L"JS" : L"Native DLL";
             const auto version = plugin.version.empty() ? L"" : L"   v" + plugin.version;
             const std::wstring line = L"  " + item + version + L"   ·   " + type + L"   ·   " +
                 (plugin.running ? L"Running" : plugin.status);
@@ -1094,7 +1103,7 @@ private:
             OPENFILENAMEW picker{};
             picker.lStructSize = sizeof(picker);
             picker.hwndOwner = hwnd_;
-            picker.lpstrFilter = L"BetterDiscord plugins\0*.plugin.js\0\0";
+            picker.lpstrFilter = L"Plugins (*.plugin.js, index.ts, index.tsx)\0*.plugin.js;index.ts;index.tsx;index.js;index.jsx\0BetterDiscord plugins\0*.plugin.js\0Vencord entry points\0index.ts;index.tsx;index.jsx;index.js\0\0";
             picker.lpstrFile = filename;
             picker.nMaxFile = static_cast<DWORD>(std::size(filename));
             picker.lpstrTitle = L"Add a local plugin";
@@ -1361,8 +1370,8 @@ private:
             label(dc, std::to_wstring(static_cast<int>(std::lround(theme_.panelOpacity * 100))) + L"%", left + content - 73, 575, 73, 22, true, kAccent);
         } else if (page_ == 2) {
             const bool empty = SendMessageW(control(kPluginList), LB_GETCOUNT, 0, 0) == 0;
-            label(dc, empty ? L"No matches. Clear the search or add a .plugin.js file."
-                            : L"Drop a .plugin.js file here. Enable only plugins you trust.", left, 542, content, 24);
+            label(dc, empty ? L"No matches. Clear the search or add a plugin."
+                            : L"Drop a Vencord folder or BetterDiscord .plugin.js file here.", left, 542, content, 24);
             label(dc, L"Keep BetterPhoenix open while using plugins. Native DLLs have full app access.", left, 570, content, 24);
         } else if (page_ == 3) {
             roundedRect(dc, rect(left, 118, content, 178), kCard, kBorder, scale(14));
@@ -1482,11 +1491,16 @@ private:
             const UINT count = DragQueryFileW(dropped, 0xFFFFFFFF, nullptr, 0);
             if (count == 1 && DragQueryFileW(dropped, 0, filename, static_cast<UINT>(std::size(filename)))) {
                 const std::wstring droppedName = filename;
-                if (droppedName.size() >= 10 && !_wcsicmp(filename + droppedName.size() - 10, L".plugin.js")) installScript(filename);
+                const auto file = bp::fs::path(filename);
+                const auto base = file.filename();
+                std::error_code ec;
+                if ((droppedName.size() >= 10 && !_wcsicmp(filename + droppedName.size() - 10, L".plugin.js")) ||
+                    bp::fs::is_directory(file, ec) || base == L"index.ts" || base == L"index.tsx" ||
+                    base == L"index.js" || base == L"index.jsx") installScript(file);
                 else if (_wcsicmp(bp::fs::path(filename).extension().c_str(), L".css") == 0) loadCss(filename);
                 else { page_ = 1; layout(); importImage(filename); }
             }
-            else setMessage(L"Drop one image, CSS or .plugin.js file at a time.", true);
+            else setMessage(L"Drop one plugin, image or CSS file at a time.", true);
             DragFinish(dropped); return 0;
         }
         case kRefreshResult:
@@ -1553,7 +1567,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
         } else {
             Options options = parseOptions();
             if (options.help) {
-                std::fwprintf(stdout, L"BetterPhoenix native desktop manager\nUsage: betterphoenix.exe [--workspace <folder>] [--page appearance|background|plugins|client|updates|quick-css] [--import-image <absolute-path>] [--client-path <absolute-exe>] [--no-update-check] [--quit-after-ms <100..3600000>]\nWithout --workspace, packaged apps use their adjacent data folder. --client-path selects a client without starting it. --no-update-check skips automatic checks for this session; Check now remains available.\n");
+                std::fwprintf(stdout, L"BetterPhoenix native desktop manager\nUsage: betterphoenix.exe [--workspace <folder>] [--page appearance|background|plugins|client|updates|quick-css] [--install-plugin <absolute-path>] [--import-image <absolute-path>] [--client-path <absolute-exe>] [--no-update-check] [--quit-after-ms <100..3600000>]\nWithout --workspace, packaged apps use their adjacent data folder. --client-path selects a client without starting it. --no-update-check skips automatic checks for this session; Check now remains available.\n");
                 result = 0;
             } else {
                 if (options.workspace.empty()) options.workspace = findWorkspace();

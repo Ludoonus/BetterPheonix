@@ -166,6 +166,34 @@ int main(int argc, char** argv) {
     for (const auto& p : host.scan()) if (p.id == L"oneko-js") stoppedClean = !p.running;
     if (!stoppedClean) { std::printf("FAIL: cleanup (still running after stop)\n"); return 1; }
 
+    if (argc == 3) {
+        try {
+            const auto id = host.installScript(bp::fs::path(argv[2]));
+            host.scan();
+            if (id != L"oneko") throw std::runtime_error("Unexpected wrapper ID");
+            for (int pass = 0; pass < 3; ++pass) {
+                if (!host.setEnabled(id, true)) {
+                    std::printf("FAIL wrapper start: %ls\n", host.status(id).c_str()); return 1;
+                }
+                bp::compat::JsCompatRuntime* wrapped = nullptr;
+                for (const auto& p : host.scan())
+                    if (p.id == id && p.running) wrapped = static_cast<bp::compat::JsCompatRuntime*>(p.jsRuntime);
+                if (!wrapped) throw std::runtime_error("Missing wrapper runtime");
+                pumpFor(std::chrono::milliseconds(440));
+                if (!wrapped->overlayVisible() || !wrapped->framesRendered() ||
+                    wrapped->debugRun("document.getElementById('oneko')?.style.backgroundImage.includes('14bab15a755d0e35cd4ae19c931d96d306f99f42')") != "true")
+                    throw std::runtime_error("Original wrapper did not show the pinned image");
+                if (!wrapped->invokeLifecycle("stop") ||
+                    wrapped->debugRun("document.getElementById('oneko') === null") != "true")
+                    throw std::runtime_error("Wrapper left a connected sprite");
+                if (!host.setEnabled(id, false)) throw std::runtime_error("Wrapper did not disable");
+            }
+            std::puts("PASS oneko-original-wrapper offline-fetch sprite stop reload");
+        } catch (const std::exception& e) {
+            std::printf("FAIL source wrapper: %s\n", e.what());
+            return 1;
+        }
+    }
     DestroyWindow(client);
     CoUninitialize();
 

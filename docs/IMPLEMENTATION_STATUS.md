@@ -28,13 +28,19 @@ These checks used a fresh extraction of the Windows x64 preview with Phoenix 2.0
 
 The background sampler counted visible client pixels at 11-pixel intervals. The sprite check compared a 32 × 32 region to the original GIF. Neither check retained chat text or screenshots. **Resources ready** alone cannot establish visible output. The renderer now tracks successful surface resizes independently of damage rectangles and composites the background behind translucent panels. The software and hardware DirectComposition tests each checked 25,614 samples including partial redraws, suspend/resume, resize, Fit margins and aligned zoom.
 
-Oneko uses a passive Windows layer that follows the active client. Coverage includes the original JS engine and GIF. The Vencord TypeScript wrapper and arbitrary Discord UI slots remain unverified. The host test also covers hiding, resuming and ten enable/disable cycles. Mixed-DPI transitions, sustained animation cost and input latency remain unmeasured.
+Oneko uses a passive Windows layer that follows the active client. Coverage includes the original JS engine and GIF. A separate source-import test loads the unchanged Vencord TypeScript wrapper, verifies its pinned sprite and exercises start and stop three times. Arbitrary Discord UI slots remain unverified. The host test also covers hiding, resuming and ten enable/disable cycles. Mixed-DPI transitions, sustained animation cost and input latency remain unmeasured.
 
 The first file-based clock test required a manual redraw to appear and left 52 sampled background pixels after disable. The new manager displays passive JS panels directly. The test above needed no manual redraw.
 
+## Installing original sources
+
+[Source import](LOCAL_PLUGINS.md#install-a-vencord-plugin) accepts a local Vencord entry or folder, compiles the static module graph offline, and stores a disabled copy. The portable UI test imports the original SpotifyControls TSX and verifies activation, worker reload, restart, removal and undo. A second test loads an independent plugin with a nested module and checks that changing the source after installation cannot change the installed copy.
+
+In a separate development run, the installed SpotifyControls script from the extracted ZIP rendered over the Phoenix account group. Windows mouse messages reached pause, seek and play against a test-owned silent player. No actual Spotify session was used.
+
 ## Original plugin evidence
 
-- On Phoenix 2.0.101321 at 96 DPI, a portable session showed Oneko at two positions near the window controls and Friends. Both frames belonged to the same JS worker. The installed engine and GIF matched the repo files byte for byte. The full Vencord wrapper remains unverified.
+- On Phoenix 2.0.101321 at 96 DPI, a portable session showed Oneko at two positions near the window controls and Friends. Both frames belonged to the same JS worker. The installed engine and GIF matched the repo files byte for byte. That live run used the built-in engine. The wrapper test uses an isolated window.
 - [SpotifyControls checks](VENCORD_COMPAT.md#reproduce-the-development-fixtures) use the original six upstream files. The native test checks text, cover art, five SVG icons, the timeline, timestamps and Windows mouse input. A second test changed the Pause icon color via CSS.
 - In a separate live run against Phoenix 2.0.101321 at 96 DPI, Windows reported the account group at (6, 967) with size 317 × 58. The panel occupied (6, 812) through (323, 967). The original controls paused an owned silent player, sought to 0:30 of 2:00 and resumed. The layer disappeared after the session ended. This was a development probe with test artwork. Actual Spotify playback, pixel parity against the reference, integration into the sidebar layout, other locales and other scales remain open.
 - SpotifyCrack is unsupported. Its Webpack patches have no corresponding target in this host.

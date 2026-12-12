@@ -52,7 +52,7 @@ Overrides sit above your Appearance palette. **Clear CSS** and save to return to
 
 Open **Plugins**, select **Oneko** and choose **Enable**. Bring Phoenix to the foreground and move the pointer inside the window. The cat follows without intercepting clicks. You can minimize the manager. Closing it stops plugins. Built-in code is restored from the executable under `data/.local/bundled/`. Your own packages belong in `data/plugins/<name>/`. To install a trusted `.plugin.js` file, choose **Add plugin...** or drop the file onto the manager. Choose **Enable** when you are ready. Try [WelcomeBack and Local clock](LOCAL_PLUGINS.md). Each enabled JS plugin has its own worker. Workers run under your account. Native DLLs run inside the manager.
 
-SpotifyControls and SpotifyCrack remain development fixtures. See [current support](COMPATIBILITY.md).
+For the latest source build, drop a Vencord plugin folder onto the manager or use **Plugins → Add plugin...** to choose `index.ts`, `index.tsx` or a BetterDiscord `.plugin.js` file. The manager imports locally and leaves the plugin disabled. Read [plugin setup and current limits](LOCAL_PLUGINS.md#install-a-vencord-plugin) before enabling it.
 
 ## Use the native Windows renderer
 

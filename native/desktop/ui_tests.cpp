@@ -134,11 +134,12 @@ void wait(OwnedApp& app, const std::function<bool()>& ready, const char* failure
     }
     throw std::runtime_error(std::string(failure) + diagnostic);
 }
-ULONGLONG launch(OwnedApp& app, const fs::path& executable, const fs::path& workspace = {}, const fs::path& image = {}) {
+ULONGLONG launch(OwnedApp& app, const fs::path& executable, const fs::path& workspace = {}, const fs::path& image = {}, const fs::path& plugin = {}) {
     require(!app.process, "Close the previous owned desktop process before relaunching");
     auto command = quote(executable.wstring()) + L" --no-update-check --quit-after-ms 25000";
     if (!workspace.empty()) command += L" --workspace " + quote(workspace.wstring());
     else command += L" --page plugins";
+    if (!plugin.empty()) command += L" --install-plugin " + quote(plugin.wstring());
     if (!image.empty()) command += L" --import-image " + quote(image.wstring());
     STARTUPINFOW startup{}; startup.cb = sizeof(startup);
     startup.dwFlags = STARTF_USESHOWWINDOW; startup.wShowWindow = SW_SHOWNOACTIVATE;
@@ -410,6 +411,32 @@ int wmain(int argc, wchar_t** argv) {
         require(text(control(app, 120)) == portableName, "Standalone restart did not retain the saved portable theme name");
         require(portableModel.load().colors == preset(2).colors, "Standalone restart did not retain the saved portable palette");
         noFalseReceipt(app);
+        close(app);
+
+        launch(app, portableExecutable, {}, {}, inputWorkspace / L"original player" / L"index.tsx");
+        filter(L"SpotifyControls");
+        const auto imported = portableData / L"plugins/vc-SpotifyControls.vencord.js";
+        require(fs::is_regular_file(imported) && send(control(app,810), LB_GETCOUNT) == 1,
+                "The portable app did not install the original TSX entry");
+        require(workers(app,portableExecutable).empty() && text(control(app,811)) == L"Enable",
+                "Imported source ran before Enable");
+        click(app,811);
+        require(text(control(app,811)) == L"Disable" && workers(app,portableExecutable).size() == 1,
+                "Imported source did not start in a worker");
+        click(app,814);
+        require(text(control(app,811)) == L"Disable" && workers(app,portableExecutable).size() == 1,
+                "Imported source failed to reload");
+        close(app);
+        launch(app,portableExecutable);
+        filter(L"SpotifyControls");
+        require(text(control(app,811)) == L"Disable" && workers(app,portableExecutable).size() == 1,
+                "Enabled source did not survive a portable restart");
+        click(app,816);
+        require(!fs::exists(imported) && workers(app,portableExecutable).empty(),
+                "Imported source failed to stop and archive");
+        click(app,817);
+        require(fs::is_regular_file(imported) && text(control(app,811)) == L"Enable" && workers(app,portableExecutable).empty(),
+                "Restored source should remain disabled");
         close(app);
 
         const auto physical = fs::canonical(workspace);
