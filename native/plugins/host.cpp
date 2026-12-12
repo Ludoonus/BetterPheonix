@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "host.hpp"
+#include "plugin_store.hpp"
+#include "worker.hpp"
+#include <memory>
 #include "compat/js_compat.hpp"
 #include <fstream>
 #include <list>
@@ -80,26 +83,73 @@ std::string jsonGetString(const std::string& json, const std::string& key) {
     return out;
 }
 
-bool jsonGetBool(const std::string& json, const std::string& key, bool fallback) {
-    const std::string needle = "\"" + key + "\"";
-    size_t pos = json.find(needle);
-    if (pos == std::string::npos) return fallback;
-    pos = json.find(':', pos + needle.size());
-    if (pos == std::string::npos) return fallback;
-    size_t rest = pos + 1;
-    while (rest < json.size() && isspace(static_cast<unsigned char>(json[rest]))) ++rest;
-    if (json.compare(rest, 4, "true") == 0) return true;
-    if (json.compare(rest, 5, "false") == 0) return false;
-    return fallback;
+bool isScript(const fs::path& file) {
+    const auto name = file.filename().wstring();
+    constexpr wchar_t suffix[] = L".plugin.js";
+    return name.size() > std::size(suffix) - 1 &&
+        !_wcsicmp(name.c_str() + name.size() - (std::size(suffix) - 1), suffix);
 }
 
-// state.json lives beside the manifest and stores only the enabled flag.
-bool readEnabled(const fs::path& dir) {
-    std::ifstream in(dir / L"state.json");
-    if (!in) return false;
-    std::stringstream buf;
-    buf << in.rdbuf();
-    return jsonGetBool(buf.str(), "enabled", false);
+PluginInfo scriptInfo(const fs::path& file) {
+    PluginInfo info;
+    info.runtime = L"js";
+    info.capabilities = BPH_CAP_OVERLAY | BPH_CAP_SETTINGS;
+    info.directory = file.parent_path();
+    info.entryFile = file;
+    info.singleFile = true;
+    info.name = file.stem().stem().wstring();
+    std::error_code ec;
+    if (fs::file_size(file, ec) > 8 * 1024 * 1024 || ec) {
+        info.status = L"Script is unreadable or larger than 8 MiB";
+        return info;
+    }
+    std::ifstream input(file, std::ios::binary);
+    std::string header(8192, '\0');
+    input.read(header.data(), static_cast<std::streamsize>(header.size()));
+    header.resize(static_cast<size_t>(input.gcount()));
+    const auto start = header.find("/**");
+    const auto end = header.find("*/", start);
+    if (start == std::string::npos || end == std::string::npos) {
+        info.status = L"Expected a BetterDiscord metadata header";
+        return info;
+    }
+    const auto field = [&](std::string tag) {
+        const auto at = header.find(tag, start);
+        if (at >= end) return std::wstring();
+        const auto first = header.find_first_not_of(" \t", at + tag.size());
+        if (first >= end) return std::wstring();
+        auto part = header.substr(first, std::min(end, header.find_first_of("\r\n", first)) - first);
+        part.erase(part.find_last_not_of(" \t") + 1);
+        return narrowToWide(part);
+    };
+    info.id = field("@name ");
+    info.version = field("@version ");
+    info.author = field("@author ");
+    if (info.id.empty() || info.id.size() > 128) {
+        info.status = L"Missing or invalid @name";
+        return info;
+    }
+    info.name = info.id;
+    info.available = true;
+    return info;
+}
+
+std::wstring switchOwner(const PluginInfo& p, const fs::path& workspace) {
+    // The activation belongs to this installation, independent from saved settings.
+    const auto file = p.entryFile.lexically_relative(workspace).generic_wstring();
+    return L"enabled:" + std::to_wstring(p.capabilities) + L":" + std::to_wstring(p.id.size()) +
+        L":" + p.id + L":" + p.runtime + L":" + file;
+}
+
+bool containedFile(const fs::path& root, const fs::path& file) {
+    std::error_code ec;
+    if (!fs::is_regular_file(file, ec)) return false;
+    const auto actual = fs::canonical(file, ec);
+    if (ec) return false;
+    const auto base = fs::canonical(root, ec);
+    if (ec) return false;
+    const auto relative = actual.lexically_relative(base);
+    return !relative.empty() && !relative.is_absolute() && *relative.begin() != L"..";
 }
 
 } // namespace
@@ -107,6 +157,8 @@ bool readEnabled(const fs::path& dir) {
 struct PluginHost::Impl {
     fs::path workspace;
     std::list<PluginInfo> plugins;
+    fs::path workerApp;
+    std::map<std::wstring, std::unique_ptr<addon::Worker>> workers;
 
     explicit Impl(fs::path ws) : workspace(std::move(ws)) {}
     fs::path root() const { return workspace / L"plugins"; }
@@ -119,6 +171,8 @@ struct PluginHost::Impl {
 PluginHost::PluginHost(fs::path workspace, HWND)
     : impl_(new Impl(std::move(workspace))) {}
 
+void PluginHost::isolateScripts(const fs::path& executable) { impl_->workerApp = executable; }
+
 PluginHost::~PluginHost() { stopAll(); delete impl_; }
 
 std::vector<PluginInfo> PluginHost::scan() {
@@ -129,7 +183,12 @@ std::vector<PluginInfo> PluginHost::scan() {
     const auto builtin = impl_->workspace / L".local" / L"bundled" / L"oneko-js";
     if (fs::is_regular_file(builtin / L"plugin.json", ec)) entries.emplace_back(builtin);
     for (const auto& entry : entries) {
-        if (!entry.is_directory()) continue;
+        const auto attrs = GetFileAttributesW(entry.path().c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+        if (!entry.is_directory(ec)) {
+            if (isScript(entry.path()) && entry.is_regular_file(ec)) discovered.push_back(scriptInfo(entry.path()));
+            continue;
+        }
         auto manifestPath = entry.path() / L"plugin.json";
         std::ifstream in(manifestPath);
         // BetterDiscord/Vencord-style package: manifest.json + index.js entry.
@@ -140,7 +199,6 @@ std::vector<PluginInfo> PluginHost::scan() {
             if (fs::exists(bdManifest) && fs::exists(bdEntry)) {
                 PluginInfo info;
                 info.directory = entry.path();
-                info.enabled = readEnabled(entry.path());
                 std::ifstream bdIn(bdManifest);
                 std::stringstream bdBuf;
                 bdBuf << bdIn.rdbuf();
@@ -148,7 +206,9 @@ std::vector<PluginInfo> PluginHost::scan() {
                 info.id = narrowToWide(jsonGetString(bdJson, "name"));
                 if (info.id.empty()) info.id = entry.path().filename().wstring();
                 info.name = info.id;
-                info.available = true;
+                info.version = narrowToWide(jsonGetString(bdJson, "version"));
+                info.author = narrowToWide(jsonGetString(bdJson, "author"));
+                info.available = containedFile(entry.path(), bdEntry);
                 info.runtime = L"js";
                 info.entryFile = bdEntry;
                 info.capabilities = BPH_CAP_OVERLAY;
@@ -159,7 +219,6 @@ std::vector<PluginInfo> PluginHost::scan() {
         }
         PluginInfo info;
         info.directory = entry.path();
-        info.enabled = readEnabled(entry.path());
         if (!in) {
             info.name = entry.path().filename().wstring();
             info.status = L"No plugin.json manifest; skipped";
@@ -175,6 +234,7 @@ std::vector<PluginInfo> PluginHost::scan() {
             })) continue;
         info.name = narrowToWide(jsonGetString(json, "name"));
         info.version = narrowToWide(jsonGetString(json, "version"));
+        info.author = narrowToWide(jsonGetString(json, "author"));
         std::string entryName = jsonGetString(json, "entry");
         info.runtime = narrowToWide(jsonGetString(json, "runtime"));
         std::string spriteName = jsonGetString(json, "sprite");
@@ -196,7 +256,9 @@ std::vector<PluginInfo> PluginHost::scan() {
         std::wstring problem;
         if (info.id.empty()) problem = L"Manifest is missing an id";
         else if (caps & ~kKnownCapabilities) problem = L"Manifest requests unknown capabilities";
-        else if (!fs::exists(info.entryFile)) problem = L"Entry DLL is missing";
+        else if (!containedFile(entry.path(), info.entryFile)) problem = L"Missing entry file inside the plugin folder";
+        else if (!info.spriteFile.empty() && !containedFile(entry.path(), info.spriteFile)) problem = L"Missing sprite inside the plugin folder";
+        else if (!info.runtime.empty() && info.runtime != L"js" && info.runtime != L"native" && info.runtime != L"dll") problem = L"Unsupported plugin runtime";
         info.available = problem.empty();
         if (!problem.empty()) {
             info.status = problem;
@@ -207,6 +269,10 @@ std::vector<PluginInfo> PluginHost::scan() {
     }
     // Keep the original node alive. Both the DLL and HostCtx hold addresses
     // inside it, and JS packages must retain their single runtime across scans.
+    std::unique_ptr<addon::Store> store;
+    if (!discovered.empty()) {
+        try { store = std::make_unique<addon::Store>(impl_->workspace); } catch (...) {}
+    }
     for (auto& candidate : discovered) {
         if (candidate.id.empty()) continue;
         const auto duplicates = std::count_if(discovered.begin(), discovered.end(), [&](const auto& p) {
@@ -216,6 +282,23 @@ std::vector<PluginInfo> PluginHost::scan() {
             candidate.status = L"Duplicate plugin ID";
             candidate.available = false;
             candidate.enabled = false;
+        } else if (candidate.available) {
+            try {
+                if (!store) throw std::runtime_error("Plugin storage unavailable");
+                const auto settings = store->load(switchOwner(candidate, impl_->workspace));
+                candidate.enabled = settings.contains("enabled") && settings.at("enabled") == "1";
+                // Only the manager-owned built-in can inherit the old switch.
+                if (settings.empty() && candidate.directory == builtin) {
+                    std::ifstream previous(builtin / L"state.json");
+                    std::string text;
+                    std::getline(previous, text);
+                    candidate.enabled = text == "{\"enabled\":true}";
+                }
+                candidate.status = candidate.enabled ? L"Ready to start" : L"Disabled";
+            } catch (...) {
+                candidate.available = false;
+                candidate.status = L"Check permissions on the portable data folder";
+            }
         }
     }
     for (auto& old : impl_->plugins) {
@@ -250,12 +333,27 @@ bool PluginHost::start(const std::wstring& id) {
     if (p->running) return true;
     if (p->runtime == L"js") {
         if (!fs::exists(p->entryFile) || (!p->spriteFile.empty() && !fs::exists(p->spriteFile))) { p->status = L"Plugin source or sprite is missing"; return false; }
+        if (!impl_->workerApp.empty()) {
+            auto worker = std::make_unique<addon::Worker>();
+            if (!worker->launch(impl_->workerApp, impl_->workspace, *p, clientWindow())) return false;
+            impl_->workers[id] = std::move(worker);
+            p->running = true;
+            p->status = L"Running in a separate process";
+            return true;
+        }
         auto* runtime = new bp::compat::JsCompatRuntime(clientWindow(), p->spriteFile, p->entryFile);
         runtime->setClientWindowResolver([this] { return clientWindow(); });
         // Use one passive, in-memory layer per visual JS package. Discord's
         // partial redraws cannot reliably retire a stale text row or sprite.
         if (p->spriteFile.empty() && (p->capabilities & BPH_CAP_OVERLAY)) runtime->enableNativePanel();
-        if (!runtime->start()) { p->status = runtime->error(); delete runtime; return false; }
+        if (!runtime->loadStorage(impl_->workspace, p->id) || !runtime->start()) {
+            p->status = runtime->error(); delete runtime; return false;
+        }
+        if (p->singleFile && !runtime->hasLifecycle()) {
+            p->status = L"Missing module.exports start() and stop()";
+            delete runtime;
+            return false;
+        }
         p->jsRuntime = runtime;
         p->running = true;
         // BetterDiscord contract: module.exports.start() after evaluation.
@@ -266,6 +364,9 @@ bool PluginHost::start(const std::wstring& id) {
             p->jsRuntime = nullptr;
             p->running = false;
             return false;
+        }
+        if (!runtime->flushStorage(true)) {
+            stop(id); p->status = L"Could not save plugin settings."; return false;
         }
         p->status = L"Running";
         return true;
@@ -336,6 +437,7 @@ bool PluginHost::start(const std::wstring& id) {
 void PluginHost::stop(const std::wstring& id) {
     auto* p = impl_->byId(id);
     if (!p || !p->running) return;
+    impl_->workers.erase(id);
     if (p->jsRuntime) {
         auto* runtime = static_cast<bp::compat::JsCompatRuntime*>(p->jsRuntime);
         // BetterDiscord contract: module.exports.stop() before teardown.
@@ -353,7 +455,14 @@ void PluginHost::stop(const std::wstring& id) {
 }
 
 std::wstring PluginHost::stopTimedOut() {
+    const HWND client = impl_->workers.empty() ? nullptr : clientWindow();
     for (auto& plugin : impl_->plugins) {
+        if (const auto it = impl_->workers.find(plugin.id); it != impl_->workers.end()) {
+            if (it->second->healthy(client)) continue;
+            const bool saved = setEnabled(plugin.id, false);
+            if (!saved) stop(plugin.id);
+            return plugin.name + (saved ? L" stopped responding and was disabled." : L" stopped responding. Check the data folder.");
+        }
         const auto* runtime = static_cast<bp::compat::JsCompatRuntime*>(plugin.jsRuntime);
         if (!runtime || !runtime->timedOut()) continue;
         const bool saved = setEnabled(plugin.id, false);
@@ -364,7 +473,12 @@ std::wstring PluginHost::stopTimedOut() {
 }
 
 void PluginHost::startEnabled() {
-    for (const auto& p : impl_->plugins) if (p.enabled) start(p.id);
+    for (auto& p : impl_->plugins) {
+        if (!p.enabled || start(p.id)) continue;
+        const auto reason = p.status;
+        setEnabled(p.id, false);
+        p.status = reason;
+    }
 }
 
 void PluginHost::stopAll() {
@@ -376,15 +490,14 @@ bool PluginHost::setEnabled(const std::wstring& id, bool enabled) {
     if (!p || !p->available) return false;
     const bool wasRunning = p->running;
     if (enabled && !start(id)) return false;
-    const auto file = p->directory / L"state.json";
-    const auto tmp = p->directory / L"state.json.tmp";
-    std::ofstream out(tmp, std::ios::trunc);
-    out << "{\"enabled\":" << (enabled ? "true" : "false") << "}\n";
-    out.close();
-    if (!out || !MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+    try {
+        addon::Store db(impl_->workspace);
+        const auto key = switchOwner(*p, impl_->workspace);
+        if (!db.save(key, db.load(key), {{"enabled", enabled ? "1" : "0"}}))
+            throw std::runtime_error("Plugin activation was not saved");
+    } catch (...) {
         if (!wasRunning && enabled) stop(id);
-        std::error_code ec;
-        fs::remove(tmp, ec);
+        p->status = L"Could not save changes in the portable data folder.";
         return false;
     }
     if (!enabled) stop(id);
@@ -397,45 +510,70 @@ HWND PluginHost::clientWindow() const {
 }
 
 bool PluginHost::getSetting(const std::wstring& id, const std::wstring& key, std::wstring& out) const {
-    std::ifstream in(impl_->root() / id / L"settings.json");
-    if (!in) return false;
-    std::stringstream buf;
-    buf << in.rdbuf();
-    const auto json = buf.str();
-    const auto value = jsonGetString(json, wideToNarrow(key));
-    if (value.empty()) return false;
-    out = narrowToWide(value);
-    return true;
+    try {
+        const auto data = addon::Store(impl_->workspace).load(L"native:" + id);
+        auto it = data.find(wideToNarrow(key));
+        if (it == data.end()) return false;
+        out = narrowToWide(it->second);
+        return true;
+    } catch (...) { return false; }
 }
 
 bool PluginHost::setSetting(const std::wstring& id, const std::wstring& key, const std::wstring& value) {
-    const auto dir = impl_->root() / id;
+    try {
+        addon::Store db(impl_->workspace);
+        const auto owner = L"native:" + id;
+        auto before = db.load(owner), next = before;
+        next[wideToNarrow(key)] = wideToNarrow(value);
+        return db.save(owner, before, next);
+    } catch (...) { return false; }
+}
+
+std::wstring PluginHost::takeNotice() {
+    for (auto& pair : impl_->workers) {
+        auto message = pair.second->takeNotice();
+        if (!message.empty()) return message;
+    }
+    for (const auto& p : impl_->plugins) {
+        if (!p.jsRuntime) continue;
+        auto text = static_cast<compat::JsCompatRuntime*>(p.jsRuntime)->takeNotice();
+        if (!text.empty()) return p.name + L"  ·  " + text;
+    }
+    return {};
+}
+
+std::wstring PluginHost::status(const std::wstring& id) const {
+    auto* p = impl_->byId(id);
+    return p ? p->status : L"Package is no longer installed.";
+}
+
+bool PluginHost::reload(const std::wstring& id) {
+    auto* p = impl_->byId(id);
+    if (!p || !p->enabled || !p->available) return false;
+    stop(id);
+    scan();
+    p = impl_->byId(id);
+    return p && p->available && p->enabled && start(id);
+}
+
+std::wstring PluginHost::installScript(const fs::path& source) {
+    if (!isScript(source) || !fs::is_regular_file(source)) throw std::runtime_error("Choose a .plugin.js file.");
+    const auto candidate = scriptInfo(source);
+    if (!candidate.available) throw std::runtime_error("Expected a .plugin.js file with a BetterDiscord @name header, up to 8 MiB.");
+    for (const auto& p : scan())
+        if (!_wcsicmp(p.id.c_str(), candidate.id.c_str())) throw std::runtime_error("This plugin is already installed.");
+    const auto root = impl_->root();
+    fs::create_directories(root);
+    if (fs::canonical(root) != fs::canonical(impl_->workspace) / L"plugins") throw std::runtime_error("Choose a normal plugins folder.");
+    auto installed = candidate;
+    installed.entryFile = root / source.filename();
+    addon::Store db(impl_->workspace);
+    const auto key = switchOwner(installed, impl_->workspace);
+    if (!db.save(key, db.load(key), {{"enabled", "0"}})) throw std::runtime_error("Could not save plugin preferences.");
     std::error_code ec;
-    fs::create_directories(dir, ec);
-    // Read-modify-write preserving other keys.
-    std::string json;
-    {
-        std::ifstream in(dir / L"settings.json");
-        if (in) { std::stringstream buf; buf << in.rdbuf(); json = buf.str(); }
-    }
-    const std::string valueUtf8 = wideToNarrow(value);
-    const std::string needle = "\"" + wideToNarrow(key) + "\"";
-    if (const auto pos = json.find(needle); pos != std::string::npos) {
-        const auto colon = json.find(':', pos);
-        const auto q1 = json.find('"', json.find('"', colon + 1));
-        const auto q2 = json.find('"', q1 + 1);
-        if (q1 != std::string::npos && q2 != std::string::npos) {
-            json.replace(q1, q2 - q1 + 1, "\"" + valueUtf8 + "\"");
-        }
-    } else {
-        if (json.empty() || json.front() != '{') json = "{";
-        else if (json.back() != '}') json = json.substr(0, json.size() - 1);
-        if (json.size() > 1) json += ",";
-        json += "\"" + wideToNarrow(key) + "\":\"" + valueUtf8 + "\"}";
-    }
-    std::ofstream out(dir / L"settings.json", std::ios::trunc);
-    out << json << "\n";
-    return true;
+    if (!fs::copy_file(source, installed.entryFile, fs::copy_options::none, ec))
+        throw std::runtime_error("Could not copy the plugin. Check for an existing file with that name.");
+    return installed.id;
 }
 
 } // namespace bp

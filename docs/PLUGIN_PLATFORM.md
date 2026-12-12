@@ -2,7 +2,7 @@
 
 Design as of **2026-12-10, America/New_York**. The interfaces below are proposed, not existing APIs.
 
-For the working API and a tested example, see [Write a local plugin](LOCAL_PLUGINS.md).
+The current Windows implementation starts one QuickJS worker per enabled script. This keeps failures local to a plugin, at the cost of one process per addon. Native DLLs still share the manager process. See [Write a local plugin](LOCAL_PLUGINS.md) for the working API and examples.
 
 ## Purpose
 

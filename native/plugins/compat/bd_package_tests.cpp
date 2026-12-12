@@ -8,6 +8,7 @@
 #include "js_compat.hpp"
 #include <objbase.h>
 #include <cstdio>
+#include <fstream>
 #include <chrono>
 #include <thread>
 
@@ -59,6 +60,7 @@ int main(int argc, char** argv) {
         probe.setClientWindowResolver([client] { return client; });
         if (!probe.start()) { std::printf("FAIL: probe start: %ls\n", probe.error().c_str()); return 1; }
         pumpFor(std::chrono::milliseconds(700));
+        if (probe.takeNotice() != L"Ready") return 1;
         probe.stop();
         if (probe.lastError() != L"") { std::printf("FAIL: probe error: %ls\n", probe.lastError().c_str()); return 1; }
         const auto& log = probe.pluginLog();
@@ -73,15 +75,15 @@ int main(int argc, char** argv) {
         if (!hasStore) { std::printf("FAIL: localStorage round trip not observed\n"); return 1; }
         if (!hasTimer) { std::printf("FAIL: setTimeout did not fire on the tick\n"); return 1; }
         if (!hasReject) { std::printf("FAIL: BdApi object not exposed\n"); return 1; }
-        bool hasDataStore = false, hasDelete = false, hasUiReject = false;
+        bool hasDataStore = false, hasDelete = false, hasNotice = false;
         for (const auto& line : log) {
             if (line.find("log: datastore:7") != std::string::npos) hasDataStore = true;
             if (line.find("log: after-delete:undefined") != std::string::npos) hasDelete = true;
-            if (line.find("log: ui:rejected") != std::string::npos) hasUiReject = true;
+            if (line.find("log: ui:accepted") != std::string::npos) hasNotice = true;
         }
         if (!hasDataStore) { std::printf("FAIL: BdApi.DataStore.set/get not observed\n"); return 1; }
         if (!hasDelete) { std::printf("FAIL: BdApi.DataStore.delete not observed\n"); return 1; }
-        if (!hasUiReject) { std::printf("FAIL: BdApi.UI did not fail actionably\n"); return 1; }
+        if (!hasNotice) { std::printf("FAIL: BdApi.UI.showToast did not run\n"); return 1; }
     }
 
     // ---- Original TypeScript source fails honestly (no silent no-op).
@@ -182,8 +184,73 @@ int main(int argc, char** argv) {
         ShowWindow(client, SW_HIDE);
     }
 
+    // Package data and activation survive across hosts. The author-supplied
+    // state file must never be enough to enable an installed user package.
+    {
+        std::ofstream(workspace / L"plugins/local-clock/state.json") << R"({"enabled":true})";
+        bp::PluginHost install(workspace);
+        for (const auto& p : install.scan())
+            if (p.id == L"local-clock" && p.enabled) return 1;
+        const auto id = install.installScript(workspace / L"WelcomeBack.plugin.js");
+        if (id != L"WelcomeBack") return 1;
+        bool duplicate = false;
+        try { install.installScript(workspace / L"WelcomeBack.plugin.js"); }
+        catch (...) { duplicate = true; }
+        if (!duplicate) return 1;
+        bool found = false;
+        for (const auto& p : install.scan())
+            if (p.id == id && p.available && !p.enabled && !p.running && p.author == L"BetterPhoenix") found = true;
+        if (!found || !install.setEnabled(id, true)) return 1;
+        if (install.takeNotice().find(L"Start 1") == std::wstring::npos) return 1;
+        if (!install.reload(id) || install.takeNotice().find(L"Start 2") == std::wstring::npos) return 1;
+        if (!install.setSetting(id, L"quotes", L"雪 \"\" \\") || !install.setSetting(id, L"empty", L"")) return 1;
+    }
+    {
+        bp::PluginHost restored(workspace);
+        restored.scan();
+        restored.startEnabled();
+        if (restored.takeNotice().find(L"Start 3") == std::wstring::npos) return 1;
+        std::wstring value;
+        if (!restored.getSetting(L"WelcomeBack", L"quotes", value) || value != L"雪 \"\" \\" ||
+            !restored.getSetting(L"WelcomeBack", L"empty", value) || !value.empty()) return 1;
+        if (!restored.setEnabled(L"WelcomeBack", false)) return 1;
+    }
+    {
+        const auto script = workspace / L"plugins/bd-lifecycle/index.js";
+        using Runtime = bp::compat::JsCompatRuntime;
+        Runtime a(client, {}, script), b(client, {}, script);
+        if (!a.loadStorage(workspace, L"one") || !b.loadStorage(workspace, L"two") || !a.start() || !b.start()) return 1;
+        if (a.debugRun(R"JS(
+            localStorage.setItem("x/y","123");
+            BdApi.DataStore.set("x","y","legacy");
+            BdApi.Data.save("x","y",{count:7,items:[null,"雪",false]});
+            localStorage.setItem("nul\0key","value\0end");
+            localStorage.length===2 && new BdApi("x").Data.load("y").count===7
+        )JS") != "true") return 1;
+        if (b.debugRun("localStorage.getItem('x/y')===null && BdApi.Data.load('x','y')===undefined") != "true") return 1;
+        if (!a.flushStorage(true) || !b.flushStorage(true)) return 1;
+        a.stop(); b.stop();
+        Runtime restored(client, {}, script);
+        if (!restored.loadStorage(workspace, L"one") || !restored.start()) return 1;
+        if (restored.debugRun(R"JS(
+            localStorage.getItem("x/y")==="123" && localStorage.getItem("nul\0key")==="value\0end" &&
+            BdApi.DataStore.get("x","y")==="legacy" && BdApi.Data.load("x","y").items[1]==="雪"
+        )JS") != "true") return 1;
+        if (restored.debugRun("localStorage.clear(); BdApi.Data.delete('x','y'); localStorage.length===0") != "true") return 1;
+        if (!restored.flushStorage(true)) return 1;
+        restored.stop();
+        Runtime failed(client, {}, script);
+        if (!failed.loadStorage(workspace, L"one") || !failed.start()) return 1;
+        if (failed.debugRun("localStorage.length===0 && BdApi.Data.load('x','y')===undefined && BdApi.DataStore.get('x','y')==='legacy'") != "true") return 1;
+        failed.debugRun("localStorage.setItem('bad','value')");
+        failed.stop(); // no accepted lifecycle
+        Runtime clean(client, {}, script);
+        if (!clean.loadStorage(workspace, L"one") || !clean.start() || clean.debugRun("localStorage.getItem('bad')===null") != "true") return 1;
+        if (clean.debugRun("try{for(let n=0;n<17;n++)localStorage.setItem(n,'x'.repeat(65536));false}catch(e){e instanceof RangeError}") != "true") return 1;
+    }
+
     DestroyWindow(client);
     CoUninitialize();
-    std::printf("PASS bd-package-discovery shared-contracts ts-rejection bd-lifecycle\n");
+    std::printf("PASS bd-package-discovery shared-contracts ts-rejection bd-lifecycle standalone-install scoped-storage reload restart\n");
     return 0;
 }

@@ -20,7 +20,7 @@
 
 BetterPhoenix is a native Windows desktop companion for customizing Discord Phoenix. Its compact appearance manager uses Windows controls, file dialogs and image decoding. The executable runs independently of Node.js, browsers and a local server.
 
-The current Windows source includes a Quick CSS palette editor and a QuickJS plugin host. Oneko is the first bundled plugin. SpotifyControls and SpotifyCrack are still prototypes. See the [priority specifications](docs/research/PRIORITY_PLUGINS.md).
+The current Windows source includes a Quick CSS palette editor and a QuickJS plugin host. Turn on the bundled Oneko or try the [WelcomeBack plugin](examples/WelcomeBack.plugin.js) with **Plugins → Add plugin...**. SpotifyControls and SpotifyCrack are still prototypes. See the [priority specifications](docs/research/PRIORITY_PLUGINS.md).
 
 > [!IMPORTANT]
 > **Early Windows desktop preview.** Ember colors have been observed in native Phoenix build `2.0.101321`. The renderer still uses graphics heuristics, so coverage varies across screens. Read [current support](docs/COMPATIBILITY.md) for tested behavior and remaining gaps.
@@ -58,7 +58,7 @@ See [setup and first launch](docs/GETTING_STARTED.md), [current support](docs/CO
 | Apply status | Live session, heartbeat and revision stages; a save alone does not report applied |
 | Blur, spacing, text size | Development studio preview only; omitted from the desktop controls |
 | Quick CSS in source | Import CSS or paste root color variables. Clear overrides to restore your palette. |
-| Plugins in source | Oneko followed the pointer on Phoenix 2.0.101321. Load [local packages](docs/LOCAL_PLUGINS.md) using a limited QuickJS or native API. Full BetterDiscord and Vencord compatibility remains open. |
+| Plugins in source | Oneko followed the pointer on Phoenix 2.0.101321. Search, enable and reload [local plugins](docs/LOCAL_PLUGINS.md). Each enabled JS plugin runs in a separate QuickJS worker. Full BetterDiscord and Vencord compatibility remains open. |
 
 Desktop updates are checked automatically, staged with SHA-256 verification, and applied through a separate helper on restart. See [Update behavior and release setup](docs/UPDATES.md).
 

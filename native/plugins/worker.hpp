@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include "host.hpp"
+#include <algorithm>
+#include <cstdint>
+#include <memory>
+
+namespace bp::addon {
+
+// One private, inherited, page-backed mapping per child. The parent writes
+// identity before launch and updates the client window only on status changes.
+// This is fault containment, not a sandbox for arbitrary native code.
+struct Channel {
+    DWORD protocol;
+    wchar_t id[257], entry[1024], error[512], notice[513];
+    DWORD capabilities;
+    volatile LONG ready, stopping, hasNotice;
+    volatile LONG64 client, lastTick;
+    void bind(HWND window) {
+        DWORD pid = 0;
+        if (window) GetWindowThreadProcessId(window, &pid);
+        const auto pair = (static_cast<ULONG64>(pid) << 32) | HandleToUlong(window);
+        InterlockedExchange64(&client, static_cast<LONG64>(pair));
+    }
+    HWND resolve() {
+        const auto pair = static_cast<ULONG64>(InterlockedCompareExchange64(&client, 0, 0));
+        const auto window = reinterpret_cast<HWND>(static_cast<ULONG_PTR>(static_cast<DWORD>(pair)));
+        DWORD pid = 0;
+        if (!window || !GetWindowThreadProcessId(window, &pid) || pid != pair >> 32) return nullptr;
+        return window;
+    }
+    void publish(const std::wstring& text) {
+        if (text.empty() || InterlockedCompareExchange(&hasNotice, 0, 0)) return;
+        wcsncpy_s(notice, text.c_str(), _TRUNCATE);
+        InterlockedExchange(&hasNotice, 1);
+    }
+};
+
+struct Mapping {
+    HANDLE handle = nullptr;
+    Channel* data = nullptr;
+    ~Mapping() {
+        if (data) UnmapViewOfFile(data);
+        if (handle) CloseHandle(handle);
+    }
+    bool attach(HANDLE h) {
+        handle = h;
+        if (!handle) return false;
+        data = static_cast<Channel*>(MapViewOfFile(h, FILE_MAP_WRITE, 0, 0, sizeof(Channel)));
+        return data != nullptr;
+    }
+};
+
+class Worker {
+    Mapping mapping_;
+    HANDLE job_ = nullptr, process_ = nullptr;
+public:
+    Worker() = default;
+    Worker(const Worker&) = delete;
+    Worker& operator=(const Worker&) = delete;
+    ~Worker() {
+        if (process_ && WaitForSingleObject(process_, 0) == WAIT_TIMEOUT) {
+            InterlockedExchange(&mapping_.data->stopping, 1);
+            WaitForSingleObject(process_, 850);
+        }
+        // Only our per-plugin job is closed. A hung child cannot outlive it.
+        if (job_) CloseHandle(job_);
+        if (process_) {
+            WaitForSingleObject(process_, 250);
+            CloseHandle(process_);
+        }
+    }
+
+    bool launch(const fs::path& app, const fs::path& workspace, PluginInfo& p, HWND client) {
+        p.status = L"Could not start an isolated plugin process.";
+        SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+        if (!mapping_.attach(CreateFileMappingW(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE,
+                0, sizeof(Channel), nullptr))) return false;
+        auto& channel = *mapping_.data;
+        channel.protocol = 1;
+        const auto file = p.entryFile.lexically_relative(workspace).wstring();
+        if (file.empty() || file.size() >= std::size(channel.entry) || p.id.size() >= std::size(channel.id)) {
+            p.status = L"Plugin ID or entry path is too long.";
+            return false;
+        }
+        wcscpy_s(channel.id, p.id.c_str());
+        wcscpy_s(channel.entry, file.c_str());
+        channel.capabilities = p.capabilities;
+        channel.bind(client);
+        job_ = CreateJobObjectW(nullptr, nullptr);
+        if (!job_) return false;
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
+        limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
+            JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        limit.BasicLimitInformation.ActiveProcessLimit = 1;
+        limit.ProcessMemoryLimit = 160u * 1024 * 1024;
+        if (!SetInformationJobObject(job_, JobObjectExtendedLimitInformation, &limit, sizeof(limit))) return false;
+
+        STARTUPINFOEXW start{};
+        start.StartupInfo.cb = sizeof(start);
+        SIZE_T size = 0;
+        InitializeProcThreadAttributeList(nullptr, 2, 0, &size);
+        if (!size) return false;
+        auto bytes = std::make_unique<BYTE[]>(size);
+        start.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(bytes.get());
+        if (!InitializeProcThreadAttributeList(start.lpAttributeList, 2, 0, &size)) return false;
+        auto command = L"\"" + app.wstring() + L"\" --plugin-worker " +
+            std::to_wstring(reinterpret_cast<ULONG_PTR>(mapping_.handle));
+        PROCESS_INFORMATION info{};
+        const bool created = UpdateProcThreadAttribute(start.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                &mapping_.handle, sizeof(HANDLE), nullptr, nullptr) &&
+            UpdateProcThreadAttribute(start.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                &job_, sizeof(HANDLE), nullptr, nullptr) &&
+            CreateProcessW(app.c_str(), command.data(), nullptr, nullptr, TRUE,
+                EXTENDED_STARTUPINFO_PRESENT, nullptr, workspace.c_str(), &start.StartupInfo, &info);
+        DeleteProcThreadAttributeList(start.lpAttributeList);
+        if (!created) return false;
+        CloseHandle(info.hThread);
+        process_ = info.hProcess;
+        const auto deadline = GetTickCount64() + 1800;
+        while (InterlockedCompareExchange(&channel.ready, 0, 0) == 0 && GetTickCount64() < deadline)
+            if (WaitForSingleObject(process_, 8) != WAIT_TIMEOUT) break;
+        const LONG ready = InterlockedCompareExchange(&channel.ready, 0, 0);
+        if (ready != 1) {
+            p.status = ready == -1 && channel.error[0] ? std::wstring(channel.error, wcsnlen_s(channel.error, std::size(channel.error)))
+                                        : L"The plugin stopped during startup or took too long.";
+            return false;
+        }
+        return true;
+    }
+
+    bool healthy(HWND client) {
+        if (WaitForSingleObject(process_, 0) != WAIT_TIMEOUT) return false;
+        auto& channel = *mapping_.data;
+        channel.bind(client);
+        const auto tick = static_cast<ULONGLONG>(InterlockedCompareExchange64(&channel.lastTick, 0, 0));
+        return GetTickCount64() - tick < 5000;
+    }
+
+    std::wstring takeNotice() {
+        auto& c = *mapping_.data;
+        if (!InterlockedCompareExchange(&c.hasNotice, 0, 0)) return {};
+        std::wstring text(c.notice, wcsnlen_s(c.notice, std::size(c.notice)));
+        InterlockedExchange(&c.hasNotice, 0);
+        return text;
+    }
+};
+
+inline int runWorker(HANDLE handle) {
+    Mapping mapping;
+    if (!mapping.attach(handle)) return 2;
+    auto& c = *mapping.data;
+    if (c.protocol != 1 || c.id[std::size(c.id) - 1] || c.entry[std::size(c.entry) - 1]) return 2;
+    const auto fail = [&](const std::wstring& message) {
+        wcsncpy_s(c.error, message.c_str(), _TRUNCATE);
+        InterlockedExchange(&c.ready, -1);
+        return 1;
+    };
+    try {
+        const auto workspace = fs::current_path();
+        const std::wstring id = c.id;
+        PluginHost host(workspace);
+        host.setClientWindowResolver([&] { return c.resolve(); });
+        const auto plugins = host.scan();
+        const auto selected = std::find_if(plugins.begin(), plugins.end(), [&](const PluginInfo& p) {
+            return p.id == id && p.available && p.runtime == L"js" && p.capabilities == c.capabilities &&
+                p.entryFile.lexically_relative(workspace) == fs::path(c.entry);
+        });
+        if (selected == plugins.end()) return fail(L"Plugin changed. Refresh the plugin list.");
+        if (!host.start(id)) return fail(host.status(id));
+        c.publish(host.takeNotice());
+        InterlockedExchange64(&c.lastTick, GetTickCount64());
+        InterlockedExchange(&c.ready, 1);
+        MSG message{};
+        while (!InterlockedCompareExchange(&c.stopping, 0, 0) && GetMessageW(&message, nullptr, 0, 0) > 0) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+            if (message.message != WM_TIMER) continue;
+            InterlockedExchange64(&c.lastTick, GetTickCount64());
+            if (!host.stopTimedOut().empty()) return 3;
+            if (!InterlockedCompareExchange(&c.hasNotice, 0, 0)) c.publish(host.takeNotice());
+        }
+        host.stopAll();
+        return 0;
+    } catch (...) { return fail(L"Plugin worker failed. Check its package and settings."); }
+}
+
+} // namespace bp::addon

@@ -20,15 +20,17 @@ the DOM painter contract, and the verification gates.
 | `document.body.appendChild` | adds the child to the native tree | |
 | `console.{log,warn,error,info,debug}` | per-plugin ordered log | observed in the package gate |
 | `setTimeout` / `setInterval` / `clear*` | same 100ms message-queue tick | no extra threads, no busy polling |
-| `localStorage` / `window.localStorage` | per-runtime in-memory store, aliased on `window` | persisted to disk: future work |
+| `localStorage` / `window.localStorage` | persistent strings scoped to the plugin ID | restart, Unicode and clearing covered |
 | `window.addEventListener` / `removeEventListener` | per-runtime listener list; aborted `signal` removes the entry | `beforeunload` is dispatched once during stop() |
 | `AbortController` | constructor on both `window` and the global object (bare `new AbortController()` resolves through global scope) | |
 | `requestAnimationFrame` timestamp | advances +100ms per tick | Oneko uses its own 100 ms interval |
-| Plugin lifecycle | host start/stop, state.json enabled flag | truthful Running/Stopped status |
-| BD/Vencord package discovery | `manifest.json` + `index.js` scanned generically | no Oneko-specific loader |
-| `BdApi.DataStore` (get/set/delete) | per-runtime namespaced storage | observed in the package gate |
-| `module.exports = { start, stop }` (classic BD plugin contract) | host invokes start after eval and stop before teardown; a throwing start fails the plugin with the original error | observed in the package gate (`bd-lifecycle`) |
-| other `BdApi` members (UI, Components, Plugins, Patcher, Alerts, Modal, ContextMenu, webpack, Logger, Notifier) | getter throws actionable TypeError | explicit rejection, never silent no-op |
+| Plugin lifecycle | start, stop, reload and saved activation | one process per enabled script in the desktop app |
+| BD/Vencord package discovery | `manifest.json` + `index.js` or a local `.plugin.js` file | no Oneko-specific loader |
+| `BdApi.DataStore` (get/set/delete) | persistent string storage | observed in the package gate |
+| `BdApi.Data` and bound `new BdApi(name).Data` | save, load and delete JSON values | scoped to the plugin ID |
+| `BdApi.UI.showToast` | manager footer notice | one pending message per worker |
+| `module.exports` object or class | host invokes start after eval and stop before teardown; a throwing start fails the plugin with the original error | observed in the package gate (`bd-lifecycle`) |
+| other `BdApi` members (Components, Plugins, Patcher, Alerts, Modal, ContextMenu, webpack, Logger, Notifier) | getter throws actionable TypeError | explicit rejection, never silent no-op |
 | `Vencord`, `require` | getter throws actionable TypeError | explicit rejection, never silent no-op |
 | TypeScript sources | evaluation fails with the original error | retained Vencord oneko wrapper fixture |
 
@@ -38,8 +40,7 @@ The native editor reads local UTF-8 CSS and applies a subset of opaque root-leve
 
 ## Not supported (explicit gaps, not silently omitted)
 
-- `BdApi` / `Vencord` APIs (React, webpack, Discord internal modules, settings
-  storage, toasts, modals, context menus) — access throws an actionable error.
+- `BdApi` / `Vencord` APIs (React, webpack, Discord internal modules, modals and context menus).
 - Arbitrary browser selectors, layout, stylesheet URL imports and file watching.
 - TypeScript sources (install-time compilation not yet wired).
 - Multi-element DOM, events beyond `mousemove`, `fetch`/network.

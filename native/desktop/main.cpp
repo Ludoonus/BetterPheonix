@@ -5,6 +5,7 @@
 #include <fstream>
 #include "updates.hpp"
 #include "../plugins/host.hpp"
+#include "../plugins/worker.hpp"
 #include <commctrl.h>
 #include <commdlg.h>
 #include <dwmapi.h>
@@ -81,6 +82,7 @@ constexpr int kApplyUpdate = 802;
 constexpr int kUpdateStatus = 803;
 constexpr int kPluginList = 810;
 constexpr int kPluginToggle = 811;
+constexpr int kPluginAdd = 812, kPluginSearch = 813, kPluginReload = 814, kPluginFolder = 815;
 constexpr int kCss = 820, kImportCss = 821, kClearCss = 822;
 constexpr std::array<const wchar_t*, 8> kColorNames = {
     L"Server rail", L"Sidebar", L"Chat", L"Cards", L"Accent", L"Borders", L"Text", L"Muted text"
@@ -310,6 +312,7 @@ public:
         theme_ = model_.load();
         selectedClient_ = options_.clientPath;
         // Only bind to the Phoenix session identified by this workspace.
+        plugins_.isolateScripts(executablePath());
         plugins_.setClientWindowResolver([this]() -> HWND {
             return native_.online ? findClientWindowForPid(native_.pid) : nullptr;
         });
@@ -507,7 +510,13 @@ private:
         button(L"Check now", kCheckUpdates); button(L"Restart to update", kApplyUpdate);
         HWND updateStatus = add(L"STATIC", updateMessage_.c_str(), SS_LEFT | SS_NOPREFIX, kUpdateStatus);
         SetWindowLongPtrW(updateStatus, GWL_STYLE, GetWindowLongPtrW(updateStatus, GWL_STYLE) & ~WS_TABSTOP);
-        add(L"LISTBOX", L"", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL, kPluginList, WS_EX_CLIENTEDGE);
+        const auto search = add(L"EDIT", L"", ES_AUTOHSCROLL, kPluginSearch, WS_EX_CLIENTEDGE);
+        SendMessageW(search, EM_SETLIMITTEXT, 128, 0);
+        SendMessageW(search, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Search plugins or authors"));
+        button(L"Add plugin...", kPluginAdd);
+        button(L"Open folder", kPluginFolder);
+        button(L"Reload", kPluginReload);
+        add(L"LISTBOX", L"Installed plugins", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL, kPluginList, WS_EX_CLIENTEDGE);
         button(L"Enable / Disable", kPluginToggle);
         SendMessageW(control(kAutomaticUpdates), BM_SETCHECK, BST_CHECKED, 0);
         HWND status = add(L"STATIC", message_.c_str(), SS_LEFT | SS_NOPREFIX, kMessage);
@@ -580,7 +589,11 @@ private:
         move(kCheckUpdates, left + 20, 254, 126, 38); show(kCheckUpdates, page_ == 4);
         move(kApplyUpdate, left + 20, 470, 170, 38); show(kApplyUpdate, page_ == 4);
         move(kUpdateStatus, left + 20, 362, content - 40, 78); show(kUpdateStatus, page_ == 4);
-        move(kPluginList, left, 190, content, 280); show(kPluginList, page_ == 2);
+        move(kPluginSearch, left, 122, content - 292, 36); show(kPluginSearch, page_ == 2);
+        move(kPluginAdd, left + content - 280, 122, 135, 36); show(kPluginAdd, page_ == 2);
+        move(kPluginFolder, left + content - 135, 122, 135, 36); show(kPluginFolder, page_ == 2);
+        move(kPluginReload, left + 182, 490, 110, 38); show(kPluginReload, page_ == 2);
+        move(kPluginList, left, 174, content, 296); show(kPluginList, page_ == 2);
         move(kPluginToggle, left, 490, 170, 38); show(kPluginToggle, page_ == 2);
         refreshEnabled(); invalidate();
     }
@@ -596,7 +609,11 @@ private:
             if (id == kAutomaticUpdates || id == kCheckUpdates) enabled = !updateBusy_ && updatesLoaded_;
             if (id == kApplyUpdate) enabled = !updateBusy_ && !busy_ && updatesLoaded_ && pendingUpdate_.has_value() && !dirty_;
             if (id == kUpdateStatus) enabled = true;
-            if (id == kPluginToggle) enabled = SendMessageW(control(kPluginList), LB_GETCURSEL, 0, 0) >= 0;
+            if (id == kPluginToggle || id == kPluginReload) {
+                const auto* plugin = selectedPlugin();
+                enabled = enabled && plugin && plugin->available && (id != kPluginReload || plugin->enabled);
+                if (id == kPluginToggle) SetWindowTextW(child, plugin && plugin->enabled ? L"Disable" : L"Enable");
+            }
             if (updateRestarting_ && !permanent && id != kUpdateStatus) enabled = false;
             EnableWindow(child, enabled);
         }
@@ -1012,31 +1029,70 @@ private:
     void scanClients() {
         startJob(ResultKind::Scan, L"Looking for Phoenix...", [this](Result& result) { result.clients = model_.inspectClients(); });
     }
-    void refreshPlugins() {
-        pluginList_ = plugins_.scan();
-        SendMessageW(control(kPluginList), LB_RESETCONTENT, 0, 0);
-        for (const auto& plugin : pluginList_) {
+    const bp::PluginInfo* selectedPlugin() const {
+        const HWND list = control(kPluginList);
+        const auto row = SendMessageW(list, LB_GETCURSEL, 0, 0);
+        if (row == LB_ERR) return nullptr;
+        const auto index = static_cast<size_t>(SendMessageW(list, LB_GETITEMDATA, row, 0));
+        return index < pluginList_.size() ? &pluginList_[index] : nullptr;
+    }
+    void refreshPlugins(std::wstring preferred = {}, bool rescan = true) {
+        if (const auto* current = selectedPlugin(); current && preferred.empty()) preferred = current->id;
+        if (rescan) pluginList_ = plugins_.scan();
+        wchar_t filter[129]{};
+        GetWindowTextW(control(kPluginSearch), filter, 129);
+        const HWND list = control(kPluginList);
+        SendMessageW(list, LB_RESETCONTENT, 0, 0);
+        LRESULT chosen = 0;
+        for (size_t index = 0; index < pluginList_.size(); ++index) {
+            const auto& plugin = pluginList_[index];
             const std::wstring item = plugin.name.empty() ? plugin.id : plugin.name;
-            const std::wstring status = plugin.running ? L"Running" : plugin.status;
-            const std::wstring line = L"  " + item + L"   v" + plugin.version + L"   " + status;
-            SendMessageW(control(kPluginList), LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(line.c_str()));
+            const auto fields = item + L" " + plugin.id + L" " + plugin.author;
+            if (filter[0] && FindStringOrdinal(FIND_FROMSTART, fields.c_str(), -1, filter, -1, TRUE) < 0) continue;
+            const auto type = plugin.runtime == L"js" ? L"JS" : L"Native DLL";
+            const auto version = plugin.version.empty() ? L"" : L"   v" + plugin.version;
+            const std::wstring line = L"  " + item + version + L"   ·   " + type + L"   ·   " +
+                (plugin.running ? L"Running" : plugin.status);
+            const auto row = SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(line.c_str()));
+            if (row < 0) continue;
+            SendMessageW(list, LB_SETITEMDATA, row, static_cast<LPARAM>(index));
+            if (plugin.id == preferred) chosen = row;
         }
-        if (!pluginList_.empty()) SendMessageW(control(kPluginList), LB_SETCURSEL, 0, 0);
+        SendMessageW(list, LB_SETCURSEL, chosen, 0);
         refreshEnabled(); invalidate();
     }
-    void togglePlugin() {
-        const LRESULT selected = SendMessageW(control(kPluginList), LB_GETCURSEL, 0, 0);
-        if (selected < 0 || static_cast<std::size_t>(selected) >= pluginList_.size()) {
-            setMessage(L"Select a plugin first.", true);
-            return;
+    void togglePlugin(bool reload = false) {
+        const auto* plugin = selectedPlugin();
+        if (!plugin || !plugin->available) { setMessage(L"Select an available plugin first.", true); return; }
+        const bool enable = !plugin->enabled;
+        const auto id = plugin->id;
+        const bool ok = reload ? plugins_.reload(id) : plugins_.setEnabled(id, enable);
+        if (ok) setMessage((reload ? L"Reloaded " : enable ? L"Enabled " : L"Disabled ") + plugin->name + L".");
+        else setMessage(plugins_.status(id), true);
+        refreshPlugins(id);
+    }
+    void installScript(bp::fs::path source = {}) {
+        if (source.empty()) {
+            wchar_t filename[32768]{};
+            OPENFILENAMEW picker{};
+            picker.lStructSize = sizeof(picker);
+            picker.hwndOwner = hwnd_;
+            picker.lpstrFilter = L"BetterDiscord plugins\0*.plugin.js\0\0";
+            picker.lpstrFile = filename;
+            picker.nMaxFile = static_cast<DWORD>(std::size(filename));
+            picker.lpstrTitle = L"Add a local plugin";
+            picker.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+            if (!GetOpenFileNameW(&picker)) return;
+            source = filename;
         }
-        auto& plugin = pluginList_[static_cast<std::size_t>(selected)];
-        const bool enable = !plugin.enabled;
-        if (plugins_.setEnabled(plugin.id, enable))
-            setMessage((enable ? L"Enabled " : L"Disabled ") + plugin.name + L".");
-        else
-            setMessage(L"Couldn't change " + plugin.name + L". Check its files and settings.", true);
-        refreshPlugins();
+        try {
+            const auto id = plugins_.installScript(source);
+            page_ = 2;
+            layout();
+            SetWindowTextW(control(kPluginSearch), L"");
+            refreshPlugins(id);
+            setMessage(L"Added " + id + L". Enable it when you trust the source.");
+        } catch (const std::exception& error) { setMessage(bp::wide(error.what()), true); }
     }
     void save() {
         if (!readCssEditor()) return;
@@ -1080,6 +1136,8 @@ private:
             return;
         }
         if (updateRestarting_ && id != kOpenFiles) return;
+        if (id == kPluginSearch && notification == EN_CHANGE && !updating_) { refreshPlugins({}, false); return; }
+        if (id == kPluginList && notification == LBN_SELCHANGE) { refreshEnabled(); return; }
         if (id == kCss && notification == EN_CHANGE && !updating_) { readCssEditor(); return; }
         if (id == kThemeName && notification == EN_CHANGE && !updating_) {
             wchar_t value[161]{}; GetWindowTextW(control(kThemeName), value, static_cast<int>(std::size(value))); theme_.name = value; changed(); return;
@@ -1146,6 +1204,16 @@ private:
         case kAutomaticUpdates: changeAutomaticUpdates(); break;
         case kCheckUpdates: checkUpdates(); break;
         case kApplyUpdate: applyUpdate(); break;
+        case kPluginAdd: installScript(); break;
+        case kPluginFolder: {
+            const auto folder = workspace_ / L"plugins";
+            std::error_code ec;
+            bp::fs::create_directories(folder, ec);
+            if (ec) setMessage(L"Could not create the plugins folder.", true);
+            else open(folder);
+            break;
+        }
+        case kPluginReload: togglePlugin(true); break;
         case kPluginToggle: togglePlugin(); break;
         }
     }
@@ -1272,9 +1340,10 @@ private:
             label(dc, L"Panel opacity", left, 546, content - 85, 24, true, kText);
             label(dc, std::to_wstring(static_cast<int>(std::lround(theme_.panelOpacity * 100))) + L"%", left + content - 73, 575, 73, 22, true, kAccent);
         } else if (page_ == 2) {
-            label(dc, L"Installed plugins", left, 121, content - 200, 24, true, kText);
-            label(dc, L"Plugins run inside this app and bind to the connected Phoenix client. Select one, then Enable or Disable.", left, 153, content, 24);
-            label(dc, L"Add trusted local packages to the plugins folder. Open this page again to refresh.", left, 490 + 44, content, 24);
+            if (SendMessageW(control(kPluginList), LB_GETCOUNT, 0, 0) == 0)
+                label(dc, L"No matching plugins", left + 310, 497, content - 310, 24);
+            label(dc, L"Drop a .plugin.js file here. Enable only plugins you trust.", left, 542, content, 24);
+            label(dc, L"Keep BetterPhoenix open while using plugins. Native DLLs have full app access.", left, 570, content, 24);
         } else if (page_ == 3) {
             roundedRect(dc, rect(left, 118, content, 178), kCard, kBorder, scale(14));
             std::wstring title = !scanned_ && selectedClient_.empty() ? L"Looking for Phoenix..." :
@@ -1392,10 +1461,12 @@ private:
             if (busy_ || updateRestarting_) { DragFinish(dropped); return 0; }
             const UINT count = DragQueryFileW(dropped, 0xFFFFFFFF, nullptr, 0);
             if (count == 1 && DragQueryFileW(dropped, 0, filename, static_cast<UINT>(std::size(filename)))) {
-                if (_wcsicmp(bp::fs::path(filename).extension().c_str(), L".css") == 0) loadCss(filename);
+                const std::wstring droppedName = filename;
+                if (droppedName.size() >= 10 && !_wcsicmp(filename + droppedName.size() - 10, L".plugin.js")) installScript(filename);
+                else if (_wcsicmp(bp::fs::path(filename).extension().c_str(), L".css") == 0) loadCss(filename);
                 else { page_ = 1; layout(); importImage(filename); }
             }
-            else setMessage(L"Drop one image or CSS file at a time.", true);
+            else setMessage(L"Drop one image, CSS or .plugin.js file at a time.", true);
             DragFinish(dropped); return 0;
         }
         case kRefreshResult:
@@ -1410,6 +1481,8 @@ private:
                 updateNativeStatus(); maybeCheckUpdates();
                 auto warning = plugins_.stopTimedOut();
                 if (!warning.empty()) { if (page_ == 2) refreshPlugins(); setMessage(std::move(warning), true); }
+                else if (auto notice = plugins_.takeNotice(); !notice.empty() && !busy_ && !messageError_)
+                    setMessage(std::move(notice));
             }
             else if (wparam == kQuitTimer) { KillTimer(hwnd_, kQuitTimer); PostMessageW(hwnd_, WM_CLOSE, 0, 0); }
             return 0;
@@ -1452,13 +1525,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
     const HRESULT initialized = RoInitialize(RO_INIT_SINGLETHREADED);
     int result = 1;
     try {
-        Options options = parseOptions();
-        if (options.help) {
-            std::fwprintf(stdout, L"BetterPhoenix native desktop manager\nUsage: betterphoenix.exe [--workspace <folder>] [--page appearance|background|plugins|client|updates|quick-css] [--import-image <absolute-path>] [--client-path <absolute-exe>] [--no-update-check] [--quit-after-ms <100..3600000>]\nWithout --workspace, packaged apps use their adjacent data folder. --client-path selects a client without starting it. --no-update-check skips automatic checks for this session; Check now remains available.\n");
-            result = 0;
+        constexpr wchar_t workerPrefix[] = L"--plugin-worker ";
+        if (commandLine && wcsncmp(commandLine, workerPrefix, std::size(workerPrefix) - 1) == 0) {
+            wchar_t* end{};
+            const auto handle = _wcstoui64(commandLine + std::size(workerPrefix) - 1, &end, 10);
+            result = handle && end && !*end ? bp::addon::runWorker(reinterpret_cast<HANDLE>(handle)) : 2;
         } else {
-            if (options.workspace.empty()) options.workspace = findWorkspace();
-            App app(options.workspace, options); result = app.run(instance, show);
+            Options options = parseOptions();
+            if (options.help) {
+                std::fwprintf(stdout, L"BetterPhoenix native desktop manager\nUsage: betterphoenix.exe [--workspace <folder>] [--page appearance|background|plugins|client|updates|quick-css] [--import-image <absolute-path>] [--client-path <absolute-exe>] [--no-update-check] [--quit-after-ms <100..3600000>]\nWithout --workspace, packaged apps use their adjacent data folder. --client-path selects a client without starting it. --no-update-check skips automatic checks for this session; Check now remains available.\n");
+                result = 0;
+            } else {
+                if (options.workspace.empty()) options.workspace = findWorkspace();
+                App app(options.workspace, options); result = app.run(instance, show);
+            }
         }
     } catch (const std::exception& error) {
         const std::wstring message = bp::wide(error.what());

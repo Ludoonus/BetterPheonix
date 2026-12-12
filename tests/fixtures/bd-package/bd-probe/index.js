@@ -14,7 +14,7 @@ console.log("datastore:" + BdApi.DataStore.get("SharedContractProbe", "volume"))
 BdApi.DataStore.delete("SharedContractProbe", "volume");
 console.log("after-delete:" + String(BdApi.DataStore.get("SharedContractProbe", "volume")));
 try {
-    BdApi.UI.showToast("hi");
+    BdApi.UI.showToast("Ready");
     console.log("ui:accepted");
 } catch (err) {
     console.log("ui:rejected");

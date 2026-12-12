@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Native plugin host: discovers installed plugin folders under the workspace,
-// validates manifests, loads DLLs, and owns the start/stop lifecycle. One
-// plugin failing never blocks the host or the others.
+// validates manifests, loads DLLs, and owns the start/stop lifecycle. Desktop
+// JavaScript plugins run in workers. Trusted native DLLs share the host process.
 #pragma once
 #ifndef BETTERPHOENIX_PLUGIN_HOST_HPP
 #define BETTERPHOENIX_PLUGIN_HOST_HPP
@@ -17,7 +17,8 @@ namespace fs = std::filesystem;
 struct PluginInfo {
     std::wstring id;
     std::wstring name;
-    std::wstring version;
+    std::wstring version, author;
+    bool singleFile = false;
     uint32_t capabilities = 0;
     fs::path directory;      // <workspace>/plugins/<id>
     fs::path entryFile;      // DLL or original JS source
@@ -51,6 +52,11 @@ public:
     void stop(const std::wstring& id);
     void startEnabled();
     std::wstring stopTimedOut();
+    std::wstring takeNotice();
+    void isolateScripts(const fs::path& executable);
+    std::wstring status(const std::wstring& id) const;
+    std::wstring installScript(const fs::path& source);
+    bool reload(const std::wstring& id);
     void stopAll();
     // Resolves the visible native Phoenix window for overlay plugins.
     HWND clientWindow() const;

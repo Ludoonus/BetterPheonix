@@ -1,22 +1,25 @@
-# Write a local plugin
+# Install or write a local plugin
 
-Start with [Local clock](../examples/local-clock/index.js). The example uses only the Windows manager's embedded QuickJS runtime. It displays the system time and needs no online service. The plugin API is experimental. It currently shares the manager process. Only run code you trust.
+Use the [Windows source build](GETTING_STARTED.md) for these steps. Install only plugins you trust. You can minimize BetterPhoenix while using plugins. Closing the manager stops them.
 
-## Install the example
+## Try a single file
 
-1. Open BetterPhoenix once so it creates its data folder.
-2. Copy the entire `examples/local-clock` folder into `data/plugins/` beside the extracted app. Create `plugins` if needed. From a source checkout running with `npm start`, use `plugins/local-clock/` in the project root instead.
-3. Confirm that `local-clock/plugin.json` and `local-clock/index.js` sit together, without another nested folder.
-4. Open **Plugins**, select **Local clock**, and choose **Enable / Disable**. If Plugins was already open, switch pages and come back. Leave the manager open while using plugins.
-5. Disable the plugin before editing its files. Enable it again to load the new code. To uninstall, disable it and remove only the copied folder.
+1. Save [WelcomeBack.plugin.js](../examples/WelcomeBack.plugin.js) with its full filename.
+2. Open **Plugins → Add plugin...** and select it, or drop the file on the manager. Installation copies the file into **Open folder** and leaves it off.
+3. Search for **WelcomeBack** and choose **Enable**. Look for the start count at the bottom of the manager. A connected, visible Phoenix window also gets a short greeting.
+4. Choose **Reload**. The count should increase. Choose **Disable** to stop it. To uninstall, disable it, choose **Open folder** and remove the installed copy. Saved settings remain in the portable profile.
 
-**Running** means the host started the package. The clock needs a connected visible Phoenix window to paint. Full in-client visibility still depends on the client build and its composition path. If a package prevents startup, close the manager and move that package out of the plugins folder.
+A single file needs a `/** ... */` metadata comment with `@name` in its first 8 KiB. Keep the name stable and unique. Include `@author` and `@version` for the list. Export an object or a class with `start()` and `stop()` using `module.exports`. See the example above for cleanup and a saved setting. Importing a file does not guarantee compatibility. Plugins that require Node, React, webpack, Discord modules, network access or TypeScript compilation need porting.
 
-Local clock uses a passive text layer. Oneko uses a sprite layer. Both follow the Phoenix window and let clicks pass through. Visual plugins cannot insert interactive controls into Discord yet. Multiple text panels currently share the same position.
+## Try a folder
 
-## Create your own
+Open **Plugins → Open folder**. Copy [local-clock](../examples/local-clock/) there with `plugin.json` and `index.js` directly inside `local-clock/`. Switch pages and return to **Plugins**, search for **Local clock** and choose **Enable**. Edit the installed copy and use **Reload** to test changes.
 
-Copy the [manifest](../examples/local-clock/plugin.json). Give the folder and `id` a new, unique lowercase name using letters, numbers and hyphens. Set a display name and version. Keep `runtime` set to `js`, `api` at 1 and `capabilities` at 4 for this visual example. The manager stores the enable switch in an adjacent `state.json`. Leave that file out of shared packages.
+`Running` means the script started. Local clock and Oneko draw click-through layers over the visible client. They cannot add interactive Discord controls. Multiple text panels can overlap. If a package interferes with startup, close the manager and move that package out of the plugins folder.
+
+## Create your own folder package
+
+Copy the [manifest](../examples/local-clock/plugin.json). Give the folder and `id` a new, unique lowercase name using letters, numbers and hyphens. Set a display name and version. Keep `runtime` set to `js`, `api` at 1 and `capabilities` at 4 for this visual example.
 
 The entry script exports an object with `start()` and `stop()`. Both methods receive that object as `this`. Create UI in start, retain references to it and your timer IDs, then remove the UI and clear your timers in stop. Use a self-contained script without external modules.
 
@@ -26,9 +29,18 @@ The entry script exports an object with `start()` and `stop()`. Both methods rec
 | `textContent`, `style.background`, `style.height` | Text rows rendered into a 320-pixel-wide surface. The current painter stacks rows vertically. |
 | `setInterval`, `setTimeout` and their clear functions | A shared 100 ms tick per plugin. Hosted ticks pause when the client is unavailable, minimized or hidden. |
 | `requestAnimationFrame`, `cancelAnimationFrame` | One-shot callbacks on host ticks. Multiple callbacks can run in order, and each is cancellable. |
-| `localStorage` and `BdApi.DataStore` | Limited to the current runtime. Values disappear on unload. |
+| `localStorage`, `window.localStorage` | Persistent strings with `getItem`, `setItem`, `removeItem`, `key`, `length` and `clear`. |
+| `BdApi.Data` | Use `save(name, key, value)`, `load(name, key)` and `delete(name, key)` for JSON values. With `new BdApi(name).Data`, omit the name argument. |
+| `BdApi.DataStore` | Legacy string access using `get`, `set` and `delete`. |
+| `BdApi.UI.showToast(message)` | A short message in the manager footer. |
 
-The host caps JS heap usage at 64 MiB per runtime, entry scripts at 8 MiB, and pending timers and animation callbacks at 4,096 each. The JS interrupt checks allow 500 ms for source evaluation, 250 ms for each lifecycle invocation, and 50 ms for a tick. These checks run inside the interpreter. They cannot interrupt a blocking native call. Native DLLs run with the manager's privileges. The [platform design](PLUGIN_PLATFORM.md) describes the remaining isolation work.
+## Settings and recovery
+
+Each plugin has its own storage keyed by ID. Single-file IDs come from `@name`. Data and activation switches live in `data/.local/plugins.sqlite3` beside the portable app. With `--workspace`, look in `.local` under that folder. Close BetterPhoenix before copying the profile. The manager ignores enable flags shipped in third-party `state.json` files. Enable previously installed third-party packages once after upgrading. Legacy DLL settings files need manual migration.
+
+The script store allows 1,024 entries, 512 bytes per encoded key, 64 KiB per value and 1 MiB total per plugin. Changes are batched during execution and saved on normal shutdown. A crash can lose recent changes.
+
+Each enabled JS plugin runs in its own QuickJS worker. The manager watches for worker exit or a stalled heartbeat and disables the affected plugin. Each worker has a 160 MiB process limit and a 64 MiB JS heap limit. Scripts are capped at 8 MiB, with 4,096 pending timers and 4,096 animation callbacks. The interpreter checks time limits of 500 ms for evaluation, 250 ms for each lifecycle call and 50 ms per tick. These limits help contain faults. Workers still run under your Windows account and native DLLs run inside the manager. See the [platform design](PLUGIN_PLATFORM.md) for remaining work.
 
 ## Verify changes
 

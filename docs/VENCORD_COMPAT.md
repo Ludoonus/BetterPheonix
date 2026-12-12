@@ -10,6 +10,7 @@ node scripts/build-native.mjs --desktop --test --out-dir build/native/verify-dis
 
 Must exit 0 with:
 
+- The desktop controls test starts two worker processes, forces one test worker to exit and checks recovery and persistence after a manager restart.
 - `isolated-plugin-surface` verifies two concurrent fake-window runtimes, exact pixels, sequence numbers, stale-output rejection and cleanup.
 - `plugin-pixel-readback-warp` checks atlas clipping, BGRA ordering, state restoration and channel retirement. The hardware test is recorded separately when a GPU is available.
 - `test-spotify-js-live-adapter` → `PASS spotify-js-live` (the real

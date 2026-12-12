@@ -409,6 +409,7 @@ async function build(config) {
         const bdWorkspace = await safeDirectory(stage, path.join(stage, 'bd-package-workspace', 'plugins'));
         await fs.cp(path.join(project, 'tests', 'fixtures', 'bd-package'), bdWorkspace, { recursive: true });
         await fs.cp(path.join(project, 'examples', 'local-clock'), path.join(bdWorkspace, 'local-clock'), { recursive: true });
+        await fs.copyFile(path.join(project, 'examples', 'WelcomeBack.plugin.js'), path.join(stage, 'bd-package-workspace', 'WelcomeBack.plugin.js'));
         const bd = await run('test-bd-package-discovery', bdTests, [path.join(stage, 'bd-package-workspace')], [0], 60000);
         if (!bd.stdout.includes('PASS')) throw new Error('BD package discovery gate did not report PASS; inspect the retained log.');
         receipt.checks.push({ name: 'bd-package-discovery', passed: true, metrics: bd.stdout.trim() });
@@ -475,6 +476,7 @@ async function build(config) {
         const uiTests = path.join(stage, 'desktop-ui-tests.exe');
         await run('compile-desktop-ui-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'desktop-ui-tests.obj'), path.join(desktopSource, 'ui_tests.cpp'), ...desktopObjects.slice(0, 3), '/Fe' + uiTests, ...desktopLibs, 'psapi.lib']);
         const uiWorkspace = await safeDirectory(stage, path.join(stage, 'desktop-ui-workspace'));
+        await fs.copyFile(path.join(project, 'examples', 'WelcomeBack.plugin.js'), path.join(uiWorkspace, 'WelcomeBack.plugin.js'));
         const uiResult = await run('test-desktop-window-controls', uiTests, [path.join(stageDist, 'betterphoenix.exe'), uiWorkspace], [0], 35000);
         if (!uiResult.stdout.includes('PASS')) throw new Error('Desktop UI tests did not report PASS; inspect the retained log.');
         receipt.checks.push({ name: 'desktop-window-controls', passed: true });

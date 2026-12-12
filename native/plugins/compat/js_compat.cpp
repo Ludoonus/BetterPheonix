@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "js_compat.hpp"
+#include "../plugin_store.hpp"
 #include "../../../vendor/quickjs-ng/quickjs.h"
 #include <algorithm>
 #include <cstring>
@@ -214,8 +215,7 @@ struct JsCompatRuntime::Impl {
         HWND before = GetWindow(client, GW_HWNDPREV);
         HWND sibling = before;
         for (unsigned n = 0; sibling && sibling != overlay && n < 64; ++n) {
-            if (GetWindowThreadProcessId(sibling, nullptr) != GetCurrentThreadId() ||
-                GetPropW(sibling, L"BetterPhoenix.LayerClient") != client) break;
+            if (GetPropW(sibling, L"BetterPhoenix.LayerClient") != client) break;
             sibling = GetWindow(sibling, GW_HWNDPREV);
         }
         const bool reorder = sibling != overlay;
@@ -251,14 +251,22 @@ struct JsCompatRuntime::Impl {
     // reference cycle (QuickJS refcounting has no cycle collector).
     std::vector<JSValue> classListOwners;
     unsigned long long nextTimerId = 1;
-    std::unordered_map<std::string, std::string> storage;
-    bool store(const std::string& key, const char* value) {
-        if (key.size() > 512 || std::strlen(value) > 64 * 1024) return false;
-        size_t bytes = key.size() + std::strlen(value);
-        for (const auto& entry : storage)
-            if (entry.first != key) bytes += entry.first.size() + entry.second.size();
-        if (bytes > 1024 * 1024 || (storage.size() >= 1024 && storage.find(key) == storage.end())) return false;
+    addon::Values storage, saved;
+    std::filesystem::path workspace;
+    std::wstring owner, notice;
+    bool dirty = false, accepted = false;
+    ULONGLONG nextFlush = 0;
+    bool store(const std::string& key, const std::string& value) {
+        if (key.size() > addon::maxKey || value.size() > addon::maxValue) return false;
+        const auto found = storage.find(key);
+        if (found != storage.end() && found->second == value) return true;
+        if (storage.size() >= addon::maxEntries && found == storage.end()) return false;
+        size_t total = key.size() + value.size();
+        for (const auto& [k, v] : storage)
+            if (k != key) total += k.size() + v.size();
+        if (total > addon::maxBytes) return false;
         storage[key] = value;
+        dirty = true;
         return true;
     }
     // BD lifecycle: module.exports captured when it is an object with
@@ -665,38 +673,127 @@ static JSValue bpClearTimer(JSContext* ctx, JSValueConst, int argc, JSValueConst
     return JS_UNDEFINED;
 }
 
-// localStorage: per-runtime in-memory store (BD plugins persist settings here).
-static JSValue bpStorageGet(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    if (argc < 1) return JS_ThrowTypeError(ctx, "Missing argument");
+// Native bindings are captured by the installed API, never exported separately.
+static bool readString(JSContext* ctx, JSValueConst v, std::string& out) {
+    size_t n = 0;
+    const char* bytes = JS_ToCStringLen(ctx, &n, v);
+    if (!bytes) return false;
+    out.assign(bytes, n);
+    JS_FreeCString(ctx, bytes);
+    return true;
+}
+static JSValue storageRead(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     auto* self = JsCompatRuntime::fromContext(ctx);
-    const char* key = JS_ToCString(ctx, argv[0]);
-    // Browser semantics: a missing key yields null, not undefined.
-    JSValue value = JS_NULL;
-    if (self && key) {
-        auto it = self->impl()->storage.find(key);
-        if (it != self->impl()->storage.end()) value = JS_NewString(ctx, it->second.c_str());
+    if (!self || argc < 1) return JS_ThrowTypeError(ctx, "Missing key");
+    std::string key;
+    if (!readString(ctx, argv[0], key)) return JS_EXCEPTION;
+    auto& values = self->impl()->storage;
+    const auto entry = values.find(key);
+    if (entry == values.end()) return JS_UNDEFINED;
+    return JS_NewStringLen(ctx, entry->second.data(), entry->second.size());
+}
+
+static JSValue storageWrite(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    auto* self = JsCompatRuntime::fromContext(ctx);
+    if (!self || argc < 1) return JS_ThrowTypeError(ctx, "Missing key");
+    std::string key, value;
+    if (!readString(ctx, argv[0], key)) return JS_EXCEPTION;
+    auto* state = self->impl();
+    if (argc == 1) {
+        if (state->storage.erase(key)) state->dirty = true;
+    } else {
+        if (!readString(ctx, argv[1], value)) return JS_EXCEPTION;
+        if (!state->store(key, value)) return JS_ThrowRangeError(ctx, "Plugin storage limit reached");
     }
-    if (key) JS_FreeCString(ctx, key);
-    return value;
-}
-static JSValue bpStorageSet(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    if (argc < 2) return JS_ThrowTypeError(ctx, "Missing argument");
-    auto* self = JsCompatRuntime::fromContext(ctx);
-    const char* key = JS_ToCString(ctx, argv[0]);
-    const char* value = JS_ToCString(ctx, argv[1]);
-    const bool stored = self && key && value && self->impl()->store(key, value);
-    if (key) JS_FreeCString(ctx, key);
-    if (value) JS_FreeCString(ctx, value);
-    if (!stored) return JS_ThrowRangeError(ctx, "Plugin storage limit reached");
     return JS_UNDEFINED;
 }
-static JSValue bpStorageRemove(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    if (argc < 1) return JS_ThrowTypeError(ctx, "Missing argument");
+
+static JSValue storageKeys(JSContext* ctx, JSValueConst, int, JSValueConst*) {
     auto* self = JsCompatRuntime::fromContext(ctx);
-    const char* key = JS_ToCString(ctx, argv[0]);
-    if (self && key) self->impl()->storage.erase(key);
-    if (key) JS_FreeCString(ctx, key);
+    if (!self) return JS_EXCEPTION;
+    JSValue result = JS_NewArray(ctx);
+    uint32_t index = 0;
+    for (const auto& [key, value] : self->impl()->storage)
+        if (!key.empty() && key.front() == 'L')
+            JS_SetPropertyUint32(ctx, result, index++, JS_NewStringLen(ctx, key.data() + 1, key.size() - 1));
+    return result;
+}
+
+static JSValue notifyHost(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    auto* self = JsCompatRuntime::fromContext(ctx);
+    if (!self || !argc) return JS_ThrowTypeError(ctx, "Missing notice text");
+    std::string text;
+    if (!readString(ctx, argv[0], text)) return JS_EXCEPTION;
+    if (text.size() > 512) return JS_ThrowRangeError(ctx, "Notice exceeds 512 UTF-8 bytes");
+    self->impl()->notice = narrowToWide(text);
     return JS_UNDEFINED;
+}
+
+static bool installPluginApi(JSContext* ctx) {
+    static const char source[] = R"JS(
+((get, put, keys, toast) => {
+    const stringify = JSON.stringify, parse = JSON.parse;
+    const scoped = (type, name, key) => type + stringify([String(name), String(key)]);
+    const local = {
+        get length() { return keys().length; },
+        key(index) { return keys()[Number(index) >>> 0] ?? null; },
+        getItem(key) { return get('L' + String(key)) ?? null; },
+        setItem(key, value) { put('L' + String(key), String(value)); },
+        removeItem(key) { put('L' + String(key)); },
+        clear() { for (const key of keys()) put('L' + key); }
+    };
+    globalThis.localStorage = window.localStorage = local;
+    const data = {
+        load(name, key) {
+            const encoded = get(scoped('D', name, key));
+            return encoded === undefined ? undefined : parse(encoded);
+        },
+        save(name, key, value) {
+            const encoded = stringify(value);
+            if (encoded === undefined) throw new TypeError('Settings must be JSON serializable');
+            put(scoped('D', name, key), encoded);
+        },
+        delete(name, key) { put(scoped('D', name, key)); }
+    };
+    const legacy = {
+        get(name, key) { return get(scoped('S', name, key)); },
+        set(name, key, value) { put(scoped('S', name, key), String(value)); },
+        delete(name, key) { put(scoped('S', name, key)); }
+    };
+    const ui = { showToast(message) { toast(String(message)); } };
+    function Api(name) {
+        if (!new.target || typeof name !== 'string' || !name) throw new TypeError('Use new BdApi(pluginName)');
+        this.Data = {
+            load: key => data.load(name, key),
+            save: (key, value) => data.save(name, key, value),
+            delete: key => data.delete(name, key)
+        };
+        this.UI = ui;
+    }
+    Object.assign(Api, {Data: data, DataStore: legacy, UI: ui,
+        loadData: data.load, saveData: data.save, deleteData: data.delete});
+    for (const name of ['Components','Plugins','Patcher','Alerts','Modal','ContextMenu','webpack','Webpack','Logger','Notifier']) {
+        const descriptor = {get() { throw new Error('unsupported contract: BdApi.' + name + ' is unavailable in native Phoenix'); }};
+        Object.defineProperty(Api, name, descriptor);
+        Object.defineProperty(Api.prototype, name, descriptor);
+    }
+    globalThis.BdApi = window.BdApi = Api;
+})
+)JS";
+    JSValue factory = JS_Eval(ctx, source, sizeof(source) - 1, "<plugin-api>", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(factory)) return false;
+    JSValue args[] = {
+        JS_NewCFunction(ctx, storageRead, "get", 1),
+        JS_NewCFunction(ctx, storageWrite, "put", 2),
+        JS_NewCFunction(ctx, storageKeys, "keys", 0),
+        JS_NewCFunction(ctx, notifyHost, "notice", 1)
+    };
+    JSValue result = JS_Call(ctx, factory, JS_UNDEFINED, 4, args);
+    for (auto& arg : args) JS_FreeValue(ctx, arg);
+    JS_FreeValue(ctx, factory);
+    const bool ok = !JS_IsException(result);
+    JS_FreeValue(ctx, result);
+    return ok;
 }
 
 // Unsupported contracts fail loudly and actionably instead of faking success.
@@ -708,59 +805,55 @@ static JSValue unsupportedGetter(JSContext* ctx, JSValueConst, int, JSValueConst
         kUnsupportedNames[Idx]);
 }
 
-// BdApi.DataStore: namespaced key/value storage (BD plugins persist settings
-// here). Other BdApi members stay explicit throwing getters.
-static const char* kBdApiUnsupported[] = { "UI", "Components", "Plugins", "Patcher", "Alerts", "Modal", "ContextMenu", "webpack", "Logger", "Notifier" };
-template <int Idx>
-static JSValue bdApiUnsupportedGetter(JSContext* ctx, JSValueConst, int, JSValueConst*, int) {
-    return JS_ThrowTypeError(ctx,
-        "unsupported contract: BdApi.%s is not implemented yet; see docs/COMPAT_COVERAGE.md",
-        kBdApiUnsupported[Idx]);
+bool JsCompatRuntime::loadStorage(const std::filesystem::path& workspace, const std::wstring& id) {
+    auto* i = impl_;
+    if (i->started) return false;
+    try {
+        i->owner = L"js:" + id;
+        i->workspace = workspace;
+        i->storage = addon::Store(workspace).load(i->owner);
+        i->saved = i->storage;
+        i->accepted = i->dirty = false;
+        return true;
+    } catch (...) {
+        error_ = L"Cannot read plugin settings. Check the portable data folder.";
+        return false;
+    }
 }
 
-static JSValue bdDataStoreGet(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    if (argc < 2) return JS_ThrowTypeError(ctx, "Missing argument");
-    auto* self = JsCompatRuntime::fromContext(ctx);
-    const char* module = JS_ToCString(ctx, argv[0]);
-    const char* key = JS_ToCString(ctx, argv[1]);
-    JSValue value = JS_UNDEFINED;
-    if (self && module && key) {
-        const std::string scoped = std::string(module) + "/" + key;
-        auto it = self->impl()->storage.find(scoped);
-        if (it != self->impl()->storage.end()) value = JS_NewString(ctx, it->second.c_str());
-    }
-    if (module) JS_FreeCString(ctx, module);
-    if (key) JS_FreeCString(ctx, key);
+bool JsCompatRuntime::flushStorage(bool accept) {
+    auto* i = impl_;
+    if (accept) i->accepted = true;
+    if (!i->accepted || !i->dirty || i->workspace.empty()) return true;
+    try {
+        if (addon::Store(i->workspace).save(i->owner, i->saved, i->storage)) {
+            i->saved = i->storage;
+            i->dirty = false;
+            return true;
+        }
+    } catch (...) {}
+    lastError_ = L"Could not save plugin settings. Check the portable data folder.";
+    return false;
+}
+
+std::wstring JsCompatRuntime::takeNotice() {
+    std::wstring value;
+    value.swap(impl_->notice);
     return value;
-}
-static JSValue bdDataStoreSet(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    if (argc < 3) return JS_ThrowTypeError(ctx, "Missing argument");
-    auto* self = JsCompatRuntime::fromContext(ctx);
-    const char* module = JS_ToCString(ctx, argv[0]);
-    const char* key = JS_ToCString(ctx, argv[1]);
-    const char* value = JS_ToCString(ctx, argv[2]);
-    const bool stored = self && module && key && value && self->impl()->store(std::string(module) + "/" + key, value);
-    if (module) JS_FreeCString(ctx, module);
-    if (key) JS_FreeCString(ctx, key);
-    if (value) JS_FreeCString(ctx, value);
-    if (!stored) return JS_ThrowRangeError(ctx, "Plugin storage limit reached");
-    return JS_UNDEFINED;
-}
-static JSValue bdDataStoreDelete(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
-    if (argc < 2) return JS_ThrowTypeError(ctx, "Missing argument");
-    auto* self = JsCompatRuntime::fromContext(ctx);
-    const char* module = JS_ToCString(ctx, argv[0]);
-    const char* key = JS_ToCString(ctx, argv[1]);
-    if (self && module && key) self->impl()->storage.erase(std::string(module) + "/" + key);
-    if (module) JS_FreeCString(ctx, module);
-    if (key) JS_FreeCString(ctx, key);
-    return JS_UNDEFINED;
 }
 
 LRESULT CALLBACK tickWindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_TIMER && wparam == kTickTimer) {
         auto* self = reinterpret_cast<JsCompatRuntime*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-        if (self) self->tick();
+        if (self) {
+            self->tick();
+            auto* state = self->impl();
+            const auto now = GetTickCount64();
+            if (state->dirty && !state->interrupted && now >= state->nextFlush) {
+                state->nextFlush = now + 1000;
+                self->flushStorage();
+            }
+        }
         return 0;
     }
     return DefWindowProcW(hwnd, message, wparam, lparam);
@@ -896,45 +989,11 @@ bool JsCompatRuntime::start() {
         JS_NewCFunction(i->context, bpClearTimer, "clearTimeout", 0));
     JS_SetPropertyStr(i->context, i->global, "clearInterval",
         JS_NewCFunction(i->context, bpClearTimer, "clearInterval", 0));
-    JSValue storage = JS_NewObject(i->context);
-    JS_SetPropertyStr(i->context, storage, "getItem",
-        JS_NewCFunction(i->context, bpStorageGet, "getItem", 0));
-    JS_SetPropertyStr(i->context, storage, "setItem",
-        JS_NewCFunction(i->context, bpStorageSet, "setItem", 0));
-    JS_SetPropertyStr(i->context, storage, "removeItem",
-        JS_NewCFunction(i->context, bpStorageRemove, "removeItem", 0));
-    JS_SetPropertyStr(i->context, i->global, "localStorage", storage);
-    // Browsers alias window.localStorage to the same object.
-    JS_SetPropertyStr(i->context, win, "localStorage", JS_DupValue(i->context, storage));
-    // BdApi: implemented DataStore; every other member throws actionably.
-    JSValue bdApi = JS_NewObject(i->context);
-    JSValue dataStore = JS_NewObject(i->context);
-    JS_SetPropertyStr(i->context, dataStore, "get",
-        JS_NewCFunction(i->context, bdDataStoreGet, "get", 0));
-    JS_SetPropertyStr(i->context, dataStore, "set",
-        JS_NewCFunction(i->context, bdDataStoreSet, "set", 0));
-    JS_SetPropertyStr(i->context, dataStore, "delete",
-        JS_NewCFunction(i->context, bdDataStoreDelete, "delete", 0));
-    JS_SetPropertyStr(i->context, bdApi, "DataStore", dataStore);
-    JSValue bdUnsupported[] = {
-        JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<0>, "UI", 0, JS_CFUNC_generic_magic, 0),
-        JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<1>, "Components", 0, JS_CFUNC_generic_magic, 1),
-        JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<2>, "Plugins", 0, JS_CFUNC_generic_magic, 2),
-        JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<3>, "Patcher", 0, JS_CFUNC_generic_magic, 3),
-        JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<4>, "Alerts", 0, JS_CFUNC_generic_magic, 4),
-        JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<5>, "Modal", 0, JS_CFUNC_generic_magic, 5),
-        JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<6>, "ContextMenu", 0, JS_CFUNC_generic_magic, 6),
-        JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<7>, "webpack", 0, JS_CFUNC_generic_magic, 7),
-        JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<8>, "Logger", 0, JS_CFUNC_generic_magic, 8),
-        JS_NewCFunctionMagic(i->context, bdApiUnsupportedGetter<9>, "Notifier", 0, JS_CFUNC_generic_magic, 9),
-    };
-    for (size_t n = 0; n < std::size(kBdApiUnsupported); ++n) {
-        const JSAtom key = JS_NewAtom(i->context, kBdApiUnsupported[n]);
-        JS_DefinePropertyGetSet(i->context, bdApi,
-            key, bdUnsupported[n], JS_UNDEFINED, JS_PROP_CONFIGURABLE);
-        JS_FreeAtom(i->context, key);
+    if (!installPluginApi(i->context)) {
+        error_ = L"Unable to initialize the plugin API.";
+        stop();
+        return false;
     }
-    JS_SetPropertyStr(i->context, i->global, "BdApi", bdApi);
     // CommonJS lifecycle surface used by classic BetterDiscord plugins:
     // module.exports = { start(), stop() }. exports is an alias of the
     // initial exports object (module reassignment wins, as in CJS).
@@ -986,30 +1045,33 @@ bool JsCompatRuntime::start() {
     }
     JS_FreeValue(i->context, result);
 
-    // Capture the BD lifecycle surface: module.exports with function-typed
-    // start/stop is retained so the host can invoke it after eval.
-    {
-        JSValue moduleVal = JS_GetPropertyStr(i->context, i->global, "module");
-        JSValue exportsVal = JS_GetPropertyStr(i->context, moduleVal, "exports");
-        JS_FreeValue(i->context, moduleVal);
-        if (JS_IsObject(exportsVal)) {
-            JSValue start = JS_GetPropertyStr(i->context, exportsVal, "start");
-            JSValue stop = JS_GetPropertyStr(i->context, exportsVal, "stop");
-            i->hasLifecycle = JS_IsFunction(i->context, start) || JS_IsFunction(i->context, stop);
-            if (i->hasLifecycle) {
-                i->lifecycle = JS_DupValue(i->context, exportsVal);
-                JS_FreeValue(i->context, exportsVal);
-                JS_FreeValue(i->context, start);
-                JS_FreeValue(i->context, stop);
-            } else {
-                JS_FreeValue(i->context, start);
-                JS_FreeValue(i->context, stop);
-                JS_FreeValue(i->context, exportsVal);
-            }
-        } else {
-            JS_FreeValue(i->context, exportsVal);
-        }
+    // BetterDiscord accepts both a CommonJS lifecycle object and a class.
+    JSValue moduleVal = JS_GetPropertyStr(i->context, i->global, "module");
+    JSValue exportsVal = JS_GetPropertyStr(i->context, moduleVal, "exports");
+    JS_FreeValue(i->context, moduleVal);
+    if (JS_IsConstructor(i->context, exportsVal)) {
+        JSValue instance = JS_CallConstructor(i->context, exportsVal, 0, nullptr);
+        JS_FreeValue(i->context, exportsVal);
+        exportsVal = instance;
     }
+    if (JS_IsException(exportsVal)) {
+        JSValue detail = JS_GetException(i->context);
+        const char* message = JS_ToCString(i->context, detail);
+        error_ = L"Plugin constructor failed: " + narrowToWide(message ? message : "unknown");
+        if (message) JS_FreeCString(i->context, message);
+        JS_FreeValue(i->context, detail);
+        stop();
+        return false;
+    }
+    if (JS_IsObject(exportsVal)) {
+        JSValue start = JS_GetPropertyStr(i->context, exportsVal, "start");
+        JSValue stopMethod = JS_GetPropertyStr(i->context, exportsVal, "stop");
+        i->hasLifecycle = JS_IsFunction(i->context, start) || JS_IsFunction(i->context, stopMethod);
+        if (i->hasLifecycle) i->lifecycle = JS_DupValue(i->context, exportsVal);
+        JS_FreeValue(i->context, start);
+        JS_FreeValue(i->context, stopMethod);
+    }
+    JS_FreeValue(i->context, exportsVal);
 
     static bool classRegistered = false;
     if (!classRegistered) {
@@ -1646,6 +1708,9 @@ void JsCompatRuntime::stop() {
         i->style = JS_UNDEFINED;
         i->lifecycle = JS_UNDEFINED;
         i->global = JS_UNDEFINED;
+        if (!i->interrupted) flushStorage();
+        i->accepted = false;
+        i->hasLifecycle = false;
         JS_FreeContext(i->context);
     }
     if (i->runtime) JS_FreeRuntime(i->runtime);

@@ -7,7 +7,7 @@ The goal is a lightweight Windows companion for native Discord Phoenix. Track fu
 - The Win32 manager detects completed native installations and prefers a running client. Advanced selection remains available. No browser runtime is bundled.
 - Appearance and Quick CSS produce one native palette. The editor and developer tools use the same compiler. Eight color slots, root variables, aliases and fallbacks are available. Custom selectors, remote imports and layout rules do not transfer. Unmapped declarations are reported.
 - The Background page accepts files and pasted images. It normalizes images on a worker and can undo the last replacement or removal. Fill, Fit, drag, keyboard nudging and 100–400% zoom use the same placement math as the renderer. Old themes default to centered Fill.
-- Oneko ships inside the manager, including its license. User packages take precedence over bundled IDs. Only install trusted packages. The existing host still runs plugin code inside the manager.
+- Oneko ships inside the manager, including its license. User packages take precedence over bundled IDs. Use **Plugins → Add plugin...** for a [single-file script](LOCAL_PLUGINS.md). Each enabled script uses a separate worker. Only install trusted packages. Native DLLs share the manager process.
 - Isolated tests exercise overlapping independent probes, stale output rejection, JS timers and lifecycle, package reloads, GPU readback, file transactions, native desktop controls and updater rollback. A green run establishes those behaviors only.
 
 ## Live observations on 12 December 2026
@@ -22,6 +22,7 @@ These checks used a fresh extraction of the Windows x64 preview with Phoenix 2.0
 | Image framing | Fit showed the full image with margins. At 300% zoom, dragging to the left crop produced 12,049 exact purple samples and no green. The opposite crop produced 12,047 green and no purple. Reset restored the two-color view. |
 | Normal launch | With Discord open the manager asked for a tray exit. After quitting, **Open Discord normally** started the detected Phoenix client with no renderer status file and left the saved configuration unchanged. |
 | Restore | Removing the test image and CSS returned 12,769 samples to the original black. The saved theme, configuration and stylesheet matched the originals. |
+| Separate workers | A second clean extraction found Phoenix again and started with the saved black theme. Search selected Local clock and Oneko. Both layers passed pointer hits to Phoenix. The clock showed 9,581 background pixels and 66 text pixels alone. Reloading it replaced only its worker. Oneko stayed in the same process and matched all 361 opaque sprite pixels before and after reload. Disabling both removed both workers and left no plugin frame files. |
 | Custom package | Copied the [Local clock](LOCAL_PLUGINS.md) source to the extracted data folder. Its 320 × 32 panel appeared with 9,631 background pixels and 67 text pixels in the first sample. Disabling the clock removed all its sampled background pixels while Oneko remained visible. Both layers passed pointer hit testing to Phoenix and left no frame files after disable. The test then removed the example package. |
 | Oneko | After enabling it in **Plugins**, a single 32 × 32 native layer followed the pointer. All 18 sampled positions were inside the client, directly above it, with input passing to Phoenix. In 17 samples every opaque pixel matched a frame of the bundled GIF. Disabling removed the layer. No plugin frame files appeared. |
 
@@ -43,9 +44,22 @@ One 45-second run per configuration followed a 12-second warm-up in a freshly op
 
 The status writer went from 20 changes over 7.03 seconds to three over 6.31 seconds between observed timestamps. It still sends new revisions and errors on the next check. The final CPU difference of +0.28 percentage points exceeds the proposed +0.2 target. A single run cannot establish a memory saving, attribute CPU changes to one optimization or pass the [performance gates](../PLAN.md#performance-gates-for-every-milestone). The longer alternating comparison, frame timing, GPU, input latency, wakeups and plugin workloads remain open.
 
+## Plugin process sample
+
+With the black theme, manager minimized and both plugins visible, four concurrent probes sampled 45 seconds after a 12-second warm-up. Both layers were still visible at the end. CPU time stayed below the counter resolution for all three BetterPhoenix processes. The sum of their median private memory readings was 7.63 MiB. Working sets can include shared pages. This does not measure added CPU or memory inside Phoenix.
+
+| Process | CPU, one logical core | Median private MiB | Median working set MiB | Write bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Manager | Below resolution | 2.98 | 19.69 | 0 |
+| Local clock | Below resolution | 2.37 | 12.98 | 0 |
+| Oneko | Below resolution | 2.28 | 13.59 | 0 |
+| Phoenix | 4.30% | 157.99 | 256.95 | 455,551 |
+
 ## Build and manager measurements
 
-The local preview ZIP had SHA-256 `f9111461b631dc75afc602854c76f0850d4586a4925511bd36c8a1de537ba0ec`. It is an unsigned development build with the existing 0.1.4 version. It passed 26 recorded native checks, including 80 GUI checks, hardware and WARP pixel readback, and 240 offline updater transaction assertions. The packaging check verified all 11 files, launched a clean extraction and confirmed the bundled Oneko files. Offline transactions do not establish an upgrade from a published release.
+The earlier panel preview ZIP had SHA-256 `f9111461b631dc75afc602854c76f0850d4586a4925511bd36c8a1de537ba0ec`. It is an unsigned development build with the existing 0.1.4 version. It passed 26 recorded native checks, including 80 GUI checks, hardware and WARP pixel readback, and 240 offline updater transaction assertions. The packaging check verified all 11 files, launched a clean extraction and confirmed the bundled Oneko files. Offline transactions do not establish an upgrade from a published release.
+
+The plugin preview ZIP had SHA-256 `299403fd418defd72c39165b7ad511b227d65105c05e0a675fb42f8096e9673d`. It passed 26 checks including 100 GUI assertions. The portable UI test started WelcomeBack alongside Oneko, terminated the test-owned WelcomeBack worker, verified that Oneko continued and restarted the manager. WelcomeBack remained disabled and its saved start count survived. The bundle still reports 0.1.4 and is an unsigned local build.
 
 An earlier extracted manager build took a separate 30-second idle sample after a five-second warm-up. With updates off, no enabled plugins and no connected client in its disposable workspace, private memory stayed between 2,568 and 2,600 KiB. Working set ranged from 16,756 to 16,776 KiB. The process held 186 handles and recorded zero write bytes. Process CPU time stayed below the counter resolution. This sample cannot establish the incremental cost of themed Discord.
 
@@ -61,14 +75,16 @@ For an already running native client, use the same probe with its process ID. Th
 rtk proxy .\build\desktop\manager-idle.exe --client 12345 60 300
 ```
 
+For a live manager or one of its enabled workers, substitute `--manager` for `--client`. Use the PID of each `betterphoenix.exe` process and collect their counters concurrently.
+
 Calculate percentage of one logical core by dividing the final cumulative CPU ticks in 100 ns units by elapsed milliseconds and then by 100. Repeat longer runs when the counter is too coarse.
 
-The [local plugin example](LOCAL_PLUGINS.md) exercises a real package through the host with a test window. The test suite also interrupts an infinite loop, disables the affected package, verifies removal of the runtime and repeats enable and disable 100 times. A separate process boundary remains necessary.
+The [local plugin example](LOCAL_PLUGINS.md) exercises a real package through the host with a test window. The test suite also interrupts an infinite loop, disables the affected package, verifies removal of the runtime and repeats enable and disable 100 times. Tests of fault recovery do not establish a security sandbox.
 
 ## Next acceptance tests
 
 1. Repeat the palette and two-color wallpaper checks across more Phoenix builds. Measure the rail, sidebar and chat separately after scrolling, resizing, restarting and changing scale. Keep the visible check independent of the status file.
 2. Verify a selectable, keyboard-accessible native control and a selected-row-only style with a same-colored negative control. Geometry or color alone cannot establish a semantic role.
 3. Measure unmodified versus modified Phoenix under identical workloads. Record CPU, private memory, frame latency, input latency, idle wakeups and disk writes. Recheck frame traffic for each new plugin type.
-4. Move third-party plugins out of the manager. Prove bounded resource use, recovery, disable and teardown. Check Oneko across displays with different scale factors. Spotify fixtures currently exercise startup only. Implement and test actual supported media actions before advertising them.
+4. Measure long-running JS workers and test recovery after storage failures. Native DLLs remain in process. Check Oneko across displays with different scale factors. Spotify fixtures currently exercise startup only. Implement and test actual supported media actions before advertising them.
 5. Exercise clean setup, updates, rollback and recovery on a separate Windows profile. Publish a signed-off preview only after the applicable release checks pass.

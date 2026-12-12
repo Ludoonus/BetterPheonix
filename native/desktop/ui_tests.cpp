@@ -4,6 +4,8 @@
 #include "updates.hpp"
 #include <commctrl.h>
 #include <psapi.h>
+#include <tlhelp32.h>
+#include <memory>
 #include <algorithm>
 #include <chrono>
 #include <fstream>
@@ -37,6 +39,31 @@ struct OwnedApp {
         CloseHandle(process);
     }
 };
+// Only the disposable manager's direct children with the identical, verified
+// executable are considered. Hold a handle so a stale PID can never be killed.
+struct ProcessCloser {
+    void operator()(HANDLE handle) const { if (handle) CloseHandle(handle); }
+};
+using ProcessRef = std::unique_ptr<void, ProcessCloser>;
+std::vector<ProcessRef> workers(const OwnedApp& app, const fs::path& executable) {
+    std::vector<ProcessRef> result;
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) throw std::runtime_error("Worker snapshot unavailable");
+    ProcessRef guard(snapshot);
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    if (Process32FirstW(snapshot, &entry)) do {
+        if (entry.th32ParentProcessID != app.pid || _wcsicmp(entry.szExeFile, L"betterphoenix.exe")) continue;
+        ProcessRef child(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE | PROCESS_TERMINATE,
+                                     FALSE, entry.th32ProcessID));
+        if (!child || WaitForSingleObject(child.get(), 0) != WAIT_TIMEOUT) continue;
+        wchar_t image[4096]{};
+        DWORD count = static_cast<DWORD>(std::size(image));
+        if (QueryFullProcessImageNameW(child.get(), 0, image, &count) && fs::equivalent(image, executable))
+            result.push_back(std::move(child));
+    } while (Process32NextW(snapshot, &entry));
+    return result;
+}
 BOOL CALLBACK findWindow(HWND window, LPARAM parameter) {
     auto& app = *reinterpret_cast<OwnedApp*>(parameter);
     DWORD pid = 0; GetWindowThreadProcessId(window, &pid);
@@ -306,6 +333,47 @@ int wmain(int argc, wchar_t** argv) {
         require(text(control(app, 700)).find(L"Enabled Oneko") == 0, "Enable should start the packaged plugin");
         click(app, 811);
         require(text(control(app, 700)).find(L"Disabled Oneko") == 0, "Disable should stop the packaged plugin");
+        require(workers(app, portableExecutable).empty(), "A disabled plugin started a worker");
+        require(IsWindowVisible(control(app, 812)) && IsWindowVisible(control(app, 813)), "Add and search must be available");
+        const auto filter = [&](const wchar_t* value) {
+            send(control(app, 813), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(value));
+        };
+        fs::create_directories(portableData / L"plugins");
+        require(fs::copy_file(inputWorkspace / L"WelcomeBack.plugin.js", portableData / L"plugins/WelcomeBack.plugin.js"),
+                "Could not copy the standalone example");
+        click(app, 100); click(app, 102);
+        require(send(control(app, 810), LB_GETCOUNT) == 2, "Standalone script did not appear beside Oneko");
+        filter(L"no matching plugin");
+        require(send(control(app, 810), LB_GETCOUNT) == 0 && !IsWindowEnabled(control(app, 811)), "Empty search left actions enabled");
+        filter(L"welcome");
+        require(send(control(app, 810), LB_GETCOUNT) == 1 && text(control(app, 811)) == L"Enable", "Plugin search or default state");
+        click(app, 811);
+        wait(app, [&] { return text(control(app, 700)).find(L"Start 1") != std::wstring::npos; }, "First plugin notice");
+        require(workers(app, portableExecutable).size() == 1 && IsWindowEnabled(control(app, 814)), "Expected a separate plugin worker");
+        click(app, 814);
+        wait(app, [&] { return text(control(app, 700)).find(L"Start 2") != std::wstring::npos; }, "Plugin reload lost persistent settings");
+        auto script = workers(app, portableExecutable);
+        require(script.size() == 1, "Reload leaked or lost the script worker");
+        filter(L"oneko");
+        click(app, 811);
+        require(workers(app, portableExecutable).size() == 2, "Two plugins should have separate workers");
+        require(TerminateProcess(script.front().get(), 9) != FALSE, "Could not simulate a fault in our test worker");
+        wait(app, [&] { return text(control(app, 700)).find(L"was disabled") != std::wstring::npos; }, "Worker failure not reported");
+        require(text(control(app, 811)) == L"Disable", "The sibling plugin was disabled");
+        auto survivor = workers(app, portableExecutable);
+        require(survivor.size() == 1, "The failed process must leave its sibling running");
+        close(app);
+        require(WaitForSingleObject(survivor.front().get(), 1000) == WAIT_OBJECT_0, "A plugin outlived the manager");
+        launch(app, portableExecutable);
+        require(workers(app, portableExecutable).size() == 1, "Only the healthy plugin should resume at restart");
+        filter(L"oneko");
+        click(app, 811);
+        filter(L"welcome");
+        require(text(control(app, 811)) == L"Enable", "Crashed plugin was enabled after restart");
+        click(app, 811);
+        wait(app, [&] { return text(control(app, 700)).find(L"Start 3") != std::wstring::npos; }, "Worker restart lost stored data");
+        click(app, 811);
+        require(workers(app, portableExecutable).empty(), "Disable did not retire the last worker");
         click(app, 100);
         wait(app, [&] { return IsWindowEnabled(control(app, 801)) != FALSE; }, "Standalone update settings did not initialize offline");
         require(send(control(app, 800), BM_GETCHECK) == BST_CHECKED, "The session-only offline flag must preserve the default automatic-update preference");

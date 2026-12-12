@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Records counters for a disposable manager or an already-running native client.
+// Records counters for a disposable manager, a BetterPhoenix worker or a native client.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -44,17 +44,19 @@ static void measure(HANDLE process, DWORD warm, DWORD seconds) {
     }
 }
 
-static void measureClient(DWORD pid, DWORD warm, DWORD seconds) {
+static void measureRunning(DWORD pid, DWORD warm, DWORD seconds, bool manager) {
     if (!pid || warm > 600 || !seconds || seconds > 1800) throw std::runtime_error("Invalid PID or interval.");
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
-    if (!process) throw std::runtime_error("Cannot open the requested client for counters.");
+    if (!process) throw std::runtime_error("Cannot open the requested process for counters.");
     try {
         wchar_t image[4096]{};
         DWORD size = static_cast<DWORD>(std::size(image));
-        if (!QueryFullProcessImageNameW(process, 0, image, &size)) throw std::runtime_error("Cannot verify the client.");
+        if (!QueryFullProcessImageNameW(process, 0, image, &size)) throw std::runtime_error("Cannot verify the process.");
         const fs::path path(image);
         const auto name = path.filename().wstring();
-        if ((name != L"Discord.exe" && name != L"DiscordCanary.exe" && name != L"DiscordPTB.exe") ||
+        if (manager) {
+            if (name != L"betterphoenix.exe") throw std::runtime_error("Select a running BetterPhoenix manager or worker.");
+        } else if ((name != L"Discord.exe" && name != L"DiscordCanary.exe" && name != L"DiscordPTB.exe") ||
             path.parent_path().filename().wstring().find(L"phoenix-") != 0)
             throw std::runtime_error("Select a running native Discord Phoenix process.");
         measure(process, warm, seconds);
@@ -68,9 +70,10 @@ static void measureClient(DWORD pid, DWORD warm, DWORD seconds) {
 int wmain(int argc, wchar_t** argv) {
     HANDLE owned = nullptr;
     try {
-        if (argc != 5) throw std::runtime_error("Usage: manager-idle.exe betterphoenix.exe scratch-parent settle-seconds sample-seconds");
-        if (std::wstring(argv[1]) == L"--client") {
-            measureClient(std::stoul(argv[2]), std::stoul(argv[3]), std::stoul(argv[4]));
+        if (argc != 5) throw std::runtime_error("Usage: manager-idle.exe (betterphoenix.exe scratch-parent | --client PID | --manager PID) settle-seconds sample-seconds");
+        const bool manager = std::wstring(argv[1]) == L"--manager";
+        if (manager || std::wstring(argv[1]) == L"--client") {
+            measureRunning(std::stoul(argv[2]), std::stoul(argv[3]), std::stoul(argv[4]), manager);
             return 0;
         }
         const auto exe = fs::canonical(argv[1]), parent = fs::canonical(argv[2]);

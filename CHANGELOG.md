@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add trusted `.plugin.js` files from the Plugins page. Search and reload installed plugins, save settings and display manager notices.
+- Run each enabled script in its own worker. Re-enable existing third-party packages once after upgrading.
+
 - Find completed Phoenix installations automatically and start Discord with or without the theme.
 - Paste or drop an image, drag to reposition it, switch between Fill and Fit, zoom and undo a replacement.
 - Import local Quick CSS and see which color variables the native palette supports.

@@ -40,6 +40,10 @@ public:
     // Most recent in-run JS exception (e.g. a callback that threw). Empty
     // when no exception was observed. Reported truthfully; never swallowed.
     bool timedOut() const;
+    bool loadStorage(const std::filesystem::path& workspace, const std::wstring& id);
+    // A failed module or start callback must not commit partially initialized settings.
+    bool flushStorage(bool accept = false);
+    std::wstring takeNotice();
     const std::wstring& lastError() const { return lastError_; }
     // console.* lines emitted by the plugin source, in order.
     const std::vector<std::string>& pluginLog() const;
