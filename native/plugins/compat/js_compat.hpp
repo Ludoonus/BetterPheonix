@@ -45,6 +45,8 @@ public:
     bool loadStorage(const std::filesystem::path& workspace, const std::wstring& id);
     // A failed module or start callback must not commit partially initialized settings.
     bool flushStorage(bool accept = false);
+    bool hasSettings();
+    std::string editSettings(const std::string& request);
     std::wstring takeNotice();
     const std::wstring& lastError() const { return lastError_; }
     // console.* lines emitted by the plugin source, in order.

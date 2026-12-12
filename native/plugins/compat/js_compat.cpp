@@ -14,6 +14,7 @@
 #include <dwmapi.h>
 #include <commctrl.h>
 #include "panel_paint.hpp"
+#include "vencord_runtime.hpp"
 #include "account_anchor.hpp"
 
 
@@ -253,7 +254,7 @@ struct JsCompatRuntime::Impl {
         clicks.clear();
     }
 
-    bool createLayer(int width, int height, const wchar_t* title, bool interactive = false) {
+    bool allocateBitmap(int width, int height) {
         BITMAPINFO info{};
         info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         info.bmiHeader.biWidth = width;
@@ -268,6 +269,13 @@ struct JsCompatRuntime::Impl {
         previousBitmap = SelectObject(layerDc, layerBitmap);
         if (!previousBitmap || previousBitmap == HGDI_ERROR) { clearLayer(); return false; }
         pixels = static_cast<uint32_t*>(bits);
+        layerWidth = width;
+        layerHeight = height;
+        return true;
+    }
+
+    bool createLayer(int width, int height, const wchar_t* title, bool interactive = false) {
+        if (!allocateBitmap(width, height)) return false;
         overlay = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | (interactive ? 0 : WS_EX_TRANSPARENT) | WS_EX_NOACTIVATE,
             L"Static", title, WS_POPUP, 0, 0, width, height, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!overlay) { clearLayer(); return false; }
@@ -276,8 +284,6 @@ struct JsCompatRuntime::Impl {
             return false;
         }
         acceptsInput = interactive;
-        layerWidth = width;
-        layerHeight = height;
         return true;
     }
 
@@ -288,6 +294,11 @@ struct JsCompatRuntime::Impl {
             RemovePropW(overlay, L"BetterPhoenix.LayerClient");
             DestroyWindow(overlay);
         }
+        overlay = nullptr;
+        releaseBitmap();
+    }
+
+    void releaseBitmap() {
         if (layerDc && previousBitmap && previousBitmap != HGDI_ERROR) SelectObject(layerDc, previousBitmap);
         if (layerBitmap) DeleteObject(layerBitmap);
         if (layerDc) DeleteDC(layerDc);
@@ -295,7 +306,6 @@ struct JsCompatRuntime::Impl {
         layerDc = nullptr;
         layerBitmap = nullptr;
         pixels = nullptr;
-        overlay = nullptr;
         layerWidth = layerHeight = 0;
         lastCellX = lastCellY = -1;
     }
@@ -1229,6 +1239,11 @@ bool JsCompatRuntime::start() {
     std::string text(static_cast<size_t>(length), 0);
     source.seekg(0);
     if (!source.read(text.data(), length)) { error_ = L"Could not read plugin source."; stop(); return false; }
+    if (i->sourceFile.filename().wstring().ends_with(L".vencord.js") && !vencord::attachHost(text)) {
+        error_ = L"This plugin needs a different BetterPhoenix host version. Update the app or import the source again.";
+        stop();
+        return false;
+    }
 
     i->budget(500);
     JSValue result = JS_Eval(i->context, text.c_str(), text.size(), "<plugin>", JS_EVAL_TYPE_GLOBAL);
@@ -1804,10 +1819,20 @@ void JsCompatRuntime::tick() {
                 return;
             }
             const bool interactive = !i->hitRegions.empty();
-            if (i->layerWidth != w || i->layerHeight != h || i->acceptsInput != interactive) {
+            if (!i->overlay || i->acceptsInput != interactive) {
                 i->clearLayer();
                 if (!i->createLayer(w, h, L"BetterPhoenix.Panel", interactive)) {
                     lastError_ = L"Could not create the plugin panel.";
+                    i->panelDirty = true;
+                    return;
+                }
+                changed = true;
+            } else if (i->layerWidth != w || i->layerHeight != h) {
+                // A hover rule may resize the panel. Keep mouse tracking and
+                // the HWND alive so resizing cannot trigger a spurious leave.
+                i->releaseBitmap();
+                if (!i->allocateBitmap(w, h)) {
+                    i->clearLayer();
                     i->panelDirty = true;
                     return;
                 }
@@ -1885,6 +1910,40 @@ bool JsCompatRuntime::remount() {
     if (JS_IsException(val)) { JS_FreeValue(impl_->context, val); return false; }
     JS_FreeValue(impl_->context, val);
     return true;
+}
+
+bool JsCompatRuntime::hasSettings() {
+    auto* i = impl_;
+    if (!i || !i->context || !i->hasLifecycle || i->interrupted) return false;
+    i->budget(50);
+    panel::Value fn(i->context, JS_GetPropertyStr(i->context, i->lifecycle, "editSettings"));
+    if (JS_IsException(fn.v)) {
+        panel::Value error(i->context, JS_GetException(i->context));
+        return false;
+    }
+    return JS_IsFunction(i->context, fn.v);
+}
+
+std::string JsCompatRuntime::editSettings(const std::string& request) {
+    if (!hasSettings()) return {};
+    auto* i = impl_;
+    auto* ctx = i->context;
+    i->budget(150);
+    panel::Value fn(ctx, JS_GetPropertyStr(ctx, i->lifecycle, "editSettings"));
+    panel::Value arg(ctx, JS_NewStringLen(ctx, request.data(), request.size()));
+    if (JS_IsException(fn.v) || JS_IsException(arg.v)) {
+        panel::Value error(ctx, JS_GetException(ctx));
+        return {};
+    }
+    panel::Value result(ctx, JS_Call(ctx, fn.v, i->lifecycle, 1, &arg.v));
+    if (JS_IsException(result.v)) {
+        panel::Value error(ctx, JS_GetException(ctx));
+        return {};
+    }
+    if (!request.empty()) i->panelDirty = true;
+    std::string out;
+    if (!JS_IsString(result.v) || !readString(ctx, result.v, out) || !flushStorage()) return {};
+    return out;
 }
 
 bool JsCompatRuntime::hasLifecycle() const { return impl_ && impl_->hasLifecycle; }

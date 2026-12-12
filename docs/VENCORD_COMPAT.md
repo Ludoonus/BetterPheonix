@@ -10,6 +10,17 @@ Supported entries have a literal `definePlugin` name. The importer follows stati
 
 The [resource manifest](../scripts/vencord-tools/assets.json) pins Oneko's original script and sprite by URL and SHA-256. Only registered resources are available offline. The script requested by the wrapper differs from the later built-in JS revision. The original wrapper runs its own startup and teardown logic.
 
+### Shared runtime and settings
+
+Imports with `@betterphoenix-host 1` contain the compiled module graph and local resources. The worker loads the current embedded host on activation. Unknown host versions fail before startup. The importer also validates the combined script before saving. The [runtime loader](../native/plugins/compat/vencord_runtime.hpp) recognizes the previous development host by its exact byte length and SHA-256, substituting the current host in memory. Other legacy bundles retain their own runtime.
+
+The [settings API](../native/plugins/compat/vencord/api-Settings.js) reads Vencord [option definitions](https://github.com/Vendicated/Vencord/blob/main/src/utils/types.ts) and implements part of the [settings contract](https://github.com/Vendicated/Vencord/blob/main/src/api/Settings.ts). The original plugin supplies defaults, checks, change handlers and React components. The desktop manager requests visible options from the worker and sends one key and input value back. A response follows validation and a storage flush. No settings polling runs while the page is idle.
+
+- The editor supports switches, single-line strings, numbers, decimal integers including BigInt, and selects. Sliders currently use numeric input with bounds and marker validation.
+- Top-level store writes notify `settings.use()` subscribers. Deep mutations, custom component editors, multiline input and arbitrary settings panels remain open. Private values persist when assigned at the top level and JSON serializable.
+- Requests and replies must each fit in 65,535 UTF-8 bytes. A timeout or invalid reply reports an unconfirmed change. Reopen settings to check the stored value.
+- The desktop test imports an unrelated plugin that declares its own validation, visibility, defaults and React subscription. The original player tests also exercise its previous-track behavior and managed hover stylesheet. Hover uses the final CSS states without a timed transition.
+
 ### Rebuild the embedded tools
 
 These commands are for maintainers changing the compiler or shared adapters. Run from the project root. The checked-in bundles keep a normal Windows build offline.

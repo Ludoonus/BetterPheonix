@@ -57,6 +57,9 @@ try {
     ['--install-plugin', source, '--no-update-check', '--quit-after-ms', '1100'],
     { cwd: base, env: { ...environment, NODE_PATH: '', PATH: path.dirname(tar) }, windowsHide: true, timeout: 15000 });
   const imported = await readFile(path.join(data, 'plugins', 'vc-SpotifyControls.vencord.js'), 'utf8');
+  const sharedHost = (await readFile(path.join(project, 'scripts/vencord-tools/host.min.js'), 'utf8')).replaceAll("\r\n", "\n");
+  if (!imported.includes('@betterphoenix-host 1') || imported.includes(sharedHost))
+    throw Error('The portable importer must use the shared app runtime.');
   if (!imported.includes('@source Vencord') || !imported.includes('vc-spotify-player') ||
       !imported.includes('PlayerComponent.tsx')) throw Error('Portable source import failed.');
   const notice = await readFile(path.join(temporary, 'NOTICE-BetterPhoenix.txt'), 'utf8');

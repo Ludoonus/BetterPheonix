@@ -182,6 +182,46 @@ int main(int argc, char** argv) {
         host.stopAll(); DestroyWindow(client); CoUninitialize();
         return 1;
     }
+    const auto hoverFrame = [&] {
+        runtime->tick();
+        HWND layer = bp::test::panelFor(client);
+        RECT collapsed{}, expanded{}, restored{};
+        if (!layer || !GetWindowRect(layer, &collapsed) || collapsed.bottom - collapsed.top != 123)
+            return false;
+        POINT point{270, 64};
+        if (!ClientToScreen(layer, &point) ||
+            SendMessageW(layer, WM_NCHITTEST, 0, MAKELPARAM(point.x, point.y)) != HTCLIENT) return false;
+        SendMessageW(layer, WM_MOUSEMOVE, 0, MAKELPARAM(270, 64));
+        runtime->tick();
+        runtime->tick();
+        if (layer != bp::test::panelFor(client) || !GetWindowRect(layer, &expanded) ||
+            expanded.bottom - expanded.top != 155 || !bp::test::checkPlayerFrame(*runtime, false)) return false;
+        SendMessageW(layer, WM_MOUSELEAVE, 0, 0);
+        runtime->tick();
+        return layer == bp::test::panelFor(client) && GetWindowRect(layer, &restored) &&
+            restored.bottom - restored.top == 123;
+    };
+    // Drive the same settings entry point as the desktop worker. No player
+    // behavior is simulated here: the upstream callback chooses the route.
+    const auto options = host.editSettings(pluginId, {});
+    const auto edit = [&](const char* key, bool value) {
+        const auto request = std::string("{\"key\":\"") + key + "\",\"input\":\"" + (value ? "true" : "false") + "\"}";
+        return host.editSettings(pluginId, request).find("\"error\":\"\"") != std::string::npos;
+    };
+    if (options.find("previousButtonRestartsTrack") == std::string::npos ||
+        !edit("hoverControls", true) ||
+        runtime->debugRun("document.head.childNodes.some(n => n.textContent.includes('transition-property: height'))") != "true" ||
+        !hoverFrame() ||
+        !edit("hoverControls", false) ||
+        runtime->debugRun("document.head.childNodes.some(n => n.textContent.includes('transition-property: height'))") != "false" ||
+        !edit("previousButtonRestartsTrack", false) ||
+        runtime->debugRun("fixture.click('previous'); JSON.stringify(fixture.actions.pop())") != "[\"previous\",0]" ||
+        !edit("previousButtonRestartsTrack", true)) {
+        std::printf("FAIL plugin-defined settings or callback: %.160s\n", options.c_str());
+        host.stopAll(); DestroyWindow(client); CoUninitialize();
+        return 1;
+    }
+    std::puts("PASS original settings change managed CSS, native hover size, pixels and previous action");
     const auto events = runtime->debugRun(R"JS((() => {
         const {host, state, click, find, icons, actions, nodes} = globalThis.fixture;
         document.head.removeChild(globalThis.fixture.style);

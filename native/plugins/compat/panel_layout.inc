@@ -7,7 +7,7 @@ R"panel((() => {
         "--interactive-icon-active": "#f2f3f5", "--background-mod-strong": "#ffffff26",
         "--border-subtle": "#ffffff14", "--radius-sm": "4px", "--font-code": "monospace"
     };
-    let sheet, rules, hits = [], hover;
+    let sheet, rules, hoverSelectors, hits = [], hover;
     const sides = ["top", "right", "bottom", "left"];
     function declarations(entries) {
         const result = {};
@@ -108,6 +108,7 @@ R"panel((() => {
         }
         const base = parent?.fs ?? 16;
         const item = {node,style,vars,tag:node.tagName,props:node.props||{},children:[],
+            pointer:style["pointer-events"] ?? parent?.pointer,
             fs:Math.max(1,Math.min(128,pixels(style["font-size"],base,base,base))),
             fg:color(style.color) || parent?.fg || color(defaults["--text-default"]),
             weight:Number(style["font-weight"])||parent?.weight||400,
@@ -160,7 +161,7 @@ R"panel((() => {
                 used=offset-gap;
             }
         }
-        if (!h) h=used+pt+pb;
+        if (!h && px(s.height,height,-1)!==0) h=used+pt+pb;
         if(row && s["align-items"]==="center") for(const c of flow)
             c.y+=(h-pt-pb-c.outerH)/2;
         for(const c of children) if(c.style.position==="absolute") {
@@ -179,7 +180,7 @@ R"panel((() => {
     }
     function draw(item,left,top,ops,ancestors) {
         const {node,tag,style:s,props,fs,fg,children,text,w,h}=item;
-        if (!(w>0&&h>0)) return;
+        if (!(w>0&&h>0) || Number(s.opacity)===0) return;
         const x=left+item.x,y=top+item.y;
         const rect=[x,y,w,h], path=[node,...ancestors];
         const background=color(s["background-color"]||s.background);
@@ -190,7 +191,9 @@ R"panel((() => {
             const size=pixels(thickness,fs,w);
             ops.push([0,x,y+h-size,w,size,color(ink),0]);
         }
-        if (props.onClick||item.range) hits.push({x,y,w,h,node,path});
+        const action=!!props.onClick||item.range;
+        if (item.pointer!=="none" && (action||hoverSelectors.some(sel=>matches(node,sel))))
+            hits.push({x,y,w,h,node,path,action});
         if (tag==="SVG") {
             const vb=(props.viewBox||"0 0 24 24").split(/[ ,]+/).map(Number);
             for (const c of children) if(c.tag==="PATH" && typeof c.props.d==="string") {
@@ -215,7 +218,12 @@ R"panel((() => {
         hits=[];
         const css=document.head.childNodes.filter(n=>n.tagName==="STYLE").map(n=>n.textContent).join("\n");
         if(css.length>131072) throw Error("Stylesheet too large");
-        if(css!==sheet) { rules=parse(css); sheet=css; }
+        if(css!==sheet) {
+            rules=parse(css);
+            hoverSelectors=[...new Set(rules.flatMap(r=>r.parts).filter(p=>p.includes(":hover"))
+                .map(p=>p.replaceAll(":hover","")||"*"))];
+            sheet=css;
+        }
         const root=tree(document.body,null,0,{nodes:2048});
         layout(root,width,0);
         const ops=[];
@@ -225,7 +233,7 @@ R"panel((() => {
         return [Math.ceil(root.outerH),ops,hits.map(r=>[r.x,r.y,r.x+r.w,r.y+r.h])];
     }
     function event(x,y,type) {
-        const hit=hits.findLast(h=>x>=h.x && x<h.x+h.w && y>=h.y && y<h.y+h.h);
+        const hit=hits.findLast(h=>(type==="hover"||h.action) && x>=h.x && x<h.x+h.w && y>=h.y && y<h.y+h.h);
         if(type==="hover") {
             if(hover?.[0]===hit?.node) return false;
             hover=hit?.path;

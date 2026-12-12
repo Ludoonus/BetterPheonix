@@ -34,14 +34,14 @@ The first file-based clock test required a manual redraw to appear and left 52 s
 
 ## Installing original sources
 
-[Source import](LOCAL_PLUGINS.md#install-a-vencord-plugin) accepts a local Vencord entry or folder, compiles the static module graph offline, and stores a disabled copy. The portable UI test imports the original SpotifyControls TSX and verifies activation, worker reload, restart, removal and undo. A second test loads an independent plugin with a nested module and checks that changing the source after installation cannot change the installed copy.
+[Source import](LOCAL_PLUGINS.md#install-a-vencord-plugin) accepts a local Vencord entry or folder, compiles the static module graph offline, and stores a disabled copy. The portable UI test imports the original SpotifyControls TSX and verifies activation, [plugin-defined settings](VENCORD_COMPAT.md#shared-runtime-and-settings), worker reload, restart, removal and undo. A second test loads an independent plugin with a nested module and checks that changing the source after installation cannot change the installed copy.
 
 In a separate development run, the installed SpotifyControls script from the extracted ZIP rendered over the Phoenix account group. Windows mouse messages reached pause, seek and play against a test-owned silent player. No actual Spotify session was used.
 
 ## Original plugin evidence
 
 - On Phoenix 2.0.101321 at 96 DPI, a portable session showed Oneko at two positions near the window controls and Friends. Both frames belonged to the same JS worker. The installed engine and GIF matched the repo files byte for byte. That live run used the built-in engine. The wrapper test uses an isolated window.
-- [SpotifyControls checks](VENCORD_COMPAT.md#reproduce-the-development-fixtures) use the original six upstream files. The native test checks text, cover art, five SVG icons, the timeline, timestamps and Windows mouse input. A second test changed the Pause icon color via CSS.
+- [SpotifyControls checks](VENCORD_COMPAT.md#reproduce-the-development-fixtures) use the original six upstream files. The native test checks text, cover art, five SVG icons, the timeline, timestamps and Windows mouse input. A second test changed the Pause icon color via CSS. The plugin’s own settings changed the previous-track action and applied its hover stylesheet. With the 320-pixel test width, the native window measured 123 pixels tall at rest and 155 on hover.
 - In a separate live run against Phoenix 2.0.101321 at 96 DPI, Windows reported the account group at (6, 967) with size 317 × 58. The panel occupied (6, 812) through (323, 967). The original controls paused an owned silent player, sought to 0:30 of 2:00 and resumed. The layer disappeared after the session ended. This was a development probe with test artwork. Actual Spotify playback, pixel parity against the reference, integration into the sidebar layout, other locales and other scales remain open.
 - SpotifyCrack is unsupported. Its Webpack patches have no corresponding target in this host.
 

@@ -267,7 +267,7 @@ async function build(config) {
       await run('compile-quickjs-ng', clangCl, ['/nologo', '/c', '/O2', '/MT', '/std:c11', '/Fo' + quickJsObject, path.join(project, 'vendor', 'quickjs-ng', 'quickjs-amalgam.c')]);
       desktopObjects.push(quickJsObject);
       const jsCompatObject = path.join(obj, 'js-compat.obj');
-      await run('compile-js-compat', cl, [...desktopCommon, '/I' + path.join(project, 'vendor', 'quickjs-ng'), '/c', '/Fo' + jsCompatObject, path.join(project, 'native', 'plugins', 'compat', 'js_compat.cpp')]);
+      await run('compile-js-compat', cl, [...desktopCommon, '/I' + obj, '/I' + path.join(project, 'vendor', 'quickjs-ng'), '/c', '/Fo' + jsCompatObject, path.join(project, 'native', 'plugins', 'compat', 'js_compat.cpp')]);
       desktopObjects.push(jsCompatObject);
       const musicObject = path.join(obj, 'music.obj');
       await run('compile-music', cl, [...desktopCommon, '/c', '/Fo' + musicObject, path.join(project, 'native', 'plugins', 'music.cpp')]);

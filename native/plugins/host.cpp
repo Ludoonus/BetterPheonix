@@ -338,6 +338,29 @@ std::vector<PluginInfo> PluginHost::scan() {
     return {impl_->plugins.begin(), impl_->plugins.end()};
 }
 
+bool PluginHost::hasSettings(const std::wstring& id) {
+    const auto it = impl_->workers.find(id);
+    if (it != impl_->workers.end()) return it->second->hasSettings();
+    const auto* p = impl_->byId(id);
+    return p && p->jsRuntime && static_cast<compat::JsCompatRuntime*>(p->jsRuntime)->hasSettings();
+}
+
+std::string PluginHost::editSettings(const std::wstring& id, const std::string& request) {
+    const auto* p = impl_->byId(id);
+    if (!p || !p->jsRuntime) return {};
+    return static_cast<compat::JsCompatRuntime*>(p->jsRuntime)->editSettings(request);
+}
+
+bool PluginHost::requestSettings(const std::wstring& id, const std::string& request) {
+    const auto it = impl_->workers.find(id);
+    return it != impl_->workers.end() && it->second->requestSettings(request);
+}
+
+bool PluginHost::pollSettings(const std::wstring& id, std::string& response) {
+    const auto it = impl_->workers.find(id);
+    return it != impl_->workers.end() && it->second->pollSettings(response);
+}
+
 bool PluginHost::start(const std::wstring& id) {
     auto* p = impl_->byId(id);
     if (!p || !p->available) return false;

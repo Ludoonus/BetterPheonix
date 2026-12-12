@@ -53,6 +53,10 @@ public:
     void startEnabled();
     std::wstring stopTimedOut();
     std::wstring takeNotice();
+    bool hasSettings(const std::wstring& id);
+    std::string editSettings(const std::wstring& id, const std::string& request);
+    bool requestSettings(const std::wstring& id, const std::string& request);
+    bool pollSettings(const std::wstring& id, std::string& response);
     void isolateScripts(const fs::path& executable);
     std::wstring status(const std::wstring& id) const;
     std::wstring installScript(const fs::path& source);

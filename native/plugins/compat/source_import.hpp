@@ -2,7 +2,7 @@
 #pragma once
 
 #include "../../../vendor/quickjs-ng/quickjs.h"
-#include "vencord_bundle.hpp"
+#include "vencord_runtime.hpp"
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -144,9 +144,12 @@ inline Output compile(fs::path selected) {
     const auto sprite = output.get("sprite").string();
     if (!sprite.empty()) package.script += " * @sprite " + sprite + "\n";
     if (package.media) package.script += " * @media playback\n";
-    package.script += " */\n" + output.get("body").string() + hostCode();
+    package.script += hostMarker;
+    package.script += " */\n" + output.get("body").string();
     if (package.script.size() > 8*1024*1024) throw std::runtime_error("Compiled plugin exceeds 8 MiB.");
-    Value check(ctx, JS_Eval(ctx, package.script.c_str(), package.script.size(), "<source>",
+    auto checkSource = package.script;
+    if (!attachHost(checkSource)) throw std::runtime_error("Unsupported plugin host version.");
+    Value check(ctx, JS_Eval(ctx, checkSource.c_str(), checkSource.size(), "<source>",
         JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY));
     check.check();
     return package;

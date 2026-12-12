@@ -13,7 +13,10 @@ namespace bp::addon {
 struct Channel {
     DWORD protocol;
     wchar_t id[257], entry[1024], error[512], notice[513];
-    DWORD capabilities;
+    DWORD capabilities, hasSettings;
+    // State 0 is idle, 1 gives the worker ownership, 2 returns it to the manager.
+    volatile LONG settingsState;
+    char settings[65536];
     volatile LONG ready, stopping, hasNotice;
     volatile LONG64 client, lastTick;
     void bind(HWND window) {
@@ -77,7 +80,7 @@ public:
         if (!mapping_.attach(CreateFileMappingW(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE,
                 0, sizeof(Channel), nullptr))) return false;
         auto& channel = *mapping_.data;
-        channel.protocol = 1;
+        channel.protocol = 2;
         const auto file = p.entryFile.lexically_relative(workspace).wstring();
         if (file.empty() || file.size() >= std::size(channel.entry) || p.id.size() >= std::size(channel.id)) {
             p.status = L"Plugin ID or entry path is too long.";
@@ -129,6 +132,26 @@ public:
         return true;
     }
 
+    bool hasSettings() const { return mapping_.data->hasSettings != 0; }
+
+    bool requestSettings(const std::string& request) {
+        auto& c = *mapping_.data;
+        if (!hasSettings() || request.size() >= sizeof(c.settings) ||
+            InterlockedCompareExchange(&c.settingsState, 0, 0) == 1) return false;
+        // Starting a new request also discards any abandoned reply.
+        memcpy(c.settings, request.c_str(), request.size() + 1);
+        InterlockedExchange(&c.settingsState, 1);
+        return true;
+    }
+
+    bool pollSettings(std::string& result) {
+        auto& c = *mapping_.data;
+        if (InterlockedCompareExchange(&c.settingsState, 0, 0) != 2) return false;
+        result.assign(c.settings, strnlen_s(c.settings, sizeof(c.settings)));
+        InterlockedExchange(&c.settingsState, 0);
+        return true;
+    }
+
     bool healthy(HWND client) {
         if (WaitForSingleObject(process_, 0) != WAIT_TIMEOUT) return false;
         auto& channel = *mapping_.data;
@@ -150,7 +173,7 @@ inline int runWorker(HANDLE handle) {
     Mapping mapping;
     if (!mapping.attach(handle)) return 2;
     auto& c = *mapping.data;
-    if (c.protocol != 1 || c.id[std::size(c.id) - 1] || c.entry[std::size(c.entry) - 1]) return 2;
+    if (c.protocol != 2 || c.id[std::size(c.id) - 1] || c.entry[std::size(c.entry) - 1]) return 2;
     const auto fail = [&](const std::wstring& message) {
         wcsncpy_s(c.error, message.c_str(), _TRUNCATE);
         InterlockedExchange(&c.ready, -1);
@@ -168,6 +191,7 @@ inline int runWorker(HANDLE handle) {
         });
         if (selected == plugins.end()) return fail(L"Plugin changed. Refresh the plugin list.");
         if (!host.start(id)) return fail(host.status(id));
+        c.hasSettings = host.hasSettings(id);
         c.publish(host.takeNotice());
         InterlockedExchange64(&c.lastTick, GetTickCount64());
         InterlockedExchange(&c.ready, 1);
@@ -178,6 +202,15 @@ inline int runWorker(HANDLE handle) {
             if (message.message != WM_TIMER) continue;
             InterlockedExchange64(&c.lastTick, GetTickCount64());
             if (!host.stopTimedOut().empty()) return 3;
+            if (InterlockedCompareExchange(&c.settingsState, 0, 0) == 1) {
+                const std::string request(c.settings, strnlen_s(c.settings, sizeof(c.settings)));
+                const auto response = host.editSettings(id, request);
+                if (response.size() < sizeof(c.settings))
+                    memcpy(c.settings, response.c_str(), response.size() + 1);
+                else c.settings[0] = 0;
+                InterlockedExchange(&c.settingsState, 2);
+            }
+
             if (!InterlockedCompareExchange(&c.hasNotice, 0, 0)) c.publish(host.takeNotice());
         }
         host.stopAll();

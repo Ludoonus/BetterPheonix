@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import "./bootstrap";
+import { editor } from "./api-Settings";
 import { React, FluxDispatcher } from "@webpack/common";
 import { commit, mount } from "./renderer";
 import plugin from "betterphoenix:entry";
@@ -9,6 +10,7 @@ const slots = new Map([["PanelWrapper", "accountPanel"]]);
 const disposers = [];
 const originalSlot = () => null;
 host.name = plugin.name;
+if (plugin.settings) plugin.settings.pluginName = plugin.name;
 host.patches = plugin.patches || [];
 host.dispatch = event => commit(() => FluxDispatcher.dispatch(event));
 host.event = (node, prop, value) => {
@@ -17,6 +19,7 @@ host.event = (node, prop, value) => {
     return true;
 };
 globalThis.module.exports = {
+    editSettings: editor(plugin.settings, commit),
     start() {
         if (plugin.patches?.length && !plugin.start && ![...slots.keys()].some(name => plugin[name]))
             throw new Error("No supported native mount for the requested webpack patches");

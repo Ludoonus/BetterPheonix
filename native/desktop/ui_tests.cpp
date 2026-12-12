@@ -423,7 +423,28 @@ int wmain(int argc, wchar_t** argv) {
         click(app,811);
         require(text(control(app,811)) == L"Disable" && workers(app,portableExecutable).size() == 1,
                 "Imported source did not start in a worker");
+        const auto openSettings = [&] {
+            require(IsWindowEnabled(control(app,818)), "No settings for an enabled plugin with declarations");
+            click(app,818);
+            wait(app, [&] { return text(control(app,700)).empty() &&
+                IsWindowVisible(control(app,840)) && IsWindowEnabled(control(app,840)); },
+                "The worker did not return settings");
+        };
+        const auto changeOption = [&](int id) {
+            click(app,id);
+            wait(app, [&] { return text(control(app,700)) != L"Saving..." && IsWindowEnabled(control(app,830)); },
+                "The worker did not acknowledge the change");
+        };
+        openSettings();
+        require(text(control(app,840)) == L"Off" && text(control(app,841)) == L"Off" && text(control(app,842)) == L"On",
+                "The plugin's three original defaults were lost");
+        changeOption(842);
+        require(text(control(app,842)) == L"Off", "Changing the third setting failed");
+        click(app,830);
         click(app,814);
+        openSettings();
+        require(text(control(app,842)) == L"Off", "Reload forgot the third setting");
+        click(app,830);
         require(text(control(app,811)) == L"Disable" && workers(app,portableExecutable).size() == 1,
                 "Imported source failed to reload");
         close(app);
@@ -431,12 +452,83 @@ int wmain(int argc, wchar_t** argv) {
         filter(L"SpotifyControls");
         require(text(control(app,811)) == L"Disable" && workers(app,portableExecutable).size() == 1,
                 "Enabled source did not survive a portable restart");
+        openSettings();
+        require(text(control(app,842)) == L"Off", "Restart forgot the third setting");
+        click(app,830);
         click(app,816);
         require(!fs::exists(imported) && workers(app,portableExecutable).empty(),
                 "Imported source failed to stop and archive");
         click(app,817);
         require(fs::is_regular_file(imported) && text(control(app,811)) == L"Enable" && workers(app,portableExecutable).empty(),
                 "Restored source should remain disabled");
+        close(app);
+
+        // A second, unrelated source tree makes hardcoded player options fail.
+        // Its own checks and onChange control the available settings.
+        const auto probe = workspace / L"settings probe" / L"index.ts";
+        fs::create_directories(probe.parent_path());
+        {
+            std::ofstream out(probe);
+            out << R"TS(import { useEffect } from "react";
+import definePlugin, { OptionType } from "@utils/types";
+import { definePluginSettings } from "@api/Settings";
+const settings = definePluginSettings({
+    active: { type: OptionType.BOOLEAN, description: "Enable editing", default: false,
+        onChange(value) { settings.store.unlocked = value; } },
+    greeting: { type: OptionType.STRING, description: "Greeting", default: "Hello" },
+    scale: { type: OptionType.NUMBER, description: "Scale", default: 2, min: 1, max: 5 },
+    mode: { type: OptionType.SELECT, description: "Mode", options: [
+        { label: "One", value: 1 }, { label: "Two", value: 2, default: true }] },
+    secret: { type: OptionType.BOOLEAN, description: "Hidden", hidden: true },
+    headline: { type: OptionType.STRING, description: "Summary", disabled: true, default: "Original" }
+}, {
+    greeting: { disabled() { return !this.store.unlocked; },
+        isValid(value) { return value.length >= 4 || "At least four letters"; } }
+}).withPrivateSettings<{ unlocked: boolean }>();
+export default definePlugin({ name: "SettingsProbe", description: "Shared API test", settings,
+    PanelWrapper() {
+        const { greeting, mode, scale } = settings.use(["greeting", "mode", "scale"]);
+        useEffect(() => { settings.store.headline = greeting + " " + mode + " " + scale; }, [greeting, mode, scale]);
+        return null;
+    }
+});
+)TS";
+            require(out.good(), "Could not write the isolated settings test source");
+        }
+        launch(app, portableExecutable, {}, {}, probe);
+        filter(L"SettingsProbe");
+        require(send(control(app,810), LB_GETCOUNT) == 1 && !IsWindowEnabled(control(app,818)),
+                "A new plugin must begin disabled");
+        click(app,811);
+        openSettings();
+        require(!IsWindowEnabled(control(app,844)) && text(control(app,844)) == L"Hello",
+                "The plugin disabled check did not run");
+        changeOption(840);
+        require(IsWindowEnabled(control(app,844)), "onChange did not unlock the dependent field");
+        send(control(app,844), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"no"));
+        changeOption(841);
+        require(text(control(app,700)) == L"At least four letters", "Custom validation was ignored");
+        send(control(app,844), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"Hello \"World\""));
+        changeOption(841);
+        send(control(app,845), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"99"));
+        changeOption(842);
+        require(text(control(app,700)) == L"Choose a valid value.", "Numeric bounds were ignored");
+        send(control(app,845), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"3.5"));
+        changeOption(842);
+        click(app,832);
+        require(send(control(app,846), CB_GETCURSEL) == 1 && !IsWindowVisible(control(app,842)),
+                "Select default or hidden option mismatch");
+        send(control(app,846), CB_SETCURSEL, 0);
+        changeOption(840);
+        require(text(control(app,844)) == L"Hello \"World\" 1 3.5", "settings.use did not update the component");
+        click(app,830);
+        click(app,814);
+        openSettings();
+        require(IsWindowEnabled(control(app,844)) && text(control(app,840)) == L"On",
+                "Private state did not survive reload");
+        click(app,832);
+        require(text(control(app,844)) == L"Hello \"World\" 1 3.5" && !IsWindowEnabled(control(app,844)),
+                "The plugin did not receive the stored text, select and number before startup");
         close(app);
 
         const auto physical = fs::canonical(workspace);

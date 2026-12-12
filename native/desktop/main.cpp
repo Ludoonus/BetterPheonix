@@ -2,6 +2,7 @@
 #include "core.hpp"
 #include "client_refresh.hpp"
 #include "quick_css.hpp"
+#include "plugin_options.hpp"
 #include <fstream>
 #include "updates.hpp"
 #include "../plugins/host.hpp"
@@ -37,6 +38,7 @@ constexpr UINT kUpdateResult = WM_APP + 2;
 constexpr UINT_PTR kStatusTimer = 1;
 constexpr UINT_PTR kQuitTimer = 2;
 constexpr UINT_PTR kCssTimer = 3;
+constexpr UINT_PTR kOptionsTimer = 4;
 constexpr COLORREF kBackground = RGB(31, 27, 34);
 constexpr COLORREF kSidebar = RGB(22, 19, 26);
 constexpr COLORREF kCard = RGB(38, 33, 42);
@@ -84,6 +86,8 @@ constexpr int kPluginList = 810;
 constexpr int kPluginToggle = 811;
 constexpr int kPluginAdd = 812, kPluginSearch = 813, kPluginReload = 814, kPluginFolder = 815;
 constexpr int kPluginRemove = 816, kPluginUndo = 817;
+constexpr int kPluginSettings = 818, kOptionsBack = 830, kOptionsPrev = 831, kOptionsNext = 832;
+constexpr int kOptionAction = 840, kOptionText = 843, kOptionChoice = 846;
 constexpr int kCss = 820, kImportCss = 821, kClearCss = 822;
 constexpr std::array<const wchar_t*, 8> kColorNames = {
     L"Server rail", L"Sidebar", L"Chat", L"Cards", L"Accent", L"Borders", L"Text", L"Muted text"
@@ -404,6 +408,10 @@ private:
     bp::updates::Manager updates_;
     bp::PluginHost plugins_;
     std::vector<bp::PluginInfo> pluginList_;
+    std::wstring optionsId_, optionsName_;
+    std::vector<bp::options::Row> optionsRows_;
+    size_t firstOption_ = 0;
+    ULONGLONG optionsDeadline_ = 0;
     bp::fs::path removedScript_;
     Options options_;
     bp::Theme theme_;
@@ -529,6 +537,15 @@ private:
         button(L"Undo remove", kPluginUndo);
         add(L"LISTBOX", L"Installed plugins", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL, kPluginList, WS_EX_CLIENTEDGE);
         button(L"Enable / Disable", kPluginToggle);
+        button(L"Settings", kPluginSettings);
+        button(L"Back to plugins", kOptionsBack);
+        button(L"Previous", kOptionsPrev);
+        button(L"Next", kOptionsNext);
+        for (int i = 0; i < 3; ++i) {
+            button(L"", kOptionAction+i);
+            add(L"EDIT", L"", ES_AUTOHSCROLL, kOptionText+i, WS_EX_CLIENTEDGE);
+            add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, kOptionChoice+i);
+        }
         SendMessageW(control(kAutomaticUpdates), BM_SETCHECK, BST_CHECKED, 0);
         HWND status = add(L"STATIC", message_.c_str(), SS_LEFT | SS_NOPREFIX, kMessage);
         HWND connection = add(L"STATIC", L"Not connected", SS_RIGHT | SS_NOPREFIX, kConnection);
@@ -600,14 +617,17 @@ private:
         move(kCheckUpdates, left + 20, 254, 126, 38); show(kCheckUpdates, page_ == 4);
         move(kApplyUpdate, left + 20, 470, 170, 38); show(kApplyUpdate, page_ == 4);
         move(kUpdateStatus, left + 20, 362, content - 40, 78); show(kUpdateStatus, page_ == 4);
-        move(kPluginSearch, left, 122, content - 292, 36); show(kPluginSearch, page_ == 2);
-        move(kPluginAdd, left + content - 280, 122, 135, 36); show(kPluginAdd, page_ == 2);
-        move(kPluginFolder, left + content - 135, 122, 135, 36); show(kPluginFolder, page_ == 2);
-        move(kPluginReload, left + 182, 490, 110, 38); show(kPluginReload, page_ == 2);
-        move(kPluginRemove, left + 304, 490, 116, 38); show(kPluginRemove, page_ == 2);
-        move(kPluginUndo, left + 432, 490, 150, 38); show(kPluginUndo, page_ == 2);
-        move(kPluginList, left, 174, content, 296); show(kPluginList, page_ == 2);
-        move(kPluginToggle, left, 490, 170, 38); show(kPluginToggle, page_ == 2);
+        const bool listing = page_ == 2 && optionsId_.empty();
+        move(kPluginSearch, left, 122, content - 292, 36); show(kPluginSearch, listing);
+        move(kPluginAdd, left + content - 280, 122, 135, 36); show(kPluginAdd, listing);
+        move(kPluginFolder, left + content - 135, 122, 135, 36); show(kPluginFolder, listing);
+        move(kPluginList, left, 174, content, 296); show(kPluginList, listing);
+        move(kPluginToggle, left, 490, 104, 38); show(kPluginToggle, listing);
+        move(kPluginSettings, left + 116, 490, 108, 38); show(kPluginSettings, listing);
+        move(kPluginReload, left + 236, 490, 96, 38); show(kPluginReload, listing);
+        move(kPluginRemove, left + 344, 490, 100, 38); show(kPluginRemove, listing);
+        move(kPluginUndo, left + 456, 490, 144, 38); show(kPluginUndo, listing);
+        layoutOptions(left, content);
         refreshEnabled(); invalidate();
     }
     void refreshEnabled() {
@@ -622,6 +642,15 @@ private:
             if (id == kAutomaticUpdates || id == kCheckUpdates) enabled = !updateBusy_ && updatesLoaded_;
             if (id == kApplyUpdate) enabled = !updateBusy_ && !busy_ && updatesLoaded_ && pendingUpdate_.has_value() && !dirty_;
             if (id == kUpdateStatus) enabled = true;
+            if (id == kPluginSettings) {
+                const auto* plugin = selectedPlugin();
+                enabled = enabled && plugin && plugin->running && plugins_.hasSettings(plugin->id);
+            }
+            if (id >= kOptionAction && id < kOptionChoice+3) {
+                const auto* row = option((id-kOptionAction)%3);
+                enabled = enabled && row && !row->disabled && !optionsDeadline_;
+            }
+            if (id >= kOptionsBack && id <= kOptionsNext) enabled = enabled && !optionsDeadline_;
             if (id == kPluginUndo) enabled = enabled && !removedScript_.empty();
             if (id == kPluginToggle || id == kPluginReload || id == kPluginRemove) {
                 const auto* plugin = selectedPlugin();
@@ -1044,6 +1073,115 @@ private:
     void scanClients() {
         startJob(ResultKind::Scan, L"Looking for Phoenix...", [this](Result& result) { result.clients = model_.inspectClients(); });
     }
+    const bp::options::Row* option(int slot) const {
+        const auto index = firstOption_ + static_cast<size_t>(slot);
+        return index < optionsRows_.size() ? &optionsRows_[index] : nullptr;
+    }
+    void layoutOptions(int left, int content) {
+        const bool open = page_ == 2 && !optionsId_.empty();
+        move(kOptionsBack, left, 120, 135, 36); show(kOptionsBack, open);
+        move(kOptionsPrev, left + content - 220, 120, 110, 36); show(kOptionsPrev, open && firstOption_ > 0);
+        move(kOptionsNext, left + content - 98, 120, 98, 36); show(kOptionsNext, open && firstOption_ + 3 < optionsRows_.size());
+        for (int i = 0; i < 3; ++i) {
+            const auto* row = open ? option(i) : nullptr;
+            const int y = 174 + 142 * i;
+            const int right = left + content - 116;
+            move(kOptionAction+i, right, y + (row && row->toggle() ? 44 : 71), 96, 36);
+            move(kOptionText+i, left + 20, y + 71, content - 148, 36);
+            move(kOptionChoice+i, left + 20, y + 71, content - 148, 250);
+            show(kOptionAction+i, row && (row->toggle() || row->select() || row->field()));
+            show(kOptionText+i, row && row->field());
+            show(kOptionChoice+i, row && row->select());
+        }
+    }
+    void displayOptions() {
+        for (int i = 0; i < 3; ++i) {
+            const auto* row = option(i);
+            if (!row) continue;
+            const auto caption = row->toggle() ? (row->value == L"true" ? L"On" : L"Off") : L"Apply";
+            SetWindowTextW(control(kOptionAction+i), caption);
+            if (row->field()) SetWindowTextW(control(kOptionText+i), row->value.c_str());
+            if (row->select()) {
+                const HWND list = control(kOptionChoice+i);
+                SendMessageW(list, CB_RESETCONTENT, 0, 0);
+                for (const auto& choice : row->choices)
+                    SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(choice.c_str()));
+                SendMessageW(list, CB_SETCURSEL, static_cast<WPARAM>(_wtoi(row->value.c_str())), 0);
+            }
+        }
+        layout();
+    }
+    void closeOptions() {
+        KillTimer(hwnd_, kOptionsTimer);
+        optionsId_.clear(); optionsName_.clear(); optionsRows_.clear();
+        firstOption_ = 0; optionsDeadline_ = 0;
+    }
+    void requestOptions(const std::string& request) {
+        if (optionsDeadline_) return;
+        if (!plugins_.requestSettings(optionsId_, request)) {
+            closeOptions(); layout();
+            setMessage(L"Could not reach the plugin. Reload it and try again.", true);
+            return;
+        }
+        optionsDeadline_ = GetTickCount64() + 2500;
+        SetTimer(hwnd_, kOptionsTimer, 30, nullptr);
+        setMessage(request.empty() ? L"Loading settings..." : L"Saving...");
+        layout();
+    }
+    void pollOptions() {
+        if (!optionsDeadline_) return;
+        std::string response;
+        if (!plugins_.pollSettings(optionsId_, response) && GetTickCount64() < optionsDeadline_) return;
+        KillTimer(hwnd_, kOptionsTimer);
+        optionsDeadline_ = 0;
+        try {
+            auto reply = bp::options::parse(response);
+            const bool opening = optionsRows_.empty();
+            optionsRows_ = std::move(reply.rows);
+            if (firstOption_ >= optionsRows_.size()) firstOption_ = 0;
+            displayOptions();
+            if (!reply.error.empty()) setMessage(reply.error, true);
+            else if (reply.restart) setMessage(L"Saved. Reload the plugin to apply this change.");
+            else setMessage(opening ? L"" : L"Saved.");
+        } catch (...) {
+            closeOptions(); layout();
+            setMessage(L"Could not confirm settings. Reload the plugin and check its values.", true);
+        }
+    }
+    void applyOption(int slot) {
+        const auto* row = option(slot);
+        if (!row || row->disabled || optionsDeadline_) return;
+        std::wstring input;
+        if (row->toggle()) input = row->value == L"true" ? L"false" : L"true";
+        else if (row->select()) input = std::to_wstring(SendMessageW(control(kOptionChoice+slot), CB_GETCURSEL, 0, 0));
+        else if (row->field()) {
+            const auto edit = control(kOptionText+slot);
+            std::vector<wchar_t> buffer(static_cast<size_t>(GetWindowTextLengthW(edit)) + 1);
+            GetWindowTextW(edit, buffer.data(), static_cast<int>(buffer.size()));
+            input = buffer.data();
+        } else return;
+        try { requestOptions(bp::options::request(*row, input)); }
+        catch (...) { setMessage(L"Could not send this value.", true); }
+    }
+    void paintOptions(HDC dc, int left, int content) {
+        if (optionsRows_.empty() && !optionsDeadline_) label(dc, L"No visible options.", left, 184, content);
+        if (optionsRows_.size() > 3)
+            label(dc, std::to_wstring(firstOption_ / 3 + 1) + L" of " + std::to_wstring((optionsRows_.size()+2)/3),
+                  left + 156, 126, 150);
+        for (int i = 0; i < 3; ++i) {
+            const auto* row = option(i);
+            if (!row) break;
+            const int y = 174 + 142 * i;
+            roundedRect(dc, rect(left, y, content, 126), kCard, kBorder, scale(14));
+            const int span = content - (row->toggle() ? 156 : 40);
+            const auto suffix = row->disabled ? L"  ·  Disabled" :
+                (!row->toggle() && !row->select() && !row->field()) ? L"  ·  Unsupported control" : L"";
+            label(dc, row->title + suffix, left + 20, y + 12, span, 24, true, kText);
+            text(dc, row->description, rect(left + 20, y + 39, span, row->toggle() ? 76 : 30),
+                 row->toggle() ? body_ : small_, kMuted, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
+    }
+
     const bp::PluginInfo* selectedPlugin() const {
         const HWND list = control(kPluginList);
         const auto row = SendMessageW(list, LB_GETCURSEL, 0, 0);
@@ -1156,6 +1294,7 @@ private:
     }
     void command(int id, int notification) {
         if (id >= kNavFirst && id < kNavFirst + static_cast<int>(kPageNames.size())) {
+            closeOptions();
             page_ = static_cast<unsigned>(id - kNavFirst); layout();
             if (page_ == 1) updatePreviewAspect();
             if (page_ == 3 && selectedClient_.empty() && !scanned_ && !busy_) scanClients();
@@ -1178,6 +1317,7 @@ private:
             return;
         }
         if (notification != BN_CLICKED) return;
+        if (id >= kOptionAction && id < kOptionAction+3) { applyOption(id-kOptionAction); return; }
         if (id >= kPresetFirst && id < kPresetFirst + 3) {
             const auto overrides = theme_.quickCss;
             const auto framing = theme_.framing;
@@ -1231,6 +1371,16 @@ private:
         case kAutomaticUpdates: changeAutomaticUpdates(); break;
         case kCheckUpdates: checkUpdates(); break;
         case kApplyUpdate: applyUpdate(); break;
+        case kPluginSettings:
+            if (const auto* plugin = selectedPlugin(); plugin && plugins_.hasSettings(plugin->id)) {
+                optionsId_ = plugin->id;
+                optionsName_ = plugin->name.empty() ? plugin->id : plugin->name;
+                requestOptions({});
+            }
+            break;
+        case kOptionsBack: closeOptions(); layout(); SetFocus(control(kPluginSettings)); break;
+        case kOptionsPrev: if (firstOption_ >= 3) { firstOption_ -= 3; displayOptions(); } break;
+        case kOptionsNext: if (firstOption_+3 < optionsRows_.size()) { firstOption_ += 3; displayOptions(); } break;
         case kPluginAdd: installScript(); break;
         case kPluginFolder: {
             const auto folder = workspace_ / L"plugins";
@@ -1261,6 +1411,10 @@ private:
         if (id >= kPresetFirst && id < kPresetFirst + 3 && bp::preset(static_cast<unsigned>(id - kPresetFirst)).colors == theme_.colors) { fill = RGB(56, 41, 48); border = RGB(132, 91, 76); foreground = kAccent; }
         if (!disabled && id == (theme_.framing.fit ? kFit : kFill)) {
             fill = RGB(56, 41, 48); border = RGB(132, 91, 76); foreground = kAccent;
+        }
+        if (id >= kOptionAction && id < kOptionAction+3 && !disabled) {
+            const auto* row = option(id-kOptionAction);
+            if (row && row->toggle() && row->value == L"true") { fill = kAccent; foreground = kBackground; }
         }
         if (primary && !disabled) { fill = pressed ? RGB(219, 150, 116) : kAccent; border = fill; foreground = RGB(45, 30, 34); }
         if (pressed && !primary) fill = RGB(62, 48, 63);
@@ -1344,9 +1498,9 @@ private:
         text(dc, L"BetterPhoenix", rect(57, 31, 132, 28), strong_, kText);
         text(dc, L"DESKTOP", rect(26, 68, 158, 18), small_, kMuted);
         const int left = 230, content = std::max(600, width_ - 262);
-        text(dc, kPageNames[page_], rect(left, 30, content - 215, 39), heading_, kText);
+        text(dc, optionsId_.empty() ? std::wstring(kPageNames[page_]) : optionsName_, rect(left, 30, content - 215, 39), heading_, kText);
         const std::array<const wchar_t*, 6> descriptions = { L"Choose a palette or edit individual colors.", L"Drag the image or use Ctrl + arrow keys to move it. Zoom in to crop.", L"Manage your installed plugins.", L"Use your theme in Discord for Windows.", L"Keep BetterPhoenix current.", L"Paste CSS or drop a theme file here. Save to apply supported colors." };
-        label(dc, descriptions[page_], left, 76, content);
+        label(dc, optionsId_.empty() ? descriptions[page_] : L"Plugin settings", left, 76, content);
         if (page_ == 0) {
             label(dc, L"Theme name", left, 103, 246, 20);
             label(dc, L"Starting palette", left + 274, 103, content - 274, 20);
@@ -1368,6 +1522,8 @@ private:
             label(dc, std::to_wstring(static_cast<int>(std::lround(theme_.wallpaperOpacity * 100))) + L"%", left + content - 73, 508, 73, 22, true, kAccent);
             label(dc, L"Panel opacity", left, 546, content - 85, 24, true, kText);
             label(dc, std::to_wstring(static_cast<int>(std::lround(theme_.panelOpacity * 100))) + L"%", left + content - 73, 575, 73, 22, true, kAccent);
+        } else if (page_ == 2 && !optionsId_.empty()) {
+            paintOptions(dc, left, content);
         } else if (page_ == 2) {
             const bool empty = SendMessageW(control(kPluginList), LB_GETCOUNT, 0, 0) == 0;
             label(dc, empty ? L"No matches. Clear the search or add a plugin."
@@ -1510,11 +1666,12 @@ private:
         case kWorkerResult: complete(std::unique_ptr<Result>(reinterpret_cast<Result*>(lparam))); return 0;
         case kUpdateResult: completeUpdate(std::unique_ptr<UpdateResult>(reinterpret_cast<UpdateResult*>(lparam))); return 0;
         case WM_TIMER:
+            if (wparam == kOptionsTimer) { pollOptions(); return 0; }
             if (wparam == kCssTimer) { KillTimer(hwnd_, kCssTimer); showCssSummary(); return 0; }
             if (wparam == kStatusTimer) {
                 updateNativeStatus(); maybeCheckUpdates();
                 auto warning = plugins_.stopTimedOut();
-                if (!warning.empty()) { if (page_ == 2) refreshPlugins(); setMessage(std::move(warning), true); }
+                if (!warning.empty()) { if (!optionsId_.empty() && !plugins_.hasSettings(optionsId_)) { closeOptions(); layout(); } if (page_ == 2) refreshPlugins(); setMessage(std::move(warning), true); }
                 else if (auto notice = plugins_.takeNotice(); !notice.empty() && !busy_ && !messageError_)
                     setMessage(std::move(notice));
             }
