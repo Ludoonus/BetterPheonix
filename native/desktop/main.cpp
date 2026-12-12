@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "core.hpp"
 #include "client_refresh.hpp"
+#include "plugin_client.hpp"
 #include "quick_css.hpp"
 #include "plugin_options.hpp"
 #include <fstream>
@@ -103,6 +104,7 @@ struct Options {
     unsigned page = 0;
     unsigned quitAfterMs = 0;
     bool noUpdateCheck = false;
+    bool noPluginWindows = false;
     bool help = false;
 };
 
@@ -172,6 +174,7 @@ Options parseOptions() {
             const std::wstring option = values[i];
             if (option == L"--help" || option == L"-h") result.help = true;
             else if (option == L"--no-update-check") result.noUpdateCheck = true;
+            else if (option == L"--no-plugin-windows") result.noPluginWindows = true;
             else if (option == L"--workspace" && i + 1 < count) result.workspace = bp::fs::absolute(values[++i]);
             else if (option == L"--install-plugin" && i + 1 < count) {
                 result.installPlugin = values[++i];
@@ -268,7 +271,7 @@ HICON makeIcon() {
     return icon;
 }
 
-enum class ResultKind { Image, Scan, Save, Export, Launch };
+enum class ResultKind { Image, Scan, Refresh, Save, Export, Launch };
 struct Result {
     ResultKind kind = ResultKind::Save;
     bp::ImageInfo image;
@@ -323,10 +326,10 @@ public:
         model_.prepareBundledPlugins();
         theme_ = model_.load();
         selectedClient_ = options_.clientPath;
-        // Only bind to the Phoenix session identified by this workspace.
+        manualClient_ = selectedClient_;
         plugins_.isolateScripts(executablePath());
         plugins_.setClientWindowResolver([this]() -> HWND {
-            return native_.online ? findClientWindowForPid(native_.pid) : nullptr;
+            return pluginClient_.target.current();
         });
         pluginList_ = plugins_.scan();
         try {
@@ -380,7 +383,7 @@ public:
         if (!options_.installPlugin.empty()) installScript(options_.installPlugin);
         if (!options_.importImage.empty()) importImage(options_.importImage);
         else if (!theme_.wallpaperAsset.empty()) loadCurrentImage();
-        else if (selectedClient_.empty()) scanClients();
+        else scanClients();
         maybeCheckUpdates();
         ShowWindow(hwnd_, show); UpdateWindow(hwnd_);
         MSG message{};
@@ -429,7 +432,10 @@ private:
     double previewAspect_ = 16.0 / 9.0;
     std::unique_ptr<Gdiplus::Image> preview_;
     std::vector<bp::ClientInfo> clients_;
-    bp::fs::path selectedClient_;
+    bp::fs::path selectedClient_, manualClient_;
+    bp::plugin_client::Choice pluginClient_;
+    ULONGLONG nextInventoryCheck_ = 0;
+    std::wstring connectionText_;
     bp::NativeStatus native_;
     std::string pendingRevision_;
     std::wstring nativeFeedback_;
@@ -720,19 +726,64 @@ private:
         const double ratio = static_cast<double>(bounds.right) / bounds.bottom;
         if (ratio != previewAspect_) { previewAspect_ = ratio; invalidate(); }
     }
+    void updatePluginWindow(bool allowRescan=false) {
+        const auto before=pluginClient_.target.handle;
+        const bool ambiguous=pluginClient_.ambiguous;
+        // Only inspect windows when the manager or a running addon needs one.
+        const bool needed=page_==2 || page_==3 || std::any_of(pluginList_.begin(),pluginList_.end(),
+            [](const auto& plugin){ return plugin.running; });
+        if (scanned_ && needed && !options_.noPluginWindows) {
+            pluginClient_=bp::plugin_client::choose(clients_,bp::plugin_client::visible(),manualClient_,native_);
+            if (allowRescan && pluginClient_.unknownBuild && !busy_ && !updateRestarting_ &&
+                GetTickCount64()>=nextInventoryCheck_) {
+                // Discord updates change the executable path. Revalidate the
+                // installation off the UI thread before workers receive it.
+                nextInventoryCheck_=GetTickCount64()+15000;
+                startJob(ResultKind::Refresh,nullptr,[this](Result& result){result.clients=model_.inspectClients();});
+            }
+            const auto& target=pluginClient_.target;
+            if (target.handle && manualClient_.empty() && !bp::plugin_client::samePath(selectedClient_,target.executable)) {
+                for (size_t n=0;n<clients_.size();++n) {
+                    if (!bp::plugin_client::samePath(clients_[n].executable,target.executable)) continue;
+                    selectedClient_=clients_[n].executable;
+                    SetWindowTextW(control(kClientPath),selectedClient_.c_str());
+                    SendMessageW(control(kClientList),LB_SETCURSEL,n,0);
+                    break;
+                }
+            }
+        } else pluginClient_={};
+        if (before!=pluginClient_.target.handle || ambiguous!=pluginClient_.ambiguous) invalidate();
+        std::wstring state=L"Theme off";
+        if (page_==2) {
+            if (options_.noPluginWindows) state=L"Overlays off";
+            else if (!scanned_) state=L"Looking for Phoenix";
+            else if (pluginClient_.ambiguous) state=L"Choose a client";
+            else state=pluginClient_.target.handle ? L"Plugins ready" : L"Waiting for Phoenix";
+        } else if (native_.online) {
+            state=native_.phase==L"error" ? L"Theme unavailable" : L"Connected";
+        } else if (page_==3 && pluginClient_.target.handle) state=L"Plugins ready";
+        if (connectionText_!=state) {
+            connectionText_=state;
+            SetWindowTextW(control(kConnection),state.c_str());
+        }
+    }
+    const wchar_t* pluginDescription() const {
+        if (options_.noPluginWindows) return L"Plugin windows are off for this session.";
+        if (pluginClient_.ambiguous) return L"Several clients are open. Pick one in Client → Advanced.";
+        if (pluginClient_.target.handle) return L"Enable a plugin to use it in the open Phoenix window.";
+        if (!manualClient_.empty()) return L"Open the selected Phoenix version or choose Client → Find again.";
+        return L"Open Discord Phoenix to see plugin panels. You can enable plugins now.";
+    }
     void updateNativeStatus() {
         const auto oldFeedback = nativeFeedbackKey();
         const auto oldMessage = native_.message;
         try { native_ = model_.nativeStatus(); }
         catch (const std::exception& error) { native_ = {}; native_.message = bp::wide(error.what()); }
         updatePreviewAspect();
-        std::wstring state = L"Not connected";
-        if (native_.online) state = L"Connected";
+        updatePluginWindow(true);
         const bool failed = native_.phase == L"error" || native_.phase == L"failed" || native_.phase == L"rejected";
-        if (native_.online && failed) state = L"Theme unavailable";
         const std::wstring feedback = nativeFeedbackKey();
         if (feedback != oldFeedback || oldMessage != native_.message) {
-            SetWindowTextW(control(kConnection), state.c_str());
             if (page_ == 3) invalidate();
         }
         if (!pendingRevision_.empty() && !busy_ && feedback != nativeFeedback_) {
@@ -752,8 +803,8 @@ private:
         if (updateRestarting_) return;
         if (busy_) { setMessage(L"The current operation is finishing. Please try this action again in a moment."); return; }
         if (worker_.joinable()) worker_.join();
-        busy_ = true; refreshEnabled(); setMessage(message);
-        const bool discover = kind == ResultKind::Image && !scanned_ && selectedClient_.empty();
+        busy_ = true; refreshEnabled(); if (message) setMessage(message);
+        const bool discover = kind == ResultKind::Image && !scanned_;
         worker_ = std::thread([this, kind, discover, work = std::move(work)] {
             const HRESULT initialized = RoInitialize(RO_INIT_SINGLETHREADED);
             auto result = std::make_unique<Result>(); result->kind = kind;
@@ -779,7 +830,7 @@ private:
         if (worker_.joinable()) worker_.join();
         busy_ = false;
         if (result->kind == ResultKind::Launch) refreshUntil_ = 0;
-        if (result->kind == ResultKind::Image && !scanned_ && selectedClient_.empty())
+        if (result->kind == ResultKind::Image && !scanned_)
             acceptClients(std::move(result->clients));
         if (!result->error.empty()) {
             if (result->kind == ResultKind::Image && !preview_ && !result->fallbackImage.file.empty()) {
@@ -808,6 +859,9 @@ private:
                 theme_.wallpaperAsset = image_.assetPath;
                 if (result->markChanged) { changed(); setMessage(L"Image ready: " + image_.displayName + L". Save to apply this background."); }
                 else setMessage(L"Saved background loaded.");
+                break;
+            case ResultKind::Refresh:
+                acceptClients(std::move(result->clients));
                 break;
             case ResultKind::Scan:
                 acceptClients(std::move(result->clients));
@@ -1075,24 +1129,29 @@ private:
         picker.nMaxFile = static_cast<DWORD>(std::size(filename)); picker.lpstrTitle = L"Select your native Phoenix executable";
         picker.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
         if (GetOpenFileNameW(&picker)) {
-            selectedClient_ = filename; SetWindowTextW(control(kClientPath), filename);
+            selectedClient_ = manualClient_ = filename; SetWindowTextW(control(kClientPath), filename);
+            SendMessageW(control(kClientList), LB_SETCURSEL, static_cast<WPARAM>(-1), 0);
+            updatePluginWindow();
             setMessage(L"Location selected. Choose Connect Phoenix to continue."); refreshEnabled();
         } else if (CommDlgExtendedError()) setMessage(L"Windows could not open the executable picker.", true);
     }
     void acceptClients(std::vector<bp::ClientInfo> found) {
         clients_ = std::move(found);
         scanned_ = true;
-        selectedClient_.clear();
+        selectedClient_=manualClient_;
         SendMessageW(control(kClientList), LB_RESETCONTENT, 0, 0);
         for (const auto& client : clients_) {
             const std::wstring item = client.channel + L"   " + client.version + (client.running ? L"   (open)" : L"");
             SendMessageW(control(kClientList), LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item.c_str()));
         }
-        if (!clients_.empty()) {
-            SendMessageW(control(kClientList), LB_SETCURSEL, 0, 0);
-            selectedClient_ = clients_.front().executable;
+        for (size_t n=0;n<clients_.size();++n) {
+            if (!manualClient_.empty() && !bp::plugin_client::samePath(manualClient_,clients_[n].executable)) continue;
+            SendMessageW(control(kClientList), LB_SETCURSEL, n, 0);
+            selectedClient_ = clients_[n].executable;
+            break;
         }
         SetWindowTextW(control(kClientPath), selectedClient_.c_str());
+        updatePluginWindow();
     }
     void scanClients() {
         startJob(ResultKind::Scan, L"Looking for Phoenix...", [this](Result& result) { result.clients = model_.inspectClients(); });
@@ -1343,6 +1402,7 @@ private:
             if (page_ == 1) updatePreviewAspect();
             if (page_ == 3 && selectedClient_.empty() && !scanned_ && !busy_) scanClients();
             if (page_ == 2) refreshPlugins();
+            updatePluginWindow();
             return;
         }
         if (updateRestarting_ && id != kOpenFiles) return;
@@ -1355,7 +1415,8 @@ private:
         if (id == kClientList && notification == LBN_SELCHANGE) {
             const LRESULT selected = SendMessageW(control(kClientList), LB_GETCURSEL, 0, 0);
             if (selected >= 0 && static_cast<std::size_t>(selected) < clients_.size()) {
-                selectedClient_ = clients_[static_cast<std::size_t>(selected)].executable;
+                selectedClient_ = manualClient_ = clients_[static_cast<std::size_t>(selected)].executable;
+                updatePluginWindow();
                 SetWindowTextW(control(kClientPath), selectedClient_.c_str()); refreshEnabled(); invalidate();
             }
             return;
@@ -1402,14 +1463,14 @@ private:
             advancedClient_ = !advancedClient_;
             SetWindowTextW(control(kAdvancedClient), advancedClient_ ? L"Hide details" : L"Advanced");
             layout(); break;
-        case kScan: scanClients(); break;
+        case kScan: manualClient_.clear(); scanClients(); break;
         case kBrowseClient: browseClient(); break;
         case kDryRun: launch(true); break;
         case kLaunch: launch(false); break;
         case kNormal:
             startJob(ResultKind::Launch, L"Opening Discord...", [this, executable = selectedClient_](Result& result) {
                 model_.openNormally(executable);
-                result.message = L"Started Discord without BetterPhoenix. Your saved theme is unchanged.";
+                result.message = L"Started Discord without a theme. Enabled plugins stay on.";
             });
             break;
         case kAutomaticUpdates: changeAutomaticUpdates(); break;
@@ -1551,7 +1612,7 @@ private:
         text(dc, L"DESKTOP", rect(26, 68, 158, 18), small_, kMuted);
         const int left = 230, content = std::max(600, width_ - 262);
         text(dc, optionsId_.empty() ? std::wstring(kPageNames[page_]) : optionsName_, rect(left, 30, content - 215, 39), heading_, kText);
-        const std::array<const wchar_t*, 6> descriptions = { L"Choose a palette or edit individual colors.", L"Drag the image or use Ctrl + arrow keys to move it. Zoom in to crop.", L"Manage your installed plugins.", L"Use your theme in Discord for Windows.", L"Keep BetterPhoenix current.", L"Paste CSS or drop a theme file here. Save to apply supported colors." };
+        const std::array<const wchar_t*, 6> descriptions = { L"Choose a palette or edit individual colors.", L"Drag the image or use Ctrl + arrow keys to move it. Zoom in to crop.", pluginDescription(), L"Use your theme in Discord for Windows.", L"Keep BetterPhoenix current.", L"Paste CSS or drop a theme file here. Save to apply supported colors." };
         label(dc, optionsId_.empty() ? descriptions[page_] : L"Plugin settings", left, 76, content);
         if (page_ == 0) {
             label(dc, L"Theme name", left, 103, 246, 20);
@@ -1587,12 +1648,14 @@ private:
                 selectedClient_.empty() ? L"Phoenix not found" : L"Discord Phoenix";
             for (const auto& installation : clients_) if (installation.executable == selectedClient_) {
                 title = installation.channel + L" Phoenix   " + installation.version;
-                if (installation.running) title += L"   (open)";
+                if (bp::plugin_client::samePath(pluginClient_.target.executable,installation.executable)) title += L"   (open)";
             }
             label(dc, title, left + 20, 143, content - 40, 28, true, kText);
             label(dc, selectedClient_.empty() ? L"Install Phoenix for Windows or choose its location under Advanced." :
                   native_.online ? L"Connected. Quit Discord from the tray before starting it again." :
-                  L"Save your theme and start Phoenix. If Discord is open, quit it first.", left + 20, 182, content - 40, 36);
+                  pluginClient_.ambiguous ? L"Choose the open version you want under Advanced." :
+                  pluginClient_.target.handle ? L"Plugins are ready. Quit Discord first to connect your theme." :
+                  L"Open Phoenix for plugins or connect to apply a theme.", left + 20, 182, content - 40, 36);
             if (advancedClient_) {
                 label(dc, L"Phoenix installations", left, 316, content - 150, 24, true, kText);
                 label(dc, L"Application location", left, 465, content, 24);
@@ -1777,7 +1840,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR commandLine, i
         } else {
             Options options = parseOptions();
             if (options.help) {
-                std::fwprintf(stdout, L"BetterPhoenix native desktop manager\nUsage: betterphoenix.exe [--workspace <folder>] [--page appearance|background|plugins|client|updates|quick-css] [--install-plugin <absolute-path>] [--import-image <absolute-path>] [--client-path <absolute-exe>] [--no-update-check] [--quit-after-ms <100..3600000>]\nWithout --workspace, packaged apps use their adjacent data folder. --client-path selects a client without starting it. --no-update-check skips automatic checks for this session; Check now remains available.\n");
+                std::fwprintf(stdout, L"BetterPhoenix native desktop manager\nUsage: betterphoenix.exe [--workspace <folder>] [--page appearance|background|plugins|client|updates|quick-css] [--install-plugin <absolute-path>] [--import-image <absolute-path>] [--client-path <absolute-exe>] [--no-update-check] [--no-plugin-windows] [--quit-after-ms <100..3600000>]\nWithout --workspace, packaged apps use their adjacent data folder. --client-path selects a client without starting it. --no-plugin-windows disables plugin overlays for this run. --no-update-check skips automatic checks. Check now remains available.\n");
                 result = 0;
             } else {
                 if (options.workspace.empty()) options.workspace = findWorkspace();

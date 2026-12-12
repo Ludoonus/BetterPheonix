@@ -31,7 +31,8 @@ The Windows source build can [import Vencord source folders](docs/LOCAL_PLUGINS.
 
 1. Extract the entire ZIP to a folder you can write to.
 2. Open **betterphoenix.exe**. The app creates its adjacent **data** folder automatically.
-3. In the new preview, choose **Client → Connect Phoenix**. Earlier downloads may still show **Launch Phoenix**. Check the release notes for the features in your version.
+3. For plugins in the current source preview, leave Discord Phoenix open. Go to **Plugins**, look for **Plugins ready**, then enable **Oneko**. [Plugin setup](docs/GETTING_STARTED.md#start-a-plugin) covers multiple open clients.
+4. For themes, quit Discord from the tray and choose **Client → Connect Phoenix**. Earlier releases may show **Launch Phoenix**. Check the release notes for the features in your download.
 
 The download runs without Node.js, Git or developer tools. Keep the data folder to preserve themes, backgrounds and settings. Updates are checked automatically and installed through **Restart to update** after verification.
 

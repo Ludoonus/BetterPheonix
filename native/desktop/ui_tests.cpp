@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "core.hpp"
 #include "client_refresh.hpp"
+#include "plugin_client.hpp"
 #include "updates.hpp"
 #include <commctrl.h>
 #include <psapi.h>
@@ -134,9 +135,14 @@ void wait(OwnedApp& app, const std::function<bool()>& ready, const char* failure
     }
     throw std::runtime_error(std::string(failure) + diagnostic);
 }
-ULONGLONG launch(OwnedApp& app, const fs::path& executable, const fs::path& workspace = {}, const fs::path& image = {}, const fs::path& plugin = {}) {
+enum class PluginWindows { Isolated, Automatic, MissingSelection };
+ULONGLONG launch(OwnedApp& app, const fs::path& executable, const fs::path& workspace = {}, const fs::path& image = {}, const fs::path& plugin = {},
+                 PluginWindows mode=PluginWindows::Isolated) {
     require(!app.process, "Close the previous owned desktop process before relaunching");
     auto command = quote(executable.wstring()) + L" --no-update-check --quit-after-ms 25000";
+    if (mode==PluginWindows::Isolated) command+=L" --no-plugin-windows";
+    if (mode==PluginWindows::MissingSelection)
+        command+=L" --client-path "+quote((executable.parent_path()/L"missing/Discord.exe").wstring());
     if (!workspace.empty()) command += L" --workspace " + quote(workspace.wstring());
     else command += L" --page plugins";
     if (!plugin.empty()) command += L" --install-plugin " + quote(plugin.wstring());
@@ -156,7 +162,7 @@ ULONGLONG launch(OwnedApp& app, const fs::path& executable, const fs::path& work
     wait(app, [&] { return IsWindowEnabled(control(app, 500)) != FALSE; }, "Startup operation did not finish");
     // Save can be enabled partway through the same refresh that updates
     // Plugins. Wait for the portable startup page itself before using it.
-    if (workspace.empty()) wait(app, [&] {
+    if (workspace.empty() && mode!=PluginWindows::MissingSelection) wait(app, [&] {
         return IsWindowVisible(control(app, 810)) && IsWindowEnabled(control(app, 811)) &&
                send(control(app, 810), LB_GETCOUNT) > 0;
     }, "The portable Plugins page did not become ready");
@@ -197,6 +203,108 @@ void makeBmp(const fs::path& path) {
     if (!output || !output.write(reinterpret_cast<const char*>(&file), sizeof(file)) || !output.write(reinterpret_cast<const char*>(&image), sizeof(image)) || !output.write(pixels.data(), pixels.size()))
         throw std::runtime_error("The owned BMP fixture could not be written");
 }
+
+// Explicitly requested portable check. Only the manager and its own workers
+// receive input. The real client is observed without being moved or restarted.
+struct LayerProbe {
+    DWORD worker;
+    HWND client;
+    HWND sprite{};
+    unsigned count{};
+};
+BOOL CALLBACK findLayer(HWND window, LPARAM value) {
+    auto& probe=*reinterpret_cast<LayerProbe*>(value);
+    DWORD pid{};
+    GetWindowThreadProcessId(window,&pid);
+    if (pid!=probe.worker || !IsWindowVisible(window)) return TRUE;
+    const auto client=static_cast<HWND>(GetPropW(window,L"BetterPhoenix.LayerClient"));
+    if (!client) return TRUE;
+    ++probe.count;
+    RECT bounds{},area{};
+    POINT origin{};
+    const auto flags=GetWindowLongPtrW(window,GWL_EXSTYLE);
+    if (client==probe.client && (flags&WS_EX_TRANSPARENT) && (flags&WS_EX_NOACTIVATE) &&
+        GetWindowRect(window,&bounds) && bounds.right-bounds.left==32 && bounds.bottom-bounds.top==32 &&
+        GetClientRect(client,&area) && ClientToScreen(client,&origin) &&
+        bounds.left>=origin.x && bounds.top>=origin.y &&
+        bounds.right<=origin.x+area.right && bounds.bottom<=origin.y+area.bottom) probe.sprite=window;
+    return TRUE;
+}
+void verifyLivePlugins(const fs::path& exe) {
+    const auto folder=exe.parent_path(), data=folder/L"data";
+    require(folder.filename().wstring().starts_with(L"portable-") && fs::canonical(folder)==folder &&
+        fs::is_regular_file(folder/L"portable.flag") && !fs::exists(data),
+        "Live plugin checks require a fresh disposable package extraction");
+    OwnedApp app;
+    launch(app,exe,{},{},{},PluginWindows::Automatic);
+    Model model(data);
+    const auto clients=model.inspectClients();
+    const auto choice=plugin_client::choose(clients,plugin_client::visible(),{},{});
+    const HWND client=choice.target.current();
+    require(client && !choice.ambiguous,"Open exactly one installed native Phoenix client and leave it visible");
+    const auto ready=[&]{
+        wait(app,[&]{return text(control(app,701))==L"Plugins ready" &&
+            plugin_client::samePath(text(control(app,603)),choice.target.executable);},
+            "The portable manager did not automatically select the open client");
+        require(!model.nativeStatus().online && !fs::exists(data/L".local/native/status.json"),
+            "Overlay-only use must not report a theme session");
+    };
+    const auto layer=[&](DWORD pid) {
+        LayerProbe result{pid,client};
+        require(EnumWindows(findLayer,reinterpret_cast<LPARAM>(&result))!=FALSE,"Could not check worker windows");
+        return result;
+    };
+    const auto checkSprite=[&] {
+        auto children=workers(app,exe);
+        require(children.size()==1,"Expected a single Oneko worker");
+        const DWORD pid=GetProcessId(children.front().get());
+        HWND sprite{};
+        wait(app,[&]{
+            const auto sample=layer(pid);
+            sprite=sample.sprite;
+            return sprite && sample.count==1 && choice.target.current()==client;
+        },"No single click-through sprite inside the running client");
+        return sprite;
+    };
+    ready();
+    require(send(control(app,810),LB_GETCOUNT)==1 && text(control(app,811))==L"Enable",
+        "The fresh package should list just the disabled bundled plugin");
+    click(app,811);
+    const HWND first=checkSprite();
+    click(app,103);
+    click(app,600);
+    wait(app,[&]{return IsWindowEnabled(control(app,600))!=FALSE;},"Rescan did not finish");
+    ready();
+    require(checkSprite()==first,"Rescan replaced or duplicated the running sprite");
+    click(app,100);
+    require(text(control(app,701))==L"Theme off","An overlay incorrectly reported theme activation");
+    close(app);
+    require(!IsWindow(first),"Sprite survived manager shutdown");
+
+    launch(app,exe,{},{},{},PluginWindows::MissingSelection);
+    wait(app,[&]{return IsWindowEnabled(control(app,600))!=FALSE;},"Inventory did not finish");
+    auto pending=workers(app,exe);
+    require(pending.size()==1,"The enabled plugin did not resume with a missing selection");
+    const DWORD pendingPid=GetProcessId(pending.front().get());
+    for (int n=0;n<24;++n) {
+        require(layer(pendingPid).count==0,"A manual selection attached to a different client");
+        Sleep(60);
+    }
+    click(app,600);
+    ready();
+    checkSprite();
+    require(WaitForSingleObject(pending.front().get(),0)==WAIT_TIMEOUT,"Rebinding restarted the plugin");
+    close(app);
+
+    launch(app,exe,{},{},{},PluginWindows::Automatic);
+    ready();
+    const auto resumed=checkSprite();
+    click(app,811);
+    wait(app,[&]{return !IsWindow(resumed) && workers(app,exe).empty();},"Disable left an overlay or worker running");
+    close(app);
+    std::cout<<"PASS live Phoenix automatic plugin window Oneko bounds click-through rescan manual selection restart cleanup "
+             <<utf8(choice.target.executable.parent_path().filename().wstring())<<" dpi="<<GetDpiForWindow(client)<<"\n";
+}
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -204,6 +312,7 @@ int wmain(int argc, wchar_t** argv) {
     try {
         const fs::path executable(argv[1]), inputWorkspace(argv[2]);
         require(executable.is_absolute() && fs::is_regular_file(executable), "Pass the absolute built desktop executable");
+        if (inputWorkspace==L"--live-plugins") { verifyLivePlugins(executable); return 0; }
         require(inputWorkspace.is_absolute() && fs::is_directory(inputWorkspace), "Pass an existing absolute project-owned test workspace");
         const auto parent = fs::canonical(inputWorkspace);
         const auto workspace = parent / (L"owned-ui-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
@@ -335,6 +444,7 @@ int wmain(int argc, wchar_t** argv) {
         Model portableModel(portableData);
         require(IsWindowVisible(control(app, 810)) && IsWindowEnabled(control(app, 811)), "Opening Plugins directly must populate the page");
         require(send(control(app, 810), LB_GETCOUNT) == 1, "The portable app must discover exactly one bundled plugin");
+        require(text(control(app,701))==L"Overlays off","The isolated UI suite must not target live Discord windows");
         const auto bundled = portableData / L".local/bundled/oneko-js";
         require(fs::is_regular_file(bundled / L"assets/oneko.gif") && fs::is_regular_file(bundled / L"assets/oneko-original.js"),
                 "Oneko assets must be installed on first launch");

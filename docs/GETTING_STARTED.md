@@ -78,7 +78,15 @@ To reveal the buttons only when the pointer is over the player, go to **Plugins 
 
 ### Start a plugin
 
-Open **Plugins**, select **Oneko** and choose **Enable**. Bring Phoenix to the foreground and move the pointer inside the window. The cat follows without intercepting clicks. You can minimize the manager. Closing it stops plugins. Built-in code is restored from the executable under `data/.local/bundled/`. For [multi-file JavaScript plugins](LOCAL_PLUGINS.md#try-a-folder), drop the folder containing `plugin.json` or `manifest.json` onto BetterPhoenix. To install a trusted `.plugin.js` file, choose **Add plugin...** or drop the file onto the manager. Choose **Enable** when you are ready. Try [WelcomeBack and Local clock](LOCAL_PLUGINS.md). Each enabled JS plugin has its own worker. Workers run under your account. Native DLLs run inside the manager.
+1. Start Discord Phoenix normally and leave its window visible. You can also open BetterPhoenix first.
+2. Open **Plugins**. When you see **Plugins ready**, select **Oneko** and choose **Enable**. You can skip **Connect Phoenix** for plugins.
+3. Bring Phoenix to the foreground and move the pointer inside the window. The cat follows without intercepting clicks. Minimize BetterPhoenix to keep plugins running. Closing it stops them.
+
+If several clients are open, use **Client → Advanced** to select one. If the same build has two active processes, leave just one visible. **Find again** clears a manual selection. After an update, BetterPhoenix checks for the new installation when it sees the new window. To troubleshoot, restore minimized windows and check the selected version.
+
+Automatic overlays need a complete x64 installation in a recognized Windows Discord channel and a visible native Phoenix window. A file picked outside the inventory cannot receive an automatic overlay. A theme connection in this profile takes precedence. If it conflicts with a manual selection, choose the connected client or **Find again**. To suppress plugin windows for one run, start `betterphoenix.exe --no-plugin-windows`. Enabled scripts still run.
+
+Built-in code is restored from the executable under `data/.local/bundled/`. For [multi-file JavaScript plugins](LOCAL_PLUGINS.md#try-a-folder), drop the folder containing `plugin.json` or `manifest.json` onto BetterPhoenix. To install a trusted `.plugin.js` file, choose **Add plugin...** or drop the file onto the manager. Choose **Enable** when you are ready. Try [WelcomeBack and Local clock](LOCAL_PLUGINS.md). Each enabled JS plugin has its own worker. Workers run under your account. Native DLLs run inside the manager.
 
 For the latest source build, drop a Vencord plugin folder onto the manager or use **Plugins → Add plugin...** to choose `index.ts`, `index.tsx` or a BetterDiscord `.plugin.js` file. The manager imports locally and leaves the plugin disabled. Read [plugin setup and current limits](LOCAL_PLUGINS.md#install-a-vencord-plugin) before enabling it.
 
@@ -92,7 +100,7 @@ Open **Client**. BetterPhoenix looks for complete Windows x64 Phoenix installati
 
 Quit Discord if it is already running, then choose **Connect Phoenix**. This saves your theme and starts the selected client. **Advanced → Check files** checks the selected files without launching Discord. Older releases call these actions **Launch Phoenix** and **Validate files**.
 
-To use Discord without a theme, quit Discord from the system tray and choose **Open Discord normally**. This starts the selected installed Phoenix client directly and leaves saved settings alone. For a custom location outside the detected installations, use your Discord shortcut.
+To use Discord without a theme, quit Discord from the system tray and choose **Open Discord normally**. Enabled plugins can still appear while the manager is open. This starts the selected installed Phoenix client directly and leaves saved settings alone. For a custom location outside the detected installations, use your Discord shortcut.
 
 The normal Discord shortcut stays unchanged. The renderer can keep watching saved appearance files after the manager closes. Plugins require the manager.
 
@@ -100,7 +108,11 @@ The normal Discord shortcut stays unchanged. The renderer can keep watching save
 
 | State | Meaning |
 | --- | --- |
-| Not connected | The theme is saved locally. Open Client and choose Connect Phoenix. |
+| Plugins ready | The manager found a visible window for overlays. Each plugin may have other requirements, such as active music. |
+| Waiting for Phoenix | Restore the selected native client or check the version under Client. |
+| Choose a client | Several clients are open. Select one under Client → Advanced. |
+| Theme off | No theme renderer is reporting in this profile. Plugins can still run. |
+| Overlays off | Plugin windows are disabled for this run. |
 | Connected | Phoenix is reporting status. Check the footer after saving. |
 | Theme loaded | The renderer read the saved revision. Check the visible result in Discord. |
 | Theme unavailable | The renderer rejected the change. The footer gives more details. |
@@ -155,6 +167,8 @@ Create a portable ZIP and checksums:
 npm run package:desktop
 npm run package:check
 ```
+
+With exactly one visible native Phoenix window, run `npm run package:check -- --live-plugins` to [check the packaged Oneko overlay](LOCAL_PLUGINS.md#verify-changes) in a disposable profile. This optional test briefly displays the cat.
 
 For a release build, also run the [upgrade rehearsal](UPDATES.md#rehearse-an-upgrade-before-release) against the published Windows app.
 

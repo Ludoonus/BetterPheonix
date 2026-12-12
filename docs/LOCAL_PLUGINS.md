@@ -2,6 +2,8 @@
 
 Use the [Windows source build](GETTING_STARTED.md) for these steps. Install only plugins you trust. You can minimize BetterPhoenix while using plugins. Closing the manager stops them.
 
+Windows plugin panels follow the [open Phoenix window](GETTING_STARTED.md#start-a-plugin). You can start an addon before Discord. If you minimize or close the client, its overlays hide until a matching visible window returns.
+
 ## Install a Vencord plugin
 
 Use the Windows build from this checkout. A previous release may only offer the BetterDiscord file picker.
@@ -149,3 +151,5 @@ Each enabled JS plugin runs in its own QuickJS worker. The manager watches for w
 ## Verify changes
 
 Run `npm run build:desktop` on Windows. The package test copies this example into a disposable workspace, checks its text and visibility, hides and restores the test window, and stops and restarts the package. See [real-client observations](IMPLEMENTATION_STATUS.md) for the extracted app.
+
+After `npm run package:desktop`, open one native Phoenix client and leave it visible. Run `npm run package:check -- --live-plugins` to test automatic discovery from the verified ZIP. It enables bundled Oneko, checks the worker and sprite window, rescans, relaunches the manager with an unavailable selection, returns to automatic selection, restarts the manager and disables the plugin. The test uses temporary data and leaves Discord running. It checks bounds and click-through styles. It does not measure animation fidelity or change monitor scale.

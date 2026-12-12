@@ -82,6 +82,8 @@ Inspect available native integration points and accessibility metadata. Treat re
 
 ### M3 · First usable Windows release
 
+[Automatic plugin window selection](docs/LOCAL_PLUGINS.md#verify-changes) now works independently of theme status. The portable check covers Oneko startup, rescan, manual choice, restart and disable. Full appearance, mixed-DPI and performance acceptance remain open.
+
 - Scan at startup and after Discord updates. Prefer the running verified Phoenix build, then a valid saved choice, then the newest compatible numeric version from complete installations. Ignore staging, `.installing`, bootstrap and Electron paths. Test version 9 vs 10, multiple channels, broken installs, access errors and no Phoenix. Expose manual selection under **Advanced**.
 - One primary **Connect Phoenix** action. Explain restart when required. Offer retry, **Open Discord normally**, and precise missing-component recovery. No build instructions in a packaged user's error dialog.
 - Make appearance the home screen. Offer drag/drop, paste and file picker, thumbnail, pan, zoom, fit/fill, focal point, opacity, dimming, remove, undo and reset. Honor orientation, DPI and image limits. Decode off the UI thread. Replace atomically. Keep the previous image after bad input. Label animated image behavior accurately. Persist across resize, restart and moves of portable data.

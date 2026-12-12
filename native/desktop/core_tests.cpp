@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "core.hpp"
+#include "plugin_client.hpp"
 #include "quick_css.hpp"
 #include <cstring>
 #include <winrt/Windows.Data.Json.h>
@@ -184,6 +185,75 @@ void testQuickCss(const fs::path& root) {
     require(model.load().quickCss.empty() && read(cssPath) != saved, "Removing CSS should restore the base theme");
 }
 
+void testPluginClient() {
+    namespace pc=bp::plugin_client;
+    // Real windows owned by this test process, never the user's Discord.
+    WNDCLASSW wc{};
+    wc.lpfnWndProc=DefWindowProcW;
+    wc.hInstance=GetModuleHandleW(nullptr);
+    wc.lpszClassName=L"Zed::Window";
+    require(RegisterClassW(&wc)!=0,"Register local test class");
+    const auto create=[&](const wchar_t* name, HWND owner=nullptr) {
+        HWND w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,name,L"",WS_POPUP,-30000,-30000,
+            600,360,owner,nullptr,wc.hInstance,nullptr);
+        require(w!=nullptr,"Create local test window");
+        return w;
+    };
+    const auto primary=create(wc.lpszClassName);
+    const auto child=create(wc.lpszClassName,primary);
+    const auto unrelated=create(L"Static");
+    pc::Window live;
+    require(!pc::inspect(primary,live),"Hidden Phoenix windows must wait");
+    for (HWND w:{primary,child,unrelated}) ShowWindow(w,SW_SHOWNOACTIVATE);
+    require(!pc::inspect(child,live) && !pc::inspect(unrelated,live),"Reject owned popups and unrelated windows");
+    require(pc::inspect(primary,live) && live.pid==GetCurrentProcessId() && live.created &&
+            live.current()==primary && live.area==600*360,"Read the visible window's owner and creation time");
+    const auto windows=pc::visible();
+    require(std::any_of(windows.begin(),windows.end(),[&](const auto& w){return w.handle==primary;}),
+            "Visible test window disappeared during enumeration");
+    require(!pc::choose({}, {live}, {}, {}).target.handle,"A matching class alone cannot identify Phoenix");
+    pc::Window stale=live;
+    ++stale.pid;
+    require(!stale.current(),"Reused handle with a different owner must detach");
+    ShowWindow(primary,SW_SHOWMINNOACTIVE);
+    require(!live.current() && !pc::inspect(primary,stale),"Minimized panels must suspend");
+    ShowWindow(primary,SW_SHOWNOACTIVATE);
+    DestroyWindow(child);
+    DestroyWindow(unrelated);
+    DestroyWindow(primary);
+    UnregisterClassW(wc.lpszClassName,wc.hInstance);
+    require(!live.current(),"A destroyed window must detach");
+
+    // Exercise selection independently of process enumeration and installation state.
+    const fs::path first=L"C:\\Fixture\\Discord\\phoenix-2.0.10\\Discord.exe";
+    const fs::path second=L"C:\\Fixture\\DiscordCanary\\phoenix-2.0.11\\DiscordCanary.exe";
+    const ClientInfo a{first,L"native-candidate",true,1,L"Discord",L"2.0.10",false};
+    const ClientInfo b{second,L"native-candidate",true,1,L"DiscordCanary",L"2.0.11",false};
+    const pc::Window one{reinterpret_cast<HWND>(1),100,1234,first,900};
+    const pc::Window two{reinterpret_cast<HWND>(2),200,5678,second,1000};
+    require(pc::choose({a,b},{one},{},{}).target.handle==one.handle,"A late launch must work without renderer status");
+    require(!pc::choose({a,b},{one},second,{}).target.handle,"Respect an explicit unavailable selection");
+    const auto multiple=pc::choose({a,b},{one,two},{},{});
+    require(multiple.ambiguous && !multiple.target.handle,"Wait for a choice when several clients are visible");
+    require(pc::choose({a,b},{one,two},second,{}).target.handle==two.handle,"Select the specified channel");
+    auto smallerWindow=one; smallerWindow.handle=reinterpret_cast<HWND>(3); smallerWindow.area=42;
+    require(pc::choose({a},{smallerWindow,one},{},{}).target.handle==one.handle,"Choose the largest window for the same process");
+    auto invalid=a; invalid.kind=L"electron";
+    require(!pc::choose({invalid},{one},{},{}).target.handle,"Electron must never receive a panel");
+    invalid=a; invalid.x64=false;
+    require(!pc::choose({invalid},{one},{},{}).target.handle,"Reject a non-x64 installation");
+    const auto updated=pc::choose({a},{two},{},{});
+    require(updated.unknownBuild && !updated.target.handle,"Unknown releases require a new inventory before binding");
+    require(pc::choose({a,b},{two},{},{}).target.handle==two.handle,"Attach after inventory refresh");
+    NativeStatus renderer;
+    renderer.online=true; renderer.pid=one.pid; renderer.processCreationTime=one.created;
+    require(pc::choose({a,b},{one,two},{},renderer).target.handle==one.handle,"Prefer this profile's active renderer");
+    require(!pc::choose({a,b},{one,two},second,renderer).target.handle,"Conflicting identities must not silently switch");
+    ++renderer.processCreationTime;
+    require(!pc::choose({a},{one},{},renderer).target.handle,"Reject reused renderer PID");
+    std::cout << "PASS plugin window discovery identity selection isolation restart and update\n";
+}
+
 void testDiscovery(const fs::path& root) {
     const auto base = root / "installs";
     require(discoverPhoenix(base, {}, {}).empty(), "Missing Phoenix should be empty");
@@ -362,7 +432,7 @@ int wmain(int argc, wchar_t** argv) {
         fs::create_directories(workspace); workspace = fs::canonical(workspace);
         testRoot = workspace / (L"native-core-" + unique()); fs::create_directory(testRoot);
         testContract(fs::path(argv[2]));
-        testQuickCss(testRoot); testDiscovery(testRoot); testModel(testRoot); testImages(testRoot);
+        testQuickCss(testRoot); testDiscovery(testRoot); testPluginClient(); testModel(testRoot); testImages(testRoot);
         std::cout << "PASS: Native desktop core: " << checks << " checks passed (shared theme contract, WIC images, persistence, receipts, portable export).\n";
         // This unique task-owned directory is the only recursive cleanup target.
         const auto physical = fs::canonical(testRoot);

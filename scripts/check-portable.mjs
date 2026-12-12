@@ -48,7 +48,17 @@ try {
   await verifyDistribution(temporary);
   const originalPath = path.join(project, '.local', 'theme.json');
   const original = await readFile(originalPath).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
-  await execute(path.join(temporary, 'betterphoenix.exe'), ['--no-update-check', '--quit-after-ms', '1000'], { cwd: base, env: environment, windowsHide: false, timeout: 15000, maxBuffer: 65536 });
+  if (args.includes('--live-plugins')) {
+    const probe = path.resolve(project, option('--test-dir', 'build/desktop'), 'desktop-ui-tests.exe');
+    if (await realpath(probe) !== probe || !probe.startsWith(path.join(project, 'build') + path.sep))
+      throw Error('Expected an unlinked desktop UI probe in the project build directory.');
+    const live = await execute(probe, [path.join(temporary, 'betterphoenix.exe'), '--live-plugins'],
+      { cwd: temporary, env: environment, windowsHide: true, timeout: 45000, maxBuffer: 65536 });
+    if (!live.stdout.includes('PASS live Phoenix automatic plugin window Oneko bounds click-through rescan manual selection restart cleanup'))
+      throw Error('Incomplete live plugin window checks.');
+    console.log(live.stdout.trim());
+  }
+  await execute(path.join(temporary, 'betterphoenix.exe'), ['--no-update-check', '--no-plugin-windows', '--quit-after-ms', '1000'], { cwd: base, env: environment, windowsHide: false, timeout: 15000, maxBuffer: 65536 });
   const data = path.join(temporary, 'data'), dataAttributes = await lstat(data), physicalData = await realpath(data);
   if (!dataAttributes.isDirectory() || dataAttributes.isSymbolicLink() || path.dirname(physicalData) !== await realpath(temporary)) throw new Error('First launch did not create adjacent portable data.');
   for (const file of ['plugin.json', 'assets/oneko-original.js', 'assets/oneko.gif', 'assets/oneko-LICENSE.txt']) {
@@ -57,7 +67,7 @@ try {
     if (!bundled.equals(source)) throw new Error('Packaged Oneko differs from source: ' + file);
   }
   const install = source => execute(path.join(temporary, 'betterphoenix.exe'),
-    ['--install-plugin', source, '--no-update-check', '--quit-after-ms', '1100'],
+    ['--install-plugin', source, '--no-update-check', '--no-plugin-windows', '--quit-after-ms', '1100'],
     { cwd: base, env: { ...environment, NODE_PATH: '', PATH: path.dirname(tar) }, windowsHide: true, timeout: 15000 });
   await install(path.join(project, 'plugins', 'spotify-controls-js', 'upstream'));
   const player = path.join(data, 'plugins', 'vc-SpotifyControls.vencord.js');

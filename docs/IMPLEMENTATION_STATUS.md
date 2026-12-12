@@ -12,6 +12,14 @@ The goal is plug-and-play support for original BetterDiscord and Vencord addons 
 - The [event tests](VENCORD_COMPAT.md#check-event-delivery-from-the-portable-zip) cover declared Vencord handlers and BetterDiscord dispatcher lookup against the same Windows media session. They establish the dispatcher and media source only.
 - Isolated tests exercise overlapping independent probes, stale output rejection, JS timers and lifecycle, package reloads, GPU readback, file transactions, native desktop controls and updater rollback. A green run establishes those behaviors only.
 
+## Plugin windows without a theme connection
+
+On Phoenix 2.0.101321 at 96 DPI, a fresh manager profile displayed one click-through Oneko window inside Phoenix. Rescanning retained the same window. A missing manual selection kept the sprite hidden. **Find again** restored it in the existing worker. Manager restart and disabling Oneko both passed. The [opt-in portable test](LOCAL_PLUGINS.md#verify-changes) checks these cases with no renderer status in the test profile.
+
+A separate BetterDiscord plugin showed a 320 × 39 panel and a 115 × 33 text tooltip through the manager. The Windows pointer entered and left the panel with the manager minimized. No explicit test-host binding was used. These tests used the already running client. They do not establish that the client process itself was an unmodified stock launch.
+
+A local probe called the visible-window enumerator 120 times, 25 ms apart. Median time was 0.154 ms, p95 was 0.262 ms and the maximum was 0.451 ms. The manager normally runs this check on its one-second status timer when a plugin is running or the Client or Plugins page is open. This sample excludes disk inventory, worker costs, GPU activity and presentation latency.
+
 ## Live observations on 12 December 2026
 
 These checks used a fresh extraction of the Windows x64 preview with Phoenix 2.0.101321 at 96 DPI. The manager found the installed client automatically. After a normal exit from the tray, **Connect Phoenix** started a new session. The window measured 1,864 × 1,031 pixels. These observations apply to this build and display configuration.

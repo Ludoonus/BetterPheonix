@@ -516,7 +516,8 @@ async function build(config) {
         await run('compile-desktop-core-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'desktop-core-tests.obj'), path.join(desktopSource, 'core_tests.cpp'), ...desktopObjects.slice(0, 2), '/Fe' + tests, ...desktopLibs]);
         const testWorkspace = await safeDirectory(stage, path.join(stage, 'desktop-test-workspace'));
         const result = await run('test-desktop-model-and-images', tests, [testWorkspace, path.join(project, 'tests', 'fixtures', 'theme-contract.json')], [0], 30000);
-        if (!result.stdout.includes('PASS')) throw new Error('Desktop tests did not report PASS; inspect the retained log.');
+        if (!result.stdout.includes('PASS plugin window discovery identity selection isolation restart and update') || !result.stdout.includes('PASS: Native desktop core:'))
+          throw new Error('Desktop model or window selection tests did not report PASS.');
         receipt.checks.push({ name: 'desktop-model-and-images', passed: true });
         const updateTests = path.join(stage, 'desktop-update-tests.exe');
         await run('compile-desktop-update-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'desktop-update-tests.obj'), path.join(desktopSource, 'update_tests.cpp'), ...desktopObjects.slice(0, 3), '/Fe' + updateTests, ...desktopLibs]);
@@ -544,6 +545,8 @@ async function build(config) {
         const uiResult = await run('test-desktop-window-controls', uiTests, [path.join(stageDist, 'betterphoenix.exe'), uiWorkspace], [0], 35000);
         if (!uiResult.stdout.includes('PASS')) throw new Error('Desktop UI tests did not report PASS; inspect the retained log.');
         receipt.checks.push({ name: 'desktop-window-controls', passed: true });
+        await safeFile(output, path.join(output, 'desktop-ui-tests.exe'));
+        await fs.copyFile(uiTests, path.join(output, 'desktop-ui-tests.exe'));
         const upgrade = path.join(stage, 'upgrade-probe.exe');
         await run('compile-upgrade-probe', cl, [...desktopCommon, '/Fo' + path.join(obj, 'upgrade-probe.obj'),
           path.join(desktopSource, 'upgrade_probe.cpp'), desktopObjects[2], '/Fe' + upgrade, ...desktopLibs]);
