@@ -19,6 +19,7 @@
 #include "../third_party/minhook/include/MinHook.h"
 #include "theme_css.hpp"
 #include "wallpaper_d3d.hpp"
+#include "plugin_surface.hpp"
 #include "lease.hpp"
 
 namespace phoenix_d3d {
@@ -1059,6 +1060,7 @@ inline void HandleClearViewCommon(
                 uint64_t drawnImage = 0; phoenix_wallpaper::RenderResult outcome;
                 const bool drawn = phoenix_wallpaper::RenderWallpaperToRtv(self, rtv, theme, wpOpacity, pRects, numRects, &drawnImage, &outcome);
                 RecordWallpaperDraw(rtv, theme, drawn, drawnImage, outcome);
+                if (phoenix_plugin_surface::IsLoaded()) phoenix_plugin_surface::RenderToRtv(self, rtv);
             } else if (res) {
                 const auto lease = phoenix_lease::Get();
                 if (lease.active && lease.resource == res) {
@@ -1068,6 +1070,7 @@ inline void HandleClearViewCommon(
                     uint64_t drawnImage = 0; phoenix_wallpaper::RenderResult outcome;
                     const bool drawn = phoenix_wallpaper::RenderWallpaperToRtv(self, rtv, theme, wpOpacity, pRects, numRects, &drawnImage, &outcome, &update);
                     RecordWallpaperDraw(rtv, theme, drawn, drawnImage, outcome);
+                    if (phoenix_plugin_surface::IsLoaded()) phoenix_plugin_surface::RenderToRtv(self, rtv);
                     if (drawn) phoenix_lease::MarkWallpaperDrawn();
                 }
             }

@@ -40,6 +40,9 @@ int main(int argc, char** argv) {
     w = MultiByteToWideChar(CP_UTF8, 0, argv[2], -1, nullptr, 0);
     std::wstring sprite(w > 0 ? w - 1 : 0, L'\0');
     if (w > 0) MultiByteToWideChar(CP_UTF8, 0, argv[2], -1, sprite.data(), w);
+    w = MultiByteToWideChar(CP_UTF8, 0, argv[3], -1, nullptr, 0);
+    std::wstring workspacePath(w > 0 ? w - 1 : 0, L'\0');
+    if (w > 0) MultiByteToWideChar(CP_UTF8, 0, argv[3], -1, workspacePath.data(), w);
 
     WNDCLASSEXW wc{ sizeof(WNDCLASSEXW) };
     wc.lpfnWndProc = dummyProc;
@@ -56,6 +59,10 @@ int main(int argc, char** argv) {
     // until process exit. The OS reclaims; the desktop app never frees the
     // runtime mid-session either.
     auto* runtime = new bp::compat::JsCompatRuntime(client, sprite, bundle);
+    // Compositor surface verification: the same DOM tree that feeds the
+    // overlay must also be publishable as raw BGRA for the injected D3D11 hook.
+    const std::filesystem::path surfaceDir = std::filesystem::path(workspacePath) / ".local" / "native";
+    runtime->setSurfaceOutputDir(surfaceDir);
     if (!runtime->start()) {
         std::printf("FAIL: runtime start: %ls\n", runtime->error().c_str());
         DestroyWindow(client); CoUninitialize();
@@ -96,8 +103,15 @@ int main(int argc, char** argv) {
     const int ph = runtime->domOverlayHeight();
     std::printf("dom-paint visible=%d width=%d height=%d lastError=%ls\n",
                 visible ? 1 : 0, pw, ph, runtime->lastError().c_str());
+    // Compositor surface gate: the injected D3D11 hook consumes these files.
+    pumpFor(std::chrono::milliseconds(300));
+    std::error_code sec;
+    const auto bgraSize = std::filesystem::file_size(surfaceDir / "plugin-surface.bgra", sec);
+    const bool surfaceOk = !sec && bgraSize > 0;
+    std::printf("dom-paint surface=%s bytes=%llu\n", surfaceOk ? "ok" : "missing",
+                surfaceOk ? (unsigned long long)bgraSize : 0ULL);
     for (const auto& line : runtime->pluginLog()) std::printf("plugin-log: %s\n", line.c_str());
-    const bool pass = visible && pw > 0 && ph > 0;
+    const bool pass = visible && pw > 0 && ph > 0 && surfaceOk;
     DestroyWindow(client);
     CoUninitialize();
     std::printf("%s dom-paint-live\n", pass ? "PASS" : "FAIL");

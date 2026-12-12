@@ -18,6 +18,7 @@
 #include "wallpaper_d3d.hpp"
 #include "d3d_theme_hook.hpp"
 #include "dcomp_theme_hook.hpp"
+#include "plugin_surface.hpp"
 
 namespace {
 
@@ -1002,6 +1003,15 @@ DWORD WINAPI WindowWatcherProc(LPVOID) {
         ULONGLONG stamp = GetFileStamp(cfgPath) ^
                           (GetFileStamp(adapterPath) * 2654435761ULL) ^
                           (GetFileStamp(ovPath) * 1315423911ULL);
+        // Plugin compositor surface: reload when the host publishes a new frame.
+        {
+            static ULONGLONG lastSurfaceStamp = 0;
+            const ULONGLONG surfaceStamp = GetFileStamp(phoenix_themes::GetBaseDir() + L"\\plugin-surface.json");
+            if (surfaceStamp != 0 && surfaceStamp != lastSurfaceStamp) {
+                lastSurfaceStamp = surfaceStamp;
+                phoenix_plugin_surface::LoadFromFile(phoenix_themes::GetBaseDir());
+            }
+        }
         ULONGLONG themeStamp = lastThemeName.empty() ? 0 : GetFileStamp(phoenix_themes::ResolveThemeFilePath(lastThemeName));
         const bool wallpaperChanged = GetFileStamp(g_requestedWallpaperPath) != g_requestedWallpaperStamp;
         const bool retryWallpaper = g_retryWallpaper && GetTickCount64() - g_lastWallpaperAttempt >= 1000;
@@ -1120,6 +1130,7 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         g_selfModule = hinst;
         DisableThreadLibraryCalls(hinst);
+        phoenix_plugin_surface::Init();
 
         // Pin module in process so dynamic FreeLibrary can never unmap active hooks or watcher threads
         HMODULE pinned = nullptr;

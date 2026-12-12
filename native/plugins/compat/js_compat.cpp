@@ -113,6 +113,10 @@ struct JsCompatRuntime::Impl {
     bool connected = false;
     int domW = 0;
     int domH = 0;
+    std::filesystem::path surfaceDir;
+    std::vector<uint8_t> lastSurfaceBuf;
+    bool lastSurfaceEmpty = true;
+    unsigned long long surfaceSeq = 0;
     const char* bootScript = nullptr;
     std::vector<uint32_t> sheet;
     uint32_t sheetWidth = 0, sheetHeight = 0;
@@ -945,6 +949,259 @@ void JsCompatRuntime::applyOverlayZOrder(HWND overlay, HWND client) {
 }
 
 
+
+// --- D3D11 compositor surface (task SCR-D3D11) ---------------------------------
+// Rasterizes the plugin DOM tree into a straight-alpha BGRA buffer that the
+// injected phoenix-themes.dll composites into the client's own frame. This is
+// the same surface the overlay window shows, exported for in-frame compositing.
+
+namespace {
+
+struct CompositorColor { uint8_t r, g, b, a; };
+
+bool parseCssColor(const char* s, CompositorColor& out) {
+    if (!s) return false;
+    while (*s == ' ' || *s == '\t') ++s;
+    if (*s == '#') {
+        auto val = [](char ch) -> int {
+            if (ch >= '0' && ch <= '9') return ch - '0';
+            if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+            if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+            return -1;
+        };
+        auto hex2 = [&](const char* p, unsigned& o) {
+            int hi = val(p[0]), lo = val(p[1]);
+            if (hi < 0 || lo < 0) return false;
+            o = (unsigned)(hi * 16 + lo);
+            return true;
+        };
+        const char* p = s + 1;
+        size_t len = strlen(p);
+        unsigned rv = 0, gv = 0, bv = 0, av = 255;
+        if (len == 3) {
+            if (!hex2(&p[0], rv) || !hex2(&p[1], gv) || !hex2(&p[2], bv)) return false;
+            rv *= 17; gv *= 17; bv *= 17;
+        } else if (len == 6 || len == 8) {
+            if (!hex2(&p[0], rv) || !hex2(&p[2], gv) || !hex2(&p[4], bv)) return false;
+            if (len == 8 && !hex2(&p[6], av)) return false;
+        } else {
+            return false;
+        }
+        out = { (uint8_t)rv, (uint8_t)gv, (uint8_t)bv, (uint8_t)av };
+        return true;
+    }
+    if (_strnicmp(s, "rgba(", 5) == 0 || _strnicmp(s, "rgb(", 4) == 0) {
+        const char* open = strchr(s, '(');
+        if (!open) return false;
+        unsigned vals[4] = { 0, 0, 0, 255 };
+        int n = 0;
+        const char* p = open + 1;
+        while (*p && n < 4) {
+            if (*p >= '0' && *p <= '9') {
+                unsigned v = 0;
+                while (*p >= '0' && *p <= '9') v = v * 10 + (*p++ - '0');
+                vals[n++] = v;
+            } else if (*p == ',' || *p == '/' || *p == ' ') ++p;
+            else if (*p == ')' || *p == '%') ++p;
+            else break;
+        }
+        if (n < 3) return false;
+        out = { (uint8_t)vals[0], (uint8_t)vals[1], (uint8_t)vals[2], (uint8_t)vals[3] };
+        return true;
+    }
+    return false;
+}
+
+// Reads one style property as a NUL-terminated C string; frees after use.
+bool styleString(JSContext* ctx, JSValueConst style, const char* prop, char* buf, size_t cap) {
+    JSValue v = JS_GetPropertyStr(ctx, style, prop);
+    if (JS_IsException(v)) return false;
+    bool ok = false;
+    if (JS_IsString(v)) {
+        const char* s = JS_ToCString(ctx, v);
+        if (s) { strncpy_s(buf, cap, s, _TRUNCATE); ok = true; JS_FreeCString(ctx, s); }
+    }
+    JS_FreeValue(ctx, v);
+    return ok;
+}
+
+std::wstring jsToW(std::string_view sv) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, sv.data(), (int)sv.size(), nullptr, 0);
+    std::wstring out(n > 0 ? n : 1, L'\0');
+    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, sv.data(), (int)sv.size(), out.data(), n);
+    return out;
+}
+
+} // namespace
+
+// Walks body.childNodes and rasterizes into `out` (BGRA, straight alpha).
+// Returns false when the tree is empty or cannot be measured.
+bool JsCompatRuntime::paintCompositorSurface(std::vector<uint8_t>& out, int& width, int& height) {
+    auto* i = impl_;
+    if (!i || !i->context) return false;
+    JSValue doc = JS_GetPropertyStr(i->context, i->global, "document");
+    if (JS_IsException(doc)) { JS_FreeValue(i->context, doc); return false; }
+    JSValue body = JS_GetPropertyStr(i->context, doc, "body");
+    if (JS_IsException(body)) { JS_FreeValue(i->context, body); JS_FreeValue(i->context, doc); return false; }
+    JSValue kids = JS_GetPropertyStr(i->context, body, "childNodes");
+    if (JS_IsException(kids)) { JS_FreeValue(i->context, body); JS_FreeValue(i->context, doc); return false; }
+    JSValue lenVal = JS_GetPropertyStr(i->context, kids, "length");
+    int32_t count = 0;
+    if (!JS_IsException(lenVal) && JS_ToInt32(i->context, &count, lenVal) == 0) { /* ok */ }
+    JS_FreeValue(i->context, lenVal);
+    if (count <= 0) { JS_FreeValue(i->context, kids); JS_FreeValue(i->context, body); JS_FreeValue(i->context, doc); return false; }
+
+    const int W = i->domW > 0 ? i->domW : 320;
+
+    // First pass: measure total height (rows).
+    struct Row { int y, h; bool hasBg; CompositorColor bg; bool hasText; std::wstring text; int fontSize; CompositorColor fg; };
+    std::vector<Row> rows;
+    struct Walker {
+        static int walk(JSContext* ctx, JSValueConst node, int y, std::vector<Row>& rows, int W) {
+            if (JS_VALUE_GET_TAG(node) != JS_TAG_OBJECT) return y;
+            JSValue kids = JS_GetPropertyStr(ctx, node, "childNodes");
+            JSValue lenVal = JS_GetPropertyStr(ctx, kids, "length");
+            uint32_t n = 0;
+            if (!JS_IsException(lenVal) && JS_ToUint32(ctx, &n, lenVal) == 0) {
+                for (uint32_t k = 0; k < n; ++k) {
+                    JSValue child = JS_GetPropertyUint32(ctx, kids, k);
+                    y = Walker::walk(ctx, child, y, rows, W);
+                    JS_FreeValue(ctx, child);
+                }
+            }
+            JS_FreeValue(ctx, lenVal);
+            JS_FreeValue(ctx, kids);
+            // Element's own box (if it has content) occupies this row band.
+            char textBuf[256];
+            JSValue style = JS_GetPropertyStr(ctx, node, "style");
+            int rowH = 18;
+            bool hasBg = false;
+            CompositorColor bg{0,0,0,0};
+            if (!JS_IsException(style)) {
+                char bgStr[64];
+                if (styleString(ctx, style, "background", bgStr, sizeof bgStr) ||
+                    styleString(ctx, style, "background-color", bgStr, sizeof bgStr)) {
+                    if (parseCssColor(bgStr, bg)) hasBg = true;
+                }
+                char hStr[32];
+                if (styleString(ctx, style, "height", hStr, sizeof hStr)) {
+                    float f = 0; if (sscanf_s(hStr, "%f", &f) == 1 && f > 4) rowH = (int)f;
+                }
+                JS_FreeValue(ctx, style);
+            }
+            JSValue tc = JS_GetPropertyStr(ctx, node, "textContent");
+            if (JS_IsString(tc)) {
+                const char* s = JS_ToCString(ctx, tc);
+                if (s) { strncpy_s(textBuf, sizeof textBuf, s, _TRUNCATE); JS_FreeCString(ctx, s); }
+                else textBuf[0] = 0;
+                if (textBuf[0]) {
+                    Row r; r.y = y; r.h = rowH; r.hasBg = hasBg; r.bg = bg;
+                    r.hasText = true; r.text = jsToW(textBuf); r.fontSize = 14; r.fg = {235,235,235,255};
+                    rows.push_back(r);
+                    y += rowH;
+                }
+            }
+            JS_FreeValue(ctx, tc);
+            return y;
+        }
+    };
+    JSValue lenK = lenVal;
+    (void)lenK;
+    for (int32_t k = 0; k < count; ++k) {
+        JSValue child = JS_GetPropertyUint32(i->context, kids, k);
+        Walker::walk(i->context, child, 0, rows, W);
+        JS_FreeValue(i->context, child);
+    }
+    JS_FreeValue(i->context, kids);
+    JS_FreeValue(i->context, body);
+    JS_FreeValue(i->context, doc);
+    if (rows.empty()) return false;
+    int H = 0;
+    for (const auto& r : rows) H += r.h;
+
+    out.assign((size_t)W * H * 4, 0);
+    // Second pass: rasterize.
+    HDC screen = GetDC(nullptr);
+    HWND dummy = nullptr;
+    HDC mem = CreateCompatibleDC(screen);
+    int y = 0;
+    for (const auto& r : rows) {
+        if (r.hasBg) {
+            RECT rc{0, y, W, y + r.h};
+            HBRUSH b = CreateSolidBrush(RGB(r.bg.r, r.bg.g, r.bg.b));
+            FillRect(mem, &rc, b);
+            DeleteObject(b);
+        }
+        if (r.hasText && r.fg.a) {
+            HFONT font = CreateFontW(-MulDiv(r.fontSize, screen ? GetDeviceCaps(screen, LOGPIXELSY) : 96, 72),
+                0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+            HFONT old = (HFONT)SelectObject(mem, font);
+            SetBkMode(mem, TRANSPARENT);
+            SetTextColor(mem, RGB(r.fg.r, r.fg.g, r.fg.b));
+            RECT rc{6, y + (r.h - r.fontSize) / 2, W - 6, y + (r.h - r.fontSize) / 2 + r.fontSize + 4};
+            DrawTextW(mem, r.text.c_str(), (int)r.text.size(), &rc, DT_NOPREFIX | DT_SINGLELINE);
+            SelectObject(mem, old);
+            DeleteObject(font);
+        }
+        y += r.h;
+    }
+    DeleteDC(mem);
+    ReleaseDC(nullptr, screen);
+    (void)dummy;
+    width = W; height = H;
+    return true;
+}
+
+// Writes the surface to the data dir (plugin-surface.bgra + plugin-surface.json)
+// only when the pixels change. seq increments on every new publish.
+void JsCompatRuntime::publishCompositorSurface() {
+    auto* i = impl_;
+    if (!i || i->surfaceDir.empty()) return;
+    std::vector<uint8_t> buf;
+    int w = 0, h = 0;
+    if (!paintCompositorSurface(buf, w, h)) {
+        if (!i->lastSurfaceEmpty) {
+            i->lastSurfaceEmpty = true;
+            std::error_code ec;
+            std::filesystem::remove(i->surfaceDir / "plugin-surface.bgra", ec);
+            std::filesystem::remove(i->surfaceDir / "plugin-surface.json", ec);
+        }
+        return;
+    }
+    i->lastSurfaceEmpty = false;
+    if (buf == i->lastSurfaceBuf) return;
+    i->lastSurfaceBuf = std::move(buf);
+    i->surfaceSeq += 1;
+    std::error_code ec;
+    std::filesystem::create_directories(i->surfaceDir, ec);
+    const std::filesystem::path bgra = i->surfaceDir / "plugin-surface.bgra";
+    const std::filesystem::path json = i->surfaceDir / "plugin-surface.json";
+    {
+        FILE* f = nullptr;
+        if (_wfopen_s(&f, (bgra.wstring() + L".tmp").c_str(), L"wb") == 0 && f) {
+            fwrite(i->lastSurfaceBuf.data(), 1, i->lastSurfaceBuf.size(), f);
+            fclose(f);
+            MoveFileExW((bgra.wstring() + L".tmp").c_str(), bgra.c_str(), MOVEFILE_REPLACE_EXISTING);
+        }
+    }
+    char meta[256];
+    snprintf(meta, sizeof meta, "{\"w\":%d,\"h\":%d,\"x\":20,\"y\":20,\"seq\":%llu}", w, h, (unsigned long long)i->surfaceSeq);
+    {
+        FILE* f = nullptr;
+        if (_wfopen_s(&f, (json.wstring() + L".tmp").c_str(), L"wb") == 0 && f) {
+            fwrite(meta, 1, strlen(meta), f);
+            fclose(f);
+            MoveFileExW((json.wstring() + L".tmp").c_str(), json.c_str(), MOVEFILE_REPLACE_EXISTING);
+        }
+    }
+}
+
+
+void JsCompatRuntime::setSurfaceOutputDir(const std::filesystem::path& dir) {
+    if (impl_) impl_->surfaceDir = dir;
+}
+
 void JsCompatRuntime::paintDomTree() {
     auto* i = impl_;
     if (!i || !i->context) { fprintf(stderr, "paintDomTree: no context\n"); return; }
@@ -1077,8 +1334,10 @@ void JsCompatRuntime::tick() {
         }
     }
 
-    // DOM painter: measure the plugin tree and show/reposition the overlay.
+    // DOM painter: measure the plugin tree, publish the compositor surface
+    // for the injected D3D11 hook, and show/reposition the overlay.
     paintDomTree();
+    publishCompositorSurface();
     if (i->domW > 0 || i->domH > 0) {
         ShowWindow(i->overlay, SW_SHOWNOACTIVATE);
         SetWindowPos(i->overlay, HWND_TOPMOST, 20, 20,

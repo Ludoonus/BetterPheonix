@@ -223,6 +223,9 @@ bool PluginHost::start(const std::wstring& id) {
         if (!fs::exists(p->entryFile) || (!p->spriteFile.empty() && !fs::exists(p->spriteFile))) { p->status = L"Plugin source or sprite is missing"; return false; }
         auto* runtime = new bp::compat::JsCompatRuntime(clientWindow(), p->spriteFile, p->entryFile);
         runtime->setClientWindowResolver([this] { return clientWindow(); });
+        // Compositor channel for the injected phoenix-themes.dll: the DLL reads
+        // these files and composites the plugin tree into the client's frame.
+        runtime->setSurfaceOutputDir(impl_->workspace / L".local" / L"native");
         if (!runtime->start()) { p->status = runtime->error(); delete runtime; return false; }
         p->jsRuntime = runtime;
         p->running = true;

@@ -81,3 +81,33 @@ hook used by `native/probe/dom_paint_live.cpp`.
 
 `native/probe/dom_paint_live.cpp` (untracked → committed) probes the runtime
 after start and fails unless `dom-paint visible=1`.
+
+## D3D11 compositor surface (in-frame plugin rendering)
+
+The Phoenix client renders with D3D11 and has no Chromium/WebView, so plugin
+UI cannot ride an embedded browser. Instead the plugin DOM tree is exported as
+a raw surface and composited into the client's own frame by the injected
+`phoenix-themes.dll` — the same process and pass the wallpaper uses.
+
+Channel (both directions use the shared `--data-dir`, i.e. the workspace's
+`.local/native` directory, which the launcher exports as `PHOENIX_THEMES_HOME`):
+
+- Host → DLL: `plugin-surface.bgra` (straight-alpha BGRA, top-down) plus
+  `plugin-surface.json` (`{"w":N,"h":N,"x":N,"y":N,"seq":N}`). Written only
+  when pixels change; written atomically via `.tmp` + `MoveFileExW`.
+  `JsCompatRuntime::publishCompositorSurface()` (called from `tick()`) owns
+  this; `setSurfaceOutputDir()` enables it (PluginHost sets it for js plugins).
+- DLL watcher: `WindowWatcherProc` polls the JSON stamp and calls
+  `phoenix_plugin_surface::LoadFromFile(GetBaseDir())` on change.
+- DLL draw: `plugin_surface.hpp` uploads the BGRA to an immutable texture and
+  draws a rect-mapped quad (alpha blend, `RectCB` NDC) in `HandleClearRtvCommon`
+  right after `RenderWallpaperToRtv`, so the plugin UI becomes part of the
+  client's rendered frame instead of a separate layered window.
+
+The gate enforces the surface: `dom-paint-live` now also requires
+`dom-paint surface=ok` with a non-empty `plugin-surface.bgra`.
+
+Pitfalls: `GetBaseDir()` resolves via `PHOENIX_THEMES_HOME` (set by the
+launcher to the data dir), NOT the DLL directory — write/read the surface in
+the data dir, never beside the DLL. The surface painter rasterizes via GDI
+(`DrawTextW` into a compatible DC), so it must run on the host process thread.

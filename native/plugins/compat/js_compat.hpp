@@ -61,6 +61,15 @@ public:
     // Invokes lifecycle.start / lifecycle.stop. Returns false with lastError
     // set when the callback threw; the runtime stays usable.
     bool invokeLifecycle(const char* which);
+    // D3D11 compositor channel: when set, every tick publishes the plugin
+    // DOM tree as raw BGRA (plugin-surface.bgra) + metadata
+    // (plugin-surface.json) into this directory; phoenix-themes.dll composites
+    // it into the client's own frame. Empty = overlay-only rendering.
+    void setSurfaceOutputDir(const std::filesystem::path& dir);
+    // Rasterizes the current plugin DOM tree into `out` (BGRA straight alpha).
+    bool paintCompositorSurface(std::vector<uint8_t>& out, int& width, int& height);
+    // Publishes the painted tree to the configured surface dir when set.
+    void publishCompositorSurface();
     // Optional resolver for the live client window (host supplies it).
     void setClientWindowResolver(std::function<HWND()> resolver) { resolver_ = std::move(resolver); }
     // Stops the timer, destroys the overlay and frees the JS context.
