@@ -61,6 +61,7 @@ public:
     bool requestSettings(const std::wstring& id, const std::string& request);
     bool pollSettings(const std::wstring& id, std::string& response);
     void setPanelCss(const std::string& css);
+    void adoptWorkerRegistry(const std::string& keys);
     void isolateScripts(const fs::path& executable);
     std::wstring status(const std::wstring& id) const;
     std::wstring installScript(const fs::path& source, bool undoRemoval = false);

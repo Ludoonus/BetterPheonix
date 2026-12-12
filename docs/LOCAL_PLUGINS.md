@@ -90,8 +90,15 @@ A `plugin.json` package declares its own relative JavaScript entry. A `manifest.
 | `localStorage`, `window.localStorage` | Persistent strings with `getItem`, `setItem`, `removeItem`, `key`, `length` and `clear`. |
 | `BdApi.Data` | Use `save(name, key, value)`, `load(name, key)` and `delete(name, key)` for JSON values. With `new BdApi(name).Data`, omit the name argument. |
 | `BdApi.DataStore` | Legacy string access using `get`, `set` and `delete`. |
+| `BdApi.Plugins.isEnabled(idOrFile)` | Check an enabled plugin by ID or an installed script by filename. Also available on `new BdApi(name).Plugins`. |
 | `BdApi.UI.showToast(message)` | A short message in the manager footer. |
 | `BdApi.ContextMenu` | `buildItem`, `buildMenu`, `open` and `close` for plugin-owned elements. Supports text, groups, separators, toggles and radio items. Native Discord menu patching is unavailable. |
+
+## Check whether another plugin is enabled
+
+A BetterDiscord addon can call `BdApi.Plugins.isEnabled("Example")`. A Vencord addon can import `isPluginEnabled` from `@api/PluginManager` and call `isPluginEnabled("Example")`. Use the exact plugin ID. A single-file addon also accepts its installed filename, such as `Example.plugin.js`.
+
+An exact ID takes precedence over a filename. The result follows the manager switch. A plugin can check during module initialization, even if the other worker is still starting. A running worker receives changes on its next update. Unknown and disabled IDs return `false`. The shared list holds up to 64 KiB of UTF-8 keys. This API supplies no other plugin’s code, settings or instance. Automatic dependency activation, required Vencord services and control of other plugins remain unsupported.
 
 ## Settings and recovery
 

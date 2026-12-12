@@ -20,6 +20,7 @@ the DOM painter contract, and the verification gates.
 | `document.body.appendChild` | adds the child to the native tree | |
 | `console.{log,warn,error,info,debug}` | per-plugin ordered log | observed in the package gate |
 | `setTimeout` / `setInterval` / `clear*` | same 100ms message-queue tick | no extra threads, no busy polling |
+| `BdApi.Plugins.isEnabled` and Vencord `isPluginEnabled` | [Manager switch state](LOCAL_PLUGINS.md#check-whether-another-plugin-is-enabled) in each worker | Tested before module initialization completes, on live changes, after a failed start, after restart and on removal |
 | `localStorage` / `window.localStorage` | persistent strings scoped to the plugin ID | restart, Unicode and clearing covered |
 | `window.addEventListener` / `removeEventListener` | per-runtime listener list; aborted `signal` removes the entry | `beforeunload` is dispatched once during stop() |
 | `AbortController` | constructor on both `window` and the global object (bare `new AbortController()` resolves through global scope) | |
@@ -30,7 +31,7 @@ the DOM painter contract, and the verification gates.
 | `BdApi.Data` and bound `new BdApi(name).Data` | save, load and delete JSON values | scoped to the plugin ID |
 | `BdApi.UI.showToast` | manager footer notice | one pending message per worker |
 | `module.exports` object or class | host invokes start after eval and stop before teardown; a throwing start fails the plugin with the original error | observed in the package gate (`bd-lifecycle`) |
-| other `BdApi` members (Components, Plugins, Patcher, Alerts, Modal, ContextMenu, webpack, Logger, Notifier) | getter throws actionable TypeError | explicit rejection, never silent no-op |
+| other `BdApi` members (Components, Patcher, Alerts, Modal, webpack, Logger, Notifier) | getter reports an unsupported contract | explicit rejection, never silent no-op |
 | `Vencord`, `require` | getter throws actionable TypeError | explicit rejection, never silent no-op |
 | Vencord source import | Local TS, TSX, JS, JSX and CSS with static dependencies | Original Oneko and SpotifyControls entry points run in native tests. Raw TS files still require import. |
 
@@ -40,7 +41,7 @@ The native editor reads local UTF-8 CSS and applies a subset of opaque root-leve
 
 ## Not supported (explicit gaps, not silently omitted)
 
-- `BdApi` / `Vencord` APIs (React, webpack, Discord internal modules, modals and context menus).
+- Full `BdApi` and Vencord coverage. The [supported APIs](LOCAL_PLUGINS.md) include plugin-owned React trees and menus. Discord internal modules, native menu patches, general webpack search and access to another plugin’s instance remain unavailable.
 - Arbitrary browser selectors, layout, stylesheet URL imports and file watching.
 - Dynamic imports, arbitrary node_modules dependencies, out-of-folder dependencies and general TypeScript project configuration.
 - Complete browser DOM and network access. The source host serves a small offline cache of pinned resources.

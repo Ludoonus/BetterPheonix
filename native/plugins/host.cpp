@@ -9,6 +9,7 @@
 #include "compat/source_import.hpp"
 #include <fstream>
 #include <list>
+#include <set>
 #include <algorithm>
 #include <cctype>
 #include <iterator>
@@ -127,6 +128,39 @@ struct PluginHost::Impl {
     std::string panelCss;
     std::map<std::wstring, std::unique_ptr<addon::Worker>> workers;
 
+    std::set<std::string> enabledKeys;
+    std::string packedKeys, lastPublished;
+    bool workerRegistry = false;
+
+    // Snapshot configuration, independent of the order in which workers
+    // start. Only single-file addons have an unambiguous file alias.
+    void refreshRegistry(bool publish = true) {
+        if (workerRegistry) return;
+        std::set<std::string> keys;
+        std::set<std::wstring> ids;
+        for (const auto& p : plugins) ids.insert(p.id);
+        for (const auto& p : plugins) {
+            if (!p.available || !p.enabled) continue;
+            keys.insert(wideToNarrow(p.id));
+            if (p.singleFile) {
+                const auto file = p.entryFile.filename().wstring();
+                if (!ids.contains(file)) keys.insert(wideToNarrow(file));
+            }
+        }
+        if (enabledKeys != keys) {
+            enabledKeys.swap(keys);
+            packedKeys.clear();
+            for (const auto& key : enabledKeys) {
+                packedKeys.append(key);
+                packedKeys.push_back('\0');
+            }
+        }
+        if (publish && packedKeys != lastPublished) {
+            for (auto& [id, worker] : workers) worker->setRegistry(packedKeys);
+            lastPublished = packedKeys;
+        }
+    }
+
     explicit Impl(fs::path ws) : workspace(std::move(ws)) {}
     fs::path root() const { return workspace / L"plugins"; }
     PluginInfo* byId(const std::wstring& id) {
@@ -146,6 +180,17 @@ void PluginHost::setPanelCss(const std::string& css) {
     for (auto& [id,worker] : impl_->workers) worker->setPanelCss(css);
     for (const auto& p : impl_->plugins)
         if (p.jsRuntime) static_cast<compat::JsCompatRuntime*>(p.jsRuntime)->setPanelCss(css);
+}
+
+void PluginHost::adoptWorkerRegistry(const std::string& keys) {
+    impl_->workerRegistry = true;
+    impl_->enabledKeys.clear();
+    for (size_t start = 0; start < keys.size();) {
+        const auto end = keys.find('\0', start);
+        if (end == std::string::npos) break;
+        impl_->enabledKeys.emplace(keys, start, end - start);
+        start = end + 1;
+    }
 }
 
 void PluginHost::isolateScripts(const fs::path& executable) { impl_->workerApp = executable; }
@@ -237,6 +282,7 @@ std::vector<PluginInfo> PluginHost::scan() {
         }
     }
     impl_->plugins.swap(next);
+    impl_->refreshRegistry();
     return {impl_->plugins.begin(), impl_->plugins.end()};
 }
 
@@ -278,7 +324,7 @@ bool PluginHost::start(const std::wstring& id) {
         if (!fs::exists(p->entryFile) || (!p->spriteFile.empty() && !fs::exists(p->spriteFile))) { p->status = L"Plugin source or sprite is missing"; return false; }
         if (!impl_->workerApp.empty()) {
             auto worker = std::make_unique<addon::Worker>();
-            if (!worker->launch(impl_->workerApp, impl_->workspace, *p, clientWindow(), impl_->panelCss)) return false;
+            if (!worker->launch(impl_->workerApp, impl_->workspace, *p, clientWindow(), impl_->panelCss, impl_->packedKeys)) return false;
             impl_->workers[id] = std::move(worker);
             p->running = true;
             p->status = L"Running in a separate process";
@@ -287,6 +333,7 @@ bool PluginHost::start(const std::wstring& id) {
         auto* runtime = new bp::compat::JsCompatRuntime(clientWindow(), p->spriteFile, p->entryFile);
         if (p->folderPackage && p->spriteFile.empty() && !vencord::generated(p->entryFile))
             runtime->setPackageRoot(p->directory);
+        runtime->setPluginLookup([this](const std::string& key) { return impl_->enabledKeys.contains(key); });
         runtime->setClientWindowResolver([this] { return clientWindow(); });
         // Use one passive, in-memory layer per visual JS package. Discord's
         // partial redraws cannot reliably retire a stale text row or sprite.
@@ -444,7 +491,20 @@ bool PluginHost::setEnabled(const std::wstring& id, bool enabled) {
     auto* p = impl_->byId(id);
     if (!p || !p->available) return false;
     const bool wasRunning = p->running;
-    if (enabled && !start(id)) return false;
+    const bool wasEnabled = p->enabled;
+    if (enabled) {
+        // The activating script must see itself during module evaluation.
+        // Other workers see the change only after storage commits.
+        p->enabled = true;
+        impl_->refreshRegistry(false);
+        const bool tooLarge = impl_->packedKeys.size() > sizeof(addon::Channel::registry);
+        if (tooLarge || !start(id)) {
+            if (tooLarge) p->status = L"Enabled plugin names exceed the 64 KiB worker limit.";
+            p->enabled = wasEnabled;
+            impl_->refreshRegistry();
+            return false;
+        }
+    }
     try {
         addon::Store db(impl_->workspace);
         const auto key = switchOwner(*p, impl_->workspace);
@@ -452,11 +512,14 @@ bool PluginHost::setEnabled(const std::wstring& id, bool enabled) {
             throw std::runtime_error("Plugin activation was not saved");
     } catch (...) {
         if (!wasRunning && enabled) stop(id);
+        p->enabled = wasEnabled;
+        impl_->refreshRegistry();
         p->status = L"Could not save changes in the portable data folder.";
         return false;
     }
     if (!enabled) stop(id);
     p->enabled = enabled;
+    impl_->refreshRegistry();
     return true;
 }
 

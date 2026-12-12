@@ -34,7 +34,7 @@ globalThis.VencordHost = {
         return resolved;
     },
     findByPropsLazy(...props) { return this.findByProps(...props); },
-    isPluginEnabled: () => false,
+    isPluginEnabled: name => globalThis.BdApi.Plugins.isEnabled(name),
     enableStyle(css) {
         if (styles.has(css)) return;
         const tag = document.createElement("style");

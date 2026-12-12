@@ -317,6 +317,8 @@ int main(int argc, char** argv) {
         std::ofstream(entry) << R"TS(
             import definePlugin from "@utils/types";
             import { value } from "./library/message";
+            import { isPluginEnabled } from "@api/PluginManager";
+            if (!isPluginEnabled("SourceSample") || isPluginEnabled("Absent")) throw Error("Registry unavailable");
             if (!globalThis.document) throw Error("Importer ran the plugin");
             export default definePlugin({
                 name: "SourceSample",
@@ -346,6 +348,82 @@ int main(int argc, char** argv) {
             if (!rejected || bp::fs::exists(workspace / L"plugins/vc-Unsupported.vencord.js")) return 1;
         }
         std::puts("PASS source-graph independent local-only duplicate rejection cached-modules");
+    }
+
+    // Both formats see enabled peers before their entry point runs. Observe
+    // transitions from a second process using only public plugin APIs.
+    if (argc >= 3) {
+        const auto watcher = workspace / L"Observe.plugin.js";
+        std::ofstream(watcher) << R"JS(/** @name Observer */
+            const plugins = new BdApi("Observer").Plugins;
+            if (!BdApi.Plugins.isEnabled("Observer") || !plugins.isEnabled("Observe.plugin.js") ||
+                plugins.isEnabled("Observer\0suffix") || plugins.isEnabled("../Observe.plugin.js") ||
+                plugins.isEnabled("missing") || plugins.isEnabled(null))
+                throw Error("Bad registry during module initialization");
+            let previous;
+            const check = () => {
+                const enabled = plugins.isEnabled("IndependentPeer");
+                if (enabled !== previous) BdApi.UI.showToast(enabled ? "peer-on" : "peer-off");
+                previous = enabled;
+            };
+            module.exports = {
+                start() { check(); this.timer = setInterval(check, 30); },
+                stop() { clearInterval(this.timer); }
+            };
+        )JS";
+        const auto root = workspace / L"registry-peer";
+        bp::fs::create_directory(root);
+        std::ofstream(root / L"index.ts") << R"TS(
+            import definePlugin from "@utils/types";
+            import { isPluginEnabled } from "@api/PluginManager";
+            const ready = isPluginEnabled("IndependentPeer") && isPluginEnabled("Observer");
+            export default definePlugin({
+                name: "IndependentPeer",
+                start() { if (!ready || isPluginEnabled("Absent")) throw Error("Missing peer"); },
+                stop() {}
+            });
+        )TS";
+        bp::PluginHost registry(workspace, client);
+        registry.setClientWindowResolver([client] { return client; });
+        ShowWindow(client, SW_SHOWNOACTIVATE);
+        registry.isolateScripts(bp::fs::path(argv[2]));
+        const auto observer = registry.installScript(watcher);
+        const auto peer = registry.installScript(root);
+        registry.scan();
+        const auto notice = [&](const wchar_t* expected) {
+            for (int i = 0; i < 80; ++i) {
+                pumpFor(std::chrono::milliseconds(40));
+                if (!registry.stopTimedOut().empty()) return false;
+                const auto text = registry.takeNotice();
+                if (!text.empty()) return text.find(expected) != std::wstring::npos;
+            }
+            return false;
+        };
+        // A rejected start cannot leave the enabled switch set.
+        if (registry.setEnabled(peer, true) || registry.status(peer).find(L"Missing peer") == std::wstring::npos ||
+            !registry.setEnabled(observer, true) || !notice(L"peer-off") ||
+            !registry.setEnabled(peer, true) || !notice(L"peer-on") ||
+            !registry.setEnabled(peer, false) || !notice(L"peer-off") ||
+            !registry.setEnabled(peer, true) || !notice(L"peer-on")) {
+            std::printf("FAIL plugin registry %ls / %ls\n", registry.status(observer).c_str(), registry.status(peer).c_str());
+            return 1;
+        }
+        registry.stopAll();
+        registry.scan();
+        // Start the Vencord worker first. The observer is enabled but has
+        // not started yet. No cross-process object or plugin data is shared.
+        if (!registry.start(peer) || !registry.start(observer) || !notice(L"peer-on")) {
+            std::puts("FAIL registry restart order"); return 1;
+        }
+        ShowWindow(client, SW_HIDE);
+        registry.archiveScript(peer);
+        pumpFor(std::chrono::milliseconds(260));
+        if (!registry.takeNotice().empty()) { std::puts("FAIL unexpected hidden callback"); return 1; }
+        ShowWindow(client, SW_SHOWNOACTIVATE);
+        if (!notice(L"peer-off")) { std::puts("FAIL registry removal"); return 1; }
+        registry.archiveScript(observer);
+        ShowWindow(client, SW_HIDE);
+        std::puts("PASS isolated BetterDiscord and Vencord registry startup rollback toggles restart removal");
     }
 
     // Exercise BetterDiscord without importing any Vencord plugin or media.

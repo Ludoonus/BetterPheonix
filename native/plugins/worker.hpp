@@ -38,6 +38,28 @@ struct Channel {
         InterlockedExchange(&cssState,idle);
         host.setPanelCss(sheet);
     }
+    // Manager -> worker only. Keys are UTF-8, separated by NUL. Replace a
+    // pending snapshot as a unit, never block the UI waiting for a reader.
+    enum : LONG { registryIdle, registryWriting, registryReady, registryReading };
+    volatile LONG registryState;
+    DWORD registrySize;
+    char registry[64 * 1024];
+    bool publishRegistry(const std::string& keys) {
+        if (keys.size() > sizeof(registry)) return false;
+        if (InterlockedCompareExchange(&registryState, registryWriting, registryIdle) != registryIdle &&
+            InterlockedCompareExchange(&registryState, registryWriting, registryReady) != registryReady) return false;
+        registrySize = static_cast<DWORD>(keys.size());
+        memcpy(registry, keys.data(), keys.size());
+        InterlockedExchange(&registryState, registryReady);
+        return true;
+    }
+    void receiveRegistry(PluginHost& host) {
+        if (registryState != registryReady ||
+            InterlockedCompareExchange(&registryState, registryReading, registryReady) != registryReady) return;
+        std::string keys(registry, (std::min)(sizeof(registry), static_cast<size_t>(registrySize)));
+        InterlockedExchange(&registryState, registryIdle);
+        host.adoptWorkerRegistry(keys);
+    }
     volatile LONG ready, stopping, hasNotice, panel;
     volatile LONG64 client, lastTick;
     void bind(HWND window) {
@@ -77,7 +99,7 @@ struct Mapping {
 
 class Worker {
     Mapping mapping_;
-    std::optional<std::string> pendingCss_;
+    std::optional<std::string> pendingCss_, pendingRegistry_;
     HANDLE job_ = nullptr, process_ = nullptr;
 public:
     Worker() = default;
@@ -96,13 +118,18 @@ public:
         }
     }
 
-    bool launch(const fs::path& app, const fs::path& workspace, PluginInfo& p, HWND client, const std::string& css) {
+    bool launch(const fs::path& app, const fs::path& workspace, PluginInfo& p, HWND client,
+                const std::string& css, const std::string& registry) {
         p.status = L"Could not start an isolated plugin process.";
         SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
         if (!mapping_.attach(CreateFileMappingW(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE,
                 0, sizeof(Channel), nullptr))) return false;
         auto& channel = *mapping_.data;
-        channel.protocol = 4;
+        channel.protocol = 5;
+        if (!channel.publishRegistry(registry)) {
+            p.status = L"Enabled plugin names exceed the 64 KiB worker limit.";
+            return false;
+        }
         if (!css.empty() && !channel.publishCss(css)) return false;
         const auto file = p.entryFile.lexically_relative(workspace).wstring();
         if (file.empty() || file.size() >= std::size(channel.entry) || p.id.size() >= std::size(channel.id)) {
@@ -191,10 +218,15 @@ public:
         if (mapping_.data->publishCss(css)) pendingCss_.reset();
         else pendingCss_=css;
     }
+    void setRegistry(const std::string& keys) {
+        if (mapping_.data->publishRegistry(keys)) pendingRegistry_.reset();
+        else pendingRegistry_ = keys;
+    }
     bool healthy(HWND client) {
         if (WaitForSingleObject(process_, 0) != WAIT_TIMEOUT) return false;
         auto& channel = *mapping_.data;
         channel.bind(client);
+        if (pendingRegistry_ && channel.publishRegistry(*pendingRegistry_)) pendingRegistry_.reset();
         if (pendingCss_ && channel.publishCss(*pendingCss_)) pendingCss_.reset();
         const auto tick = static_cast<ULONGLONG>(InterlockedCompareExchange64(&channel.lastTick, 0, 0));
         return GetTickCount64() - tick < 5000;
@@ -213,7 +245,7 @@ inline int runWorker(HANDLE handle) {
     Mapping mapping;
     if (!mapping.attach(handle)) return 2;
     auto& c = *mapping.data;
-    if (c.protocol != 4 || c.id[std::size(c.id) - 1] || c.entry[std::size(c.entry) - 1]) return 2;
+    if (c.protocol != 5 || c.id[std::size(c.id) - 1] || c.entry[std::size(c.entry) - 1]) return 2;
     const auto fail = [&](const std::wstring& message) {
         wcsncpy_s(c.error, message.c_str(), _TRUNCATE);
         InterlockedExchange(&c.ready, -1);
@@ -230,6 +262,7 @@ inline int runWorker(HANDLE handle) {
                 p.entryFile.lexically_relative(workspace) == fs::path(c.entry);
         });
         if (selected == plugins.end()) return fail(L"Plugin changed. Refresh the plugin list.");
+        c.receiveRegistry(host);
         c.receiveCss(host);
         if (!host.start(id)) return fail(host.status(id));
         c.hasSettings = host.hasSettings(id);
@@ -238,6 +271,7 @@ inline int runWorker(HANDLE handle) {
         InterlockedExchange(&c.ready, 1);
         MSG message{};
         while (!InterlockedCompareExchange(&c.stopping, 0, 0) && GetMessageW(&message, nullptr, 0, 0) > 0) {
+            c.receiveRegistry(host);
             TranslateMessage(&message);
             DispatchMessageW(&message);
             if (message.message != WM_TIMER) continue;

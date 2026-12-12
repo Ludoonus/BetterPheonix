@@ -835,6 +835,15 @@ static JSValue storageKeys(JSContext* ctx, JSValueConst, int, JSValueConst*) {
     return result;
 }
 
+static JSValue pluginEnabledQuery(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    auto* self = JsCompatRuntime::fromContext(ctx);
+    if (!self || !argc || !JS_IsString(argv[0])) return JS_FALSE;
+    std::string key;
+    if (!readString(ctx, argv[0], key)) return JS_EXCEPTION;
+    return JS_NewBool(ctx, !key.empty() && key.size() <= 1024 && key.find('\0') == std::string::npos &&
+        self->pluginEnabled(key));
+}
+
 static JSValue notifyHost(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
     auto* self = JsCompatRuntime::fromContext(ctx);
     if (!self || !argc) return JS_ThrowTypeError(ctx, "Missing notice text");
@@ -914,7 +923,7 @@ static bool installPluginApi(JSContext* ctx, JSValue& cleanup, JSValue& pluginTr
     if (JS_IsException(dom)) return false;
     pluginTree = JS_DupValue(ctx, dom);
     static const char source[] = R"JS(
-((get, put, keys, toast, dom, loadReact, resource) => {
+((get, put, keys, toast, dom, loadReact, resource, isEnabled) => {
     const stringify = JSON.stringify, parse = JSON.parse;
     const scoped = (type, name, key) => type + stringify([String(name), String(key)]);
     const local = {
@@ -996,6 +1005,7 @@ static bool installPluginApi(JSContext* ctx, JSValue& cleanup, JSValue& pluginTr
         close() { document.popup?.close(); }
     };
     const ui = { showToast(message) { toast(String(message)); } };
+    const plugins = Object.freeze({isEnabled});
     function Api(name) {
         if (!new.target || typeof name !== 'string' || !name) throw new TypeError('Use new BdApi(pluginName)');
         this.Data = {
@@ -1004,12 +1014,13 @@ static bool installPluginApi(JSContext* ctx, JSValue& cleanup, JSValue& pluginTr
             delete: key => data.delete(name, key)
         };
         this.UI = ui;
+        this.Plugins = plugins;
         this.ContextMenu = menu;
         this.DOM = dom.scope(name);
     }
-    Object.assign(Api, {Data: data, DataStore: legacy, UI: ui, ContextMenu: menu,
+    Object.assign(Api, {Plugins: plugins, Data: data, DataStore: legacy, UI: ui, ContextMenu: menu,
         loadData: data.load, saveData: data.save, deleteData: data.delete});
-    for (const name of ['Components','Plugins','Patcher','Alerts','Modal','webpack','Logger','Notifier']) {
+    for (const name of ['Components','Patcher','Alerts','Modal','webpack','Logger','Notifier']) {
         const descriptor = {get() { throw new Error('unsupported contract: BdApi.' + name + ' is unavailable in native Phoenix'); }};
         Object.defineProperty(Api, name, descriptor);
         Object.defineProperty(Api.prototype, name, descriptor);
@@ -1054,7 +1065,8 @@ static bool installPluginApi(JSContext* ctx, JSValue& cleanup, JSValue& pluginTr
         JS_NewCFunction(ctx, notifyHost, "notice", 1),
         dom,
         JS_NewCFunction(ctx, loadReactHost, "loadReact", 0),
-        JS_NewCFunction(ctx, localResource, "resource", 1)
+        JS_NewCFunction(ctx, localResource, "resource", 1),
+        JS_NewCFunction(ctx, pluginEnabledQuery, "isEnabled", 1)
     };
     JSValue result = JS_Call(ctx, factory, JS_UNDEFINED, static_cast<int>(std::size(args)), args);
     for (auto& arg : args) JS_FreeValue(ctx, arg);

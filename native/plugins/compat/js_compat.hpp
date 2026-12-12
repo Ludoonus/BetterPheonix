@@ -71,6 +71,8 @@ public:
     // set when the callback threw; the runtime stays usable.
     bool invokeLifecycle(const char* which);
     // Native text or styled panels for packages granted the overlay capability.
+    void setPluginLookup(std::function<bool(const std::string&)> lookup) { lookup_ = std::move(lookup); }
+    bool pluginEnabled(const std::string& name) const { return lookup_ && lookup_(name); }
     void setPackageRoot(const std::filesystem::path& root) { packageRoot_ = root; }
     void enableNativePanel() { nativePanel_ = true; }
     // D3D11 compositor channel: when set, every tick publishes the plugin
@@ -108,6 +110,7 @@ public:
 
 private:
     void deliverMedia();
+    std::function<bool(const std::string&)> lookup_;
     Impl* impl_ = nullptr;
     bool nativePanel_ = false;
     std::filesystem::path packageRoot_;
