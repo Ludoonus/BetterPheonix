@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Rehearse upgrades from the public v0.1.4 archive before publishing. Retire the temporary updater after a confirmed restart and preserve unrelated files.
+
 - Add trusted `.plugin.js` files from the Plugins page. Search and reload installed plugins, save settings and display manager notices. Remove a script with a backup and undo the last removal.
 - Run each enabled script in its own worker. Re-enable existing third-party packages once after upgrading.
 

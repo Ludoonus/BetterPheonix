@@ -538,6 +538,11 @@ async function build(config) {
         const uiResult = await run('test-desktop-window-controls', uiTests, [path.join(stageDist, 'betterphoenix.exe'), uiWorkspace], [0], 35000);
         if (!uiResult.stdout.includes('PASS')) throw new Error('Desktop UI tests did not report PASS; inspect the retained log.');
         receipt.checks.push({ name: 'desktop-window-controls', passed: true });
+        const upgrade = path.join(stage, 'upgrade-probe.exe');
+        await run('compile-upgrade-probe', cl, [...desktopCommon, '/Fo' + path.join(obj, 'upgrade-probe.obj'),
+          path.join(desktopSource, 'upgrade_probe.cpp'), desktopObjects[2], '/Fe' + upgrade, ...desktopLibs]);
+        await safeFile(output, path.join(output, 'upgrade-probe.exe'));
+        await fs.copyFile(upgrade, path.join(output, 'upgrade-probe.exe'));
       }
     }
     if (config.test) {

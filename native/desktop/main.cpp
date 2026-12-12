@@ -888,6 +888,7 @@ private:
         if (updateBusy_ || updateRestarting_ || closing_.load()) return;
         if (!updatesLoaded_) {
             startUpdateJob(UpdateKind::Inspect, [this](UpdateResult& result) {
+                updates_.finishRestart();
                 result.updateSettings = updates_.settings(); result.settingsRead = true;
                 result.pendingUpdate = updates_.pending();
                 result.updateDue = !options_.noUpdateCheck && updates_.due();

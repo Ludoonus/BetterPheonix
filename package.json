@@ -1,6 +1,6 @@
 {
   "name": "betterphoenix",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "license": "Apache-2.0",
   "repository": {
@@ -39,6 +39,7 @@
     "validate": "node scripts/cli.mjs validate",
     "smoke": "node scripts/smoke-studio.mjs",
     "package:desktop": "node scripts/package-desktop.mjs",
-    "package:check": "node scripts/check-portable.mjs"
+    "package:check": "node scripts/check-portable.mjs",
+    "upgrade:check": "node scripts/check-upgrade.mjs"
   }
 }

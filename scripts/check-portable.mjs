@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { readFile, realpath, lstat, mkdtemp, rm, statfs } from 'node:fs/promises';
+import { readFile, realpath, lstat, mkdtemp, rm, statfs, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
@@ -24,17 +24,21 @@ const expected = new Set([...distribution, 'betterphoenix-update.json', 'portabl
 if (!Array.isArray(receipt.files) || receipt.files.length !== expected.size || new Set(receipt.files.map(file => file.name)).size !== expected.size || receipt.files.some(file => !expected.has(file.name))) throw new Error('Portable receipt has an invalid file list.');
 const base = await outputDirectory('build/desktop/verification');
 const free = await statfs(base, { bigint: true });
-const required = receipt.files.reduce((sum, file) => sum + file.bytes, 0) + 8 * 1024 * 1024;
+const required = receipt.files.reduce((sum, file) => sum + file.bytes, bytes.length) + 8 * 1024 * 1024;
 if (!Number.isSafeInteger(required) || required > 264 * 1024 * 1024 || free.bavail * free.bsize < BigInt(required)) throw new Error('Insufficient project-drive space for portable verification.');
-const temporary = await mkdtemp(path.join(base, 'portable-'));
+const temporary = await mkdtemp(path.join(base, 'portable-雪 '));
 const tar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
 const environment = { ...process.env, TEMP: temporary, TMP: temporary };
 let passed = false;
 try {
-  const listed = await execute(tar, ['-tf', archive], { cwd: temporary, env: environment, windowsHide: true, timeout: 15000, maxBuffer: 65536 });
+  // Avoid lossy command-line paths in Windows tar and extract exactly the bytes checked above.
+  const copy = path.join(temporary, 'verified.zip');
+  await writeFile(copy, bytes, { flag: 'wx' });
+  const listed = await execute(tar, ['-tf', 'verified.zip'], { cwd: temporary, env: environment, windowsHide: true, timeout: 15000, maxBuffer: 65536 });
   const names = listed.stdout.trim().split(/\r?\n/);
   if (names.length !== expected.size || new Set(names).size !== expected.size || names.some(name => !expected.has(name))) throw new Error('Portable ZIP entries differ from the fixed flat package.');
-  await execute(tar, ['-xf', archive, '-C', temporary], { cwd: temporary, env: environment, windowsHide: true, timeout: 15000, maxBuffer: 65536 });
+  await execute(tar, ['-xf', 'verified.zip'], { cwd: temporary, env: environment, windowsHide: true, timeout: 15000, maxBuffer: 65536 });
+  await rm(copy);
   for (const file of receipt.files) {
     const filename = path.join(temporary, file.name), attributes = await lstat(filename), physical = await realpath(filename);
     if (!attributes.isFile() || attributes.isSymbolicLink() || path.dirname(physical) !== await realpath(temporary)) throw new Error('Portable payload escaped its extracted directory.');

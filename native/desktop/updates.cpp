@@ -406,6 +406,67 @@ Pending Manager::stage(const Release& release) const {
         throw;
     }
 }
+// The detached copy is still executing while it checks the new window.
+// Wait on the update worker before inspecting pending.json so the helper
+// can finish deleting its stage without racing the new manager's reads.
+void Manager::finishRestart() const noexcept {
+    try {
+        if (!fs::exists(contained(workspace_, storage_ / L"pending.json"))) return;
+        const auto receipt = [&] {
+            return jsonCall([&] { return object(read(contained(workspace_, storage_ / L"apply-last.json"))); });
+        };
+        const auto matches = [&](const JsonObject& row) {
+            return integer(row, L"schemaVersion") == 1 && string(row, L"version") == currentVersion_ &&
+                equal(wide(string(row, L"installRoot")), installRoot_) && row.GetNamedBoolean(L"installedHashesVerified");
+        };
+        const auto start = receipt();
+        if (!matches(start) || string(start, L"phase") != "starting") return;
+        const auto pid = integer(start, L"helperPid");
+        if (!pid || pid > MAXDWORD || pid == GetCurrentProcessId()) return;
+        using Owned = std::unique_ptr<void, decltype(&CloseHandle)>;
+        Owned process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, static_cast<DWORD>(pid)), CloseHandle);
+        std::wstring image(32768, L'\0');
+        DWORD length = static_cast<DWORD>(image.size());
+        if (!process || !QueryFullProcessImageNameW(process.get(), 0, image.data(), &length)) return;
+        image.resize(length);
+        const auto path = contained(workspace_, image);
+        const auto name = path.filename().wstring();
+        if (!equal(path.parent_path(), storage_) || name.size() != 47 || !name.starts_with(L"runner-") ||
+            !name.ends_with(L".exe")) return;
+        GUID id{};
+        if (FAILED(CLSIDFromString((L"{" + name.substr(7, 36) + L"}").c_str(), &id))) return;
+
+        // Pin the running file's identity. Never sweep by filename, follow a
+        // redirect, or delete a replacement that appeared after the exit.
+        const auto open = [&](DWORD access) {
+            HANDLE file = CreateFileW(path.c_str(), access | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            return Owned(file == INVALID_HANDLE_VALUE ? nullptr : file, CloseHandle);
+        };
+        auto original = open(0);
+        BY_HANDLE_FILE_INFORMATION before{}, after{};
+        if (!original || !GetFileInformationByHandle(original.get(), &before) ||
+            before.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return;
+        for (unsigned n = 0; n < 80; ++n) {
+            if (cancelled_->load()) return;
+            const auto result = WaitForSingleObject(process.get(), 100);
+            if (result == WAIT_OBJECT_0) break;
+            if (result != WAIT_TIMEOUT) return;
+        }
+        if (WaitForSingleObject(process.get(), 0) != WAIT_OBJECT_0) return;
+        const auto end = receipt();
+        if (!matches(end) || string(end, L"phase") != "complete" ||
+            integer(end, L"helperPid") != pid || integer(end, L"guiPid") != GetCurrentProcessId()) return;
+        auto file = open(DELETE);
+        if (!file || !GetFileInformationByHandle(file.get(), &after) || after.nNumberOfLinks != 1 ||
+            before.dwVolumeSerialNumber != after.dwVolumeSerialNumber ||
+            before.nFileIndexHigh != after.nFileIndexHigh || before.nFileIndexLow != after.nFileIndexLow) return;
+        FILE_DISPOSITION_INFO remove{TRUE};
+        SetFileInformationByHandle(file.get(), FileDispositionInfo, &remove, sizeof(remove));
+    } catch (...) {
+        // A stale receipt or locked runner must never prevent manager startup.
+    }
+}
 std::optional<Pending> Manager::pending() const {
     checkCancelled(cancelled_);
     const auto path = contained(storage_,storage_ / L"pending.json");

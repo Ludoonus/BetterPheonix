@@ -113,10 +113,13 @@ Portable releases use the adjacent data directory as their workspace. Source lau
 | .local/theme.json | Saved appearance document |
 | .local/assets/ | Normalized backgrounds and source-name/dimension metadata |
 | .local/native/ | Renderer settings, generated palette, live status and diagnostics |
+| .local/quick.css | Quick CSS rules |
+| .local/plugins.sqlite3 | Plugin settings and activation state |
+| plugins/ | User-installed scripts and packages |
 | .local/updates/ | Update preferences, verified staging and update receipts |
 | exports/ | Exported native theme directory |
 
-Updates replace the fixed program files and preserve the workspace. Keep an exported bundle's directory structure together; theme JSON alone does not contain image bytes. A portable uninstall consists of closing BetterPhoenix and its themed Discord instance, then removing the extracted folder; copy data elsewhere first if you want to retain settings and photos.
+Updates replace the fixed program files and preserve the workspace. Before updating, close both apps and [back up the whole portable folder](UPDATES.md#back-up-or-roll-back-a-portable-install). Keep an exported bundle's directory structure together; theme JSON alone does not contain image bytes. A portable uninstall consists of closing BetterPhoenix and its themed Discord instance, then removing the extracted folder; copy data elsewhere first if you want to retain settings and photos.
 
 Advanced users can select an existing workspace on the same physical volume explicitly:
 
@@ -143,7 +146,10 @@ Create a portable ZIP and checksums:
 
 ```sh
 npm run package:desktop
+npm run package:check
 ```
+
+For a release build, also run the [upgrade rehearsal](UPDATES.md#rehearse-an-upgrade-before-release) against the published Windows app.
 
 The package is build/desktop/releases/BetterPhoenix-windows-x64.zip. It includes portable.flag, which makes the manager use adjacent data even if extracted beneath a checkout.
 

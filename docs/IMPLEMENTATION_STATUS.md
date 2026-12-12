@@ -80,6 +80,12 @@ With the black theme, manager minimized and both plugins visible, four concurren
 | Oneko | Below resolution | 2.28 | 13.59 | 0 |
 | Phoenix | 4.30% | 157.99 | 256.95 | 455,551 |
 
+## Upgrade rehearsal
+
+The [Windows upgrade test](UPDATES.md#rehearse-an-upgrade-before-release) used the public v0.1.4 archive and a local 0.1.5 candidate. The old helper rejected a changed notice, then installed all eight verified files after restoration. The new manager reopened with the same named theme, background and opt-out. The test also seeded preview-format Quick CSS, a user package with the built-in Oneko ID and a stored value. The user package started disabled, recovered the value through `localStorage`, wrote a new value and stopped. The managed resources refreshed separately.
+
+A regression check found a detached helper left behind on successful restart. The new manager waits on its update worker for the identified process to finish, verifies the completed transaction belongs to the current GUI and removes that temporary executable. A lookalike file survived. This run used local candidate responses. A live update from the public release channel remains unverified.
+
 ## Build and manager measurements
 
 The earlier panel preview ZIP had SHA-256 `f9111461b631dc75afc602854c76f0850d4586a4925511bd36c8a1de537ba0ec`. It is an unsigned development build with the existing 0.1.4 version. It passed 26 recorded native checks, including 80 GUI checks, hardware and WARP pixel readback, and 240 offline updater transaction assertions. The packaging check verified all 11 files, launched a clean extraction and confirmed the bundled Oneko files. Offline transactions do not establish an upgrade from a published release.

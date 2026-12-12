@@ -42,6 +42,8 @@ jobs:
         run: node scripts/package-desktop.mjs
       - name: Check extracted portable first launch
         run: npm run package:check
+      - name: Verify upgrade from the published Windows desktop
+        run: npm run upgrade:check
       - name: Publish verified release files
         shell: pwsh
         env:
@@ -51,6 +53,7 @@ jobs:
           $releaseAssets += (Resolve-Path -LiteralPath build/desktop/releases/BetterPhoenix-windows-x64.zip).Path
           $releaseAssets += (Resolve-Path -LiteralPath build/desktop/releases/SHA256SUMS.txt).Path
           $releaseAssets += (Resolve-Path -LiteralPath build/desktop/releases/package-receipt.json).Path
+          $releaseAssets += (Resolve-Path -LiteralPath build/desktop/releases/upgrade-receipt.json).Path
           $releaseNotes = "docs/releases/$env:GITHUB_REF_NAME.md"
           if (Test-Path -LiteralPath $releaseNotes) {
             gh release create $env:GITHUB_REF_NAME @releaseAssets --verify-tag --notes-file $releaseNotes --title "BetterPhoenix $env:GITHUB_REF_NAME"

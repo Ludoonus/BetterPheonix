@@ -36,8 +36,31 @@ The abbreviated example shows one entry. A real manifest must contain all eight 
 
 The [release workflow](../.github/workflows/release.yml) builds and tests a tag matching `v<package.json version>`, packages a portable ZIP with npm run package:desktop, and publishes the individual files and manifest required by the updater. Normal main-branch pushes do not create releases. Keep the ZIP and individual assets from the same build. The ZIP is for first-time setup; updates consume the fixed release assets directly. The ZIP includes portable.flag and creates adjacent data on first launch. SHA256SUMS.txt covers the ZIP and individual update assets.
 
+## Back up or roll back a portable install
+
+1. Save your edits. Close BetterPhoenix and the Discord window it launched. Copy the entire extracted folder, including `data`, to a separate backup before updating.
+2. Reopen the original copy and choose **Updates → Check now**. When **Restart to update** becomes available, select it once. Wait for the manager to reopen. If a file is in use, close the themed Discord instance and retry.
+3. To return to the previous version after a successful upgrade, close both apps. Keep the upgraded folder for recovery. Reopen the complete pre-update backup at its original path and turn off automatic checks while testing. If you moved the folder, save the theme again to refresh the absolute background path. Avoid combining executables and DLLs from different releases.
+
+The helper records its last transaction in `data/.local/updates/apply-last.json`. A completed transaction has phase `complete` and the installed version. The manifest and readme in the root of an extracted ZIP describe the original download. Only the eight files in the update contract are replaced. A pre-update backup is needed for a manual downgrade after successful cleanup.
+
+## Rehearse an upgrade before release
+
+Run on Windows from the checkout with the [desktop build prerequisites](GETTING_STARTED.md#build-from-source).
+
+```powershell
+npm run build:desktop
+npm run package:desktop
+npm run package:check
+npm run upgrade:check
+```
+
+The [upgrade check](../scripts/check-upgrade.mjs) downloads the published v0.1.4 ZIP from the official release and verifies its pinned length and SHA-256 before extracting it. To use a previously downloaded copy offline, run `npm run upgrade:check -- --previous-zip "D:\Downloads\BetterPhoenix-windows-x64.zip"`. The same checks apply. The test opens temporary windows in a unique portable installation under `build/desktop/verification`.
+
+The published app imports a photo, saves a named theme and turns off automatic checks. The test separately adds Quick CSS, a disabled user package sharing the built-in Oneko ID, and a SQLite setting. These formats were added after v0.1.4. The current production staging code reads local candidate files through a test transport. The published helper must reject a changed byte, accept the restored file and apply the update through the published manager's **Restart to update** button.
+
+The [test-only probe](../native/desktop/upgrade_probe.cpp) checks the visible restarted window and saved controls. The restarted manager must show the saved user package disabled. The test enables that package, checks that it reads and writes its own `localStorage`, then disables it again. It compares all eight installed hashes, user files, plugin data, managed Oneko resources and cleanup results. The check retains failed workspaces for inspection. A passing run writes `build/desktop/releases/upgrade-receipt.json`. The probe stays outside the portable package. This exercise does not test a live download of the candidate through the old manager.
+
 ## Verification and remaining scope
 
-Offline tests exercise version comparison, no-release responses, manifest and URL validation, staged hashes, tampering, prior-pending retention and preference persistence. The native window smoke covers the Updates page without reaching the network. An actual upgrade between published releases must be recorded separately from these checks.
-
-Custom-plugin updates will use the addon registry, version/capability checks and per-plugin rollback once M1 exists. The desktop updater does not claim to update unimplemented BetterDiscord/Vencord plugin ports.
+Offline tests also cover version ordering, manifest and URL validation, tampering, pending-update retention, locked files and rollback. A live upgrade between two published releases and recovery after a Discord Phoenix update still need separate checks. Automatic desktop updates leave user-installed plugin source files alone.

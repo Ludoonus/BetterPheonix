@@ -44,6 +44,7 @@ public:
     CheckResult check() const;
     Pending stage(const Release&) const;
     std::optional<Pending> pending() const;
+    void finishRestart() const noexcept;
     // Permanent for this instance; request before joining the updater on app close.
     void cancel() noexcept;
 private:
