@@ -74,7 +74,7 @@ std::wstring id() {
 }
 void atomicWrite(const fs::path& root, const fs::path& target, const Bytes& bytes) {
     const auto path = safe(root, target);
-    const auto temp = safe(root, path.parent_path() / (L".pending-" + id()));
+    const auto temp = extendedFilePath(safe(root, path.parent_path() / (L".pending-" + id())));
     HANDLE file = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) throw std::runtime_error("The background could not be staged on this project drive.");
     try {
@@ -89,7 +89,7 @@ void atomicWrite(const fs::path& root, const fs::path& target, const Bytes& byte
         if (!FlushFileBuffers(file)) throw std::runtime_error("The background could not be flushed to disk.");
         CloseHandle(file); file = INVALID_HANDLE_VALUE;
         safe(root, path);
-        if (!MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        if (!MoveFileExW(temp.c_str(), extendedFilePath(path).c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
             throw std::runtime_error("The background could not be committed. The previous image was kept.");
     } catch (...) {
         if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
@@ -386,7 +386,7 @@ ImageInfo inspectImageAsset(const fs::path& inputRoot, const std::wstring& asset
         info.file = path; info.assetPath = asset; info.displayName = L"Saved background";
         info.width = pixels.width; info.height = pixels.height;
         info.sourceWidth = pixels.sourceWidth; info.sourceHeight = pixels.sourceHeight; info.sourceBytes = bytes.size();
-        readMetadata(safe(root, fs::path(path.wstring() + L".meta.json")), info);
+        readMetadata(extendedFilePath(safe(root, fs::path(path.wstring() + L".meta.json"))), info);
         return info;
     } catch (const winrt::hresult_error& error) {
         throw std::runtime_error("The saved background metadata could not be read: " + utf8(error.message().c_str()));

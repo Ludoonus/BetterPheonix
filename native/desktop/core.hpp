@@ -19,6 +19,15 @@
 namespace bp {
 namespace fs = std::filesystem;
 
+// Windows metadata filenames can exceed MAX_PATH even when the PNG fits.
+// Apply extended syntax only after containment and canonicalization.
+inline fs::path extendedFilePath(const fs::path& canonical) {
+    const auto& path = canonical.native();
+    if (!canonical.is_absolute() || path.starts_with(LR"(\\?\)")) return canonical;
+    if (path.starts_with(LR"(\\)")) return LR"(\\?\UNC\)" + path.substr(2);
+    return LR"(\\?\)" + path;
+}
+
 struct Theme {
     std::wstring name = L"Ember";
     std::array<COLORREF, 8> colors = { RGB(21,18,22), RGB(29,24,32), RGB(36,30,39), RGB(48,39,51), RGB(244,167,127), RGB(68,52,73), RGB(244,234,240), RGB(182,164,180) };

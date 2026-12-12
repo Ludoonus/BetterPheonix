@@ -338,7 +338,7 @@ int wmain(int argc, wchar_t** argv) {
         // This unique task-owned directory is the only recursive cleanup target.
         const auto physical = fs::canonical(testRoot);
         if (physical.parent_path() != workspace || physical.filename().wstring().rfind(L"native-core-", 0) != 0) throw std::runtime_error("Fixture cleanup target left its workspace");
-        fs::remove_all(physical);
+        fs::remove_all(bp::extendedFilePath(physical));
     } catch (const winrt::hresult_error& error) {
         std::cerr << "Native desktop core failed: " << utf8(error.message().c_str()) << "\n"; result = 1;
     } catch (const std::exception& error) {
