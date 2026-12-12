@@ -196,6 +196,31 @@ int main(int argc, char** argv) {
         host.stopAll(); DestroyWindow(client); CoUninitialize();
         return 1;
     }
+    const auto titleProbe = [&]() -> bool {
+        const auto panel=bp::test::panelFor(client);
+        if (!panel) return false;
+        for (const auto& [y,label] : {std::pair{16,L"Night Drive"},std::pair{34,L"Mina"},std::pair{50,L"Echo"}}) {
+            SendMessageW(panel,WM_MOUSEMOVE,0,MAKELPARAM(78,y));
+            runtime->tick();
+            if (bp::test::tooltipFor(panel) || !bp::test::pumpPanel(*runtime,530)) return false;
+            runtime->tick();
+            const auto title=bp::test::tooltipFor(panel);
+            if (!bp::test::checkTooltip(title,label)) {
+                std::printf("FAIL tooltip title at y=%d\n",y);
+                return false;
+            }
+            SendMessageW(panel,WM_MOUSELEAVE,0,0);
+            runtime->tick();
+            if (IsWindow(title)) return false;
+        }
+        return true;
+    };
+    if (!titleProbe()) {
+        std::puts("FAIL original title hover");
+        host.stopAll(); DestroyWindow(client); CoUninitialize();
+        return 1;
+    }
+    std::puts("PASS original title tooltips track artist album delay pixels leave");
     const auto keyboardProbe = [&]() -> const char* {
         const auto panel = runtime->keyboardPanel();
         if (!panel || panel!=bp::test::panelFor(client)) return "missing panel";

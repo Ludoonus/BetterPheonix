@@ -282,13 +282,17 @@ R"panel(    function tree(node, parent, depth, budget) {
         const focusable=!popupRoot && enabled && tab>=0 &&
             (action||context||tag==="BUTTON"||props.tabIndex!=null) &&
             !path.some(n => { const p=n.props||n; return p.inert || String(p["aria-hidden"])==="true"; });
-        if (enabled && item.pointer!=="none" && (action||context||focusable||hoverSelectors.some(sel=>sel.test(node,true)))) {
+        const hint=!popupRoot && (props.title!=null || props.onMouseEnter || props.onMouseLeave ||
+            node.onmouseenter || node.onmouseleave || node.listeners?.mouseenter?.length || node.listeners?.mouseleave?.length);
+        const interactive = enabled && (action||context||focusable||hoverSelectors.some(sel=>sel.test(node,true)));
+        if (item.pointer!=="none" && (hint||interactive)) {
             if ((item.range||focusable) && !controlIds.has(node)) controlIds.set(node,nextControlId++);
             const id=focusable ? controlIds.get(node) : 0;
             const role=item.range ? "slider" : props.role==="link" || tag==="A" ? "link" : "button";
             const value=item.range ? String(props["aria-valuetext"]??props.value??props.min??0).slice(0,128) : "";
-            hits.push({x,y,w,h,node,path,action,context,tab,id,role,value,
-                label:id ? controlName(item) : "",range:item.range?controlIds.get(node):0});
+            hits.push({x,y,w,h,node,path,action:enabled&&action,context:enabled&&context,tab,id,role,value,
+                hand:enabled && (action || s.cursor==="pointer"),
+                label:id ? controlName(item) : "",range:enabled&&item.range?controlIds.get(node):0});
         }
         if (tag==="SVG") {
             const vb=(props.viewBox||"0 0 24 24").split(/[ ,]+/).map(Number);
@@ -325,6 +329,18 @@ R"panel(    function tree(node, parent, depth, budget) {
         }
         if(ops.length>4096) throw Error("Panel paint limit");
     }
+    function tooltip() {
+        if (popupRoot) return;
+        const tip=document.panelTooltip;
+        const target=tip?.node ?? hover?.find(n=>(n.props||n).title!=null);
+        if (!target) return;
+        const label=tip ? tip.label : (target.props||target).title;
+        if (typeof label!=="string" || !label.trim()) return;
+        const area=hits.find(h=>h.node===target);
+        if (!area) return;
+        return [area.x,area.y,area.w,area.h,label.slice(0,1024),tip?.side??"top",
+            tip?.style??"primary",tip?.preventFlip?1:0,tip?0:1];
+    }
     function paint(width, popup = false, overrides = "", now = 0, reduced = false) {
         frameTime=now;
         moving=false;
@@ -360,7 +376,7 @@ R"panel(    function tree(node, parent, depth, budget) {
             }
         }
         return [Math.ceil(root.outerH),ops,hits.map(r=>[r.x,r.y,r.x+r.w,r.y+r.h,r.range,
-            r.id,r.label,r.role,r.value,focused===r.node?1:0]),moving?1:0];
+            r.id,r.label,r.role,r.value,focused===r.node?1:0,r.hand?1:0]),moving?1:0,tooltip()];
     }
 )panel"
 R"panel(    function send(node,prop,value) {
@@ -454,7 +470,16 @@ R"panel(    function send(node,prop,value) {
             x>=h.x && x<h.x+h.w && y>=h.y && y<h.y+h.h);
         if(type==="hover") {
             if(hover?.[0]===hit?.node) return false;
+            const old=hover||[], next=hit?.path||[];
             hover=hit?.path;
+            const notify=(node,enter,relatedTarget)=>{
+                const type=enter?"mouseenter":"mouseleave";
+                const prop=enter?"onMouseEnter":"onMouseLeave";
+                if (node.props?.[prop] || node["on"+type] || node.listeners?.[type]?.length)
+                    send(node,prop,{type,target:node,currentTarget:node,relatedTarget:relatedTarget??null,clientX:x,clientY:y});
+            };
+            for (const node of old) if (!next.includes(node)) notify(node,false,next[0]);
+            for (let i=next.length-1;i>=0;i--) if (!old.includes(next[i])) notify(next[i],true,old[0]);
             return true;
         }
         if(type==="up" || type==="down" || type==="enter" || type==="left" || type==="right") {

@@ -44,6 +44,8 @@ The [folder package tests](../native/plugins/compat/bd_package_tests.cpp) cover 
 
 ## Original plugin evidence
 
+- A fresh SpotifyControls import and the bundled copy both showed the track, artist and album [titles](LOCAL_PLUGINS.md#tooltips) from the upstream component in an isolated native window. Synthetic pointer input checked the delay, exact text, painted pixels and dismissal. An independent BetterDiscord fixture exercised static and bound calls, placement below a button, disabled hover, manual show and hide, detachment and worker shutdown. This does not verify mixed-DPI screens or reference-client appearance.
+
 - In a separate native test window, the original SpotifyControls stylesheet expanded a 320 px wide panel from 123 to 155 px, then collapsed it to 123 px. The test checked an intermediate frame with Windows animations on, plus album artwork brightness and restoration using a muted test session. An independent BetterDiscord fixture checked opacity on overlapping children, reversals and timer shutdown. See [how to repeat the capture](VENCORD_COMPAT.md#panel-motion-and-visual-effects). Live Spotify behavior and a pixel comparison against Vencord remain unverified.
 
 - [OnekoPlugin for BetterDiscord](../tests/fixtures/oneko-betterdiscord/) and the Vencord Oneko wrapper run unchanged in an isolated native window. Each test checks the offline asset, sprite transparency, shutdown and reactivation three times. The BetterDiscord wrapper runs without initializing React.

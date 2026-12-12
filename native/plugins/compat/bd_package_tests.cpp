@@ -722,6 +722,64 @@ int main(int argc, char** argv) {
         std::puts("PASS betterdiscord-react native-click state CSS portal rerender effect-cleanup");
     }
 
+    {
+        const auto source=workspace / L"HoverHints.plugin.js";
+        std::ofstream(source) << R"JS(/** @name HoverHints */
+            module.exports = {
+                start() {
+                    const {DOM,UI}=new BdApi("HoverHints");
+                    const node=DOM.createElement("button",{textContent:"Play"});
+                    const other=DOM.createElement("div",{textContent:"Dismiss"});
+                    document.body.append(node,other);
+                    globalThis.hints=[];
+                    node.addEventListener("mouseenter",()=>hints.push("in"));
+                    node.addEventListener("mouseleave",()=>hints.push("out"));
+                    globalThis.tip=UI.createTooltip(node,"Play & resume",{side:"bottom",style:"success"});
+                    globalThis.manual=BdApi.UI.createTooltip(other,"Paused",{disabled:true});
+                }, stop() {}
+            };
+        )JS";
+        ShowWindow(client,SW_SHOWNOACTIVATE);
+        bp::compat::JsCompatRuntime probe(client,{},source);
+        probe.enableNativePanel();
+        if (!probe.start() || !probe.invokeLifecycle("start")) { std::puts("FAIL tooltip startup"); return 1; }
+        probe.tick();
+        const auto panel=bp::test::panelFor(client);
+        if (!panel) { std::puts("FAIL tooltip panel"); return 1; }
+        const auto move=[&](int y) {
+            SendMessageW(panel,WM_MOUSEMOVE,0,MAKELPARAM(20,y));
+            probe.tick();
+            return bp::test::tooltipFor(panel);
+        };
+        const auto first=move(8);
+        RECT a{}, b{};
+        if (!bp::test::checkTooltip(first,L"Play & resume",RGB(27,116,76)) ||
+            !GetWindowRect(panel,&a) || !GetWindowRect(first,&b) || b.top<=a.top+20 || move(9)!=first ||
+            probe.debugRun("tip.active && hints.join()")!="in") {
+            std::puts("FAIL BetterDiscord hover placement pixels or duplicate events"); return 1;
+        }
+        if (move(32) || IsWindow(first) ||
+            probe.debugRun("!tip.active && !manual.active && hints.join()")!="in,out") {
+            std::puts("FAIL disabled tooltip or leave"); return 1;
+        }
+        probe.debugRun("manual.show()");
+        probe.tick();
+        const auto second=bp::test::tooltipFor(panel);
+        if (!bp::test::checkTooltip(second,L"Paused")) { std::puts("FAIL manual tooltip"); return 1; }
+        probe.debugRun("manual.hide()");
+        probe.tick();
+        if (IsWindow(second)) return 1;
+        probe.debugRun("manual.show();manual.node.remove()");
+        probe.tick();
+        if (bp::test::tooltipFor(panel) || probe.debugRun("manual.active")!="false") return 1;
+        const auto last=move(8);
+        if (!last || !probe.invokeLifecycle("stop")) return 1;
+        probe.stop();
+        ShowWindow(client,SW_HIDE);
+        if (IsWindow(last)) return 1;
+        std::puts("PASS BetterDiscord tooltips enter leave disabled manual placement pixels removal cleanup");
+    }
+
     // An unrelated BetterDiscord plugin animates nested, overlapping
     // backgrounds. The outer fade must apply once across the group.
     {

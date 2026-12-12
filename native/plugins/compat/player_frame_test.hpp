@@ -69,6 +69,43 @@ inline HWND panelFor(HWND client) {
     return search.panel;
 }
 
+inline HWND tooltipFor(HWND panel) {
+    struct Search { HWND owner; HWND tip; } search{panel,nullptr};
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND w, LPARAM data) -> BOOL {
+        auto& result=*reinterpret_cast<Search*>(data);
+        if (GetWindow(w,GW_OWNER)!=result.owner || !IsWindowVisible(w)) return TRUE;
+        const auto flags=GetWindowLongPtrW(w,GWL_EXSTYLE);
+        if (!(flags&WS_EX_NOACTIVATE) || !(flags&WS_EX_TRANSPARENT)) return TRUE;
+        result.tip=w;
+        return FALSE;
+    },reinterpret_cast<LPARAM>(&search));
+    return search.tip;
+}
+
+inline bool checkTooltip(HWND w, const wchar_t* expected, COLORREF color=RGB(24,24,28)) {
+    wchar_t text[1025]{};
+    RECT r{};
+    if (!w || !GetWindowTextW(w,text,1025) || wcscmp(text,expected) || !GetClientRect(w,&r) ||
+        r.right<30 || r.bottom<16 || r.right>1920 || r.bottom>1080 ||
+        SendMessageW(w,WM_NCHITTEST,0,0)!=HTTRANSPARENT) return false;
+    const auto screen=GetDC(nullptr);
+    const auto dc=CreateCompatibleDC(screen);
+    const auto bitmap=CreateCompatibleBitmap(screen,r.right,r.bottom);
+    ReleaseDC(nullptr,screen);
+    const auto old=SelectObject(dc,bitmap);
+    SendMessageW(w,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(dc),PRF_CLIENT);
+    int ink=0;
+    for (int y=0;y<r.bottom;++y) for (int x=0;x<r.right;++x) {
+        const auto pixel=GetPixel(dc,x,y);
+        if (pixel!=CLR_INVALID && GetRValue(pixel)>205 && GetGValue(pixel)>205) ++ink;
+    }
+    const bool ok=GetPixel(dc,4,r.bottom/2)==color && ink>12;
+    SelectObject(dc,old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    return ok;
+}
+
 inline bool clickPanel(compat::JsCompatRuntime& runtime, HWND client, int x, int y) {
     HWND panel = panelFor(client);
     if (!panel) return false;

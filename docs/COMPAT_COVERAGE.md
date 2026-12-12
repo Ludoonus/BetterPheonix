@@ -30,6 +30,7 @@ the DOM painter contract, and the verification gates.
 | `BdApi.DataStore` (get/set/delete) | persistent string storage | observed in the package gate |
 | `BdApi.Data` and bound `new BdApi(name).Data` | save, load and delete JSON values | scoped to the plugin ID |
 | `BdApi.UI.showToast` | manager footer notice | one pending message per worker |
+| [`BdApi.UI.createTooltip` and `title`](LOCAL_PLUGINS.md#tooltips) | Native text hints in a plugin-owned panel. Static and bound calls, `mouseenter` and `mouseleave`, manual show and hide | One at a time. No HTML, popup hints or access to the Discord tree. |
 | `module.exports` object or class | host invokes start after eval and stop before teardown; a throwing start fails the plugin with the original error | observed in the package gate (`bd-lifecycle`) |
 | [`BdApi.Patcher`](VENCORD_COMPAT.md#betterdiscord-method-patches) | Static and bound methods in one worker | Prototype, dispatcher and React callbacks. Native methods and other workers are inaccessible. |
 | other `BdApi` members (Components, Alerts, Modal, webpack, Logger, Notifier) | getter reports an unsupported contract | explicit rejection, never silent no-op |

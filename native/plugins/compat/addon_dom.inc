@@ -38,6 +38,10 @@ R"DOM((function(document, window) {
         return nodes.has(item) ? item : document.createTextNode(String(item));
     }
     const element = {
+        set title(value) {
+            document.interactive = true;
+            Object.defineProperty(this,"title",{value:String(value),writable:true,enumerable:true,configurable:true});
+        },
         get firstChild() { return this.childNodes[0] ?? null; },
         get lastChild() { return this.childNodes.at(-1) ?? null; },
         get children() { return this.childNodes.filter(x => x.nodeType === 1); },
@@ -95,7 +99,7 @@ R"DOM((function(document, window) {
         querySelector(selector) { return search(this, selector, true); },
         querySelectorAll(selector) { return search(this, selector, false); },
         addEventListener(type, fn) {
-            if (!["click","contextmenu","input","change","focus","blur","keydown"].includes(type) || typeof fn !== "function") return;
+            if (!["click","contextmenu","input","change","focus","blur","keydown","mouseenter","mouseleave"].includes(type) || typeof fn !== "function") return;
             const list = ((this.listeners ??= {})[type] ??= []);
             if (!list.includes(fn)) list.push(fn);
             document.interactive = true;
@@ -123,6 +127,35 @@ R"DOM((function(document, window) {
     document.querySelectorAll = selector => search(root,selector,false);
     window.document = document;
     document.activeElement = document.body;
+    // One native hint per document. The public object remains owned by the
+    // addon and its target. Keep no registry of detached elements.
+    let activeTip;
+    Object.defineProperty(document,"panelTooltip",{get() {
+        if (activeTip && !activeTip.node.isConnected) activeTip.hide();
+        return activeTip;
+    }});
+    function createTooltip(node, label, options = {}) {
+        if (!nodes.has(node) || node.nodeType !== 1) throw TypeError("Expected a plugin element");
+        if (typeof label !== "string") throw TypeError("Native tooltips require a text label");
+        const {style="primary", side="top", preventFlip=false, disabled=false} = options;
+        if (!["top","right","bottom","left"].includes(side)) throw Error("Invalid tooltip side: " + side);
+        if (!["primary","info","success","warn","danger"].includes(style)) throw Error("Invalid tooltip style: " + style);
+        const tip = {
+            node, label, style, side, preventFlip, disabled, active:false,
+            show() {
+                if (activeTip !== tip) activeTip?.hide();
+                activeTip = tip;
+                tip.active = true;
+            },
+            hide() {
+                if (activeTip === tip) activeTip = undefined;
+                tip.active = false;
+            }
+        };
+        node.addEventListener("mouseenter", () => { if (!tip.disabled) tip.show(); });
+        node.addEventListener("mouseleave", tip.hide);
+        return tip;
+    }
     const styles = new Map();
     function scope(name) {
         return {
@@ -153,10 +186,10 @@ R"DOM((function(document, window) {
         };
     }
     return {
-        scope,
+        scope, createTooltip,
         get spriteStyle() {
             return search(document.body, null, true, node => !!node.style?.backgroundPosition)?.style;
         },
-        dispose() { for (const tag of styles.values()) tag.remove(); styles.clear(); }
+        dispose() { activeTip?.hide(); for (const tag of styles.values()) tag.remove(); styles.clear(); }
     };
 })(document,window))DOM"

@@ -35,6 +35,21 @@ In **Plugins**, select a running plugin. When its interactive panel is visible o
 
 Plugins can handle keys themselves. If you cannot see a control, check the plugin’s visibility settings. For example, turn off **Hover Controls** to keep the player buttons visible.
 
+### Tooltips
+
+Hover over the track, artist or album in SpotifyControls for about half a second. The player supplies the full names through its original `title` attributes. Leaving the label dismisses the tooltip. A plain title also works on elements created with `BdApi.DOM.createElement`.
+
+For a custom hint, pass a plugin-owned element to `BdApi.UI.createTooltip`. This example assumes `button` is already in the plugin panel.
+
+```js
+const tip = BdApi.UI.createTooltip(button, "Resume playback", { side: "bottom" });
+tip.disabled = true;  // Suppress automatic display on entry.
+tip.show();          // Manual display still works.
+setTimeout(() => tip.hide(), 1500);
+```
+
+The [BetterDiscord tooltip API](https://github.com/BetterDiscord/BetterDiscord/blob/8ee45aefd439a83264c0c1884bf4c55a88ee0375/src/betterdiscord/ui/tooltip.ts) also works through `new BdApi(name).UI` for these cases. Use `top`, `right`, `bottom` or `left` for `side`. The native window can flip to fit the screen unless `preventFlip` is set. Supported styles are `primary`, `info`, `success`, `warn` and `danger`. Only one text hint is shown per panel. Text is capped at 1,024 UTF-16 code units and long labels can be clipped. HTML labels, custom tooltip markup, popup tooltips and arbitrary Discord elements remain unsupported.
+
 ### Context menus
 
 Right-click an interactive element that the plugin owns. Use the arrow keys and Enter to select an action, or press Escape to dismiss the popup. Volume controls accept clicks, drags and arrow keys. Closing the plugin or hiding the client retires the popup.
@@ -92,6 +107,7 @@ A `plugin.json` package declares its own relative JavaScript entry. A `manifest.
 | `BdApi.DataStore` | Legacy string access using `get`, `set` and `delete`. |
 | `BdApi.Plugins.isEnabled(idOrFile)` | Check an enabled plugin by ID or an installed script by filename. Also available on `new BdApi(name).Plugins`. |
 | `BdApi.UI.showToast(message)` | A short message in the manager footer. |
+| [`BdApi.UI.createTooltip(node, text, options)`](#tooltips) | Display a text hint on hover or call `show()` and `hide()`. |
 | [`BdApi.Patcher`](VENCORD_COMPAT.md#betterdiscord-method-patches) | Wrap JavaScript methods inside the current worker with `before`, `instead` and `after`. Supports individual removal, `getPatchesByCaller` and `unpatchAll`. |
 | `BdApi.ContextMenu` | `buildItem`, `buildMenu`, `open` and `close` for plugin-owned elements. Supports text, groups, separators, toggles and radio items. Native Discord menu patching is unavailable. |
 

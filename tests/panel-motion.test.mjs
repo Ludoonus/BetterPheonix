@@ -25,7 +25,7 @@ function create(css, props = {}, children = []) {
   const renderer = runInNewContext(source(layout), { document }, { timeout: 1000 });
   return {
     paint(time, reduced = false) { return renderer.paint(320, false, '', time, reduced); },
-    hover(on) { renderer.event(on ? 15 : -1, on ? 15 : -1, 'hover'); }
+    hover(on, y = 15) { renderer.event(on ? 15 : -1, on ? y : -1, 'hover'); }
   };
 }
 
@@ -85,4 +85,43 @@ test('a link underlines on hover and the original cover filter interpolates', ()
   assert.equal(cover.paint(250)[1][0][7], 1.2);
   cover.hover(false);
   assert.equal(cover.paint(300, true)[1][0][7], 1);
+});
+
+test('nested titles inherit, suppress, refresh and disappear without making text a button', () => {
+  const child = { tagName: 'SPAN', title: '', textContent: 'Short' };
+  const panel = create('', { title: 'Long parent title' }, [child]);
+  const before = panel.paint(0);
+  assert.equal(before[4], undefined);
+  assert.ok(before[2].every(region => !region[5]), 'passive labels should have no tab stop');
+  panel.hover(true);
+  assert.equal(panel.paint(10)[4], undefined, 'empty title suppresses the parent');
+  delete child.title;
+  assert.equal(panel.paint(20)[4][4], 'Long parent title');
+  child.title = 'Changed & updated';
+  assert.equal(panel.paint(30)[4][4], child.title);
+  child.title = 'A'.repeat(2000);
+  assert.equal(panel.paint(40)[4][4].length, 1024);
+  child.hidden = true;
+  assert.equal(panel.paint(50)[4], undefined);
+  panel.hover(false);
+  assert.equal(panel.paint(60)[4], undefined);
+});
+
+test('moving within a group sends one enter and leave to the parent', () => {
+  const events = [];
+  const props = name => ({
+    onMouseEnter: e => events.push(name + ':' + e.type),
+    onMouseLeave: e => events.push(name + ':' + e.type)
+  });
+  const panel = create('', { props: props('parent') }, [
+    { tagName: 'DIV', textContent: 'First', props: props('one') },
+    { tagName: 'DIV', textContent: 'Second', props: props('two') }
+  ]);
+  panel.paint(0);
+  panel.hover(true);
+  panel.hover(true);
+  panel.hover(true, 32);
+  panel.hover(false);
+  assert.deepEqual(events, ['parent:mouseenter', 'one:mouseenter', 'one:mouseleave',
+    'two:mouseenter', 'two:mouseleave', 'parent:mouseleave']);
 });

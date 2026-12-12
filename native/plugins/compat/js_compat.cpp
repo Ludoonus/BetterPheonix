@@ -201,6 +201,8 @@ struct JsCompatRuntime::Impl {
     int viewportWidth = 0, viewportHeight = 0;
 
     std::vector<panel::HitArea> hitRegions;
+    panel::Hint hint;
+    panel::Tooltip tooltip;
     uint32_t activeRange = 0;
     int pressed = -1;
     int hovered = -1;
@@ -307,13 +309,20 @@ struct JsCompatRuntime::Impl {
         case WM_NCHITTEST:
             ScreenToClient(w, &point);
             return self.hit(point) >= 0 ? HTCLIENT : HTTRANSPARENT;
-        case WM_SETCURSOR:
-            SetCursor(LoadCursorW(nullptr, IDC_HAND));
+        case WM_SETCURSOR: {
+            POINT cursor{};
+            GetCursorPos(&cursor);
+            ScreenToClient(w,&cursor);
+            const bool hand=std::any_of(self.hitRegions.begin(),self.hitRegions.end(),
+                [&](const auto& area){ return area.hand && PtInRect(&area,cursor); });
+            SetCursor(LoadCursorW(nullptr,hand?IDC_HAND:IDC_ARROW));
             return TRUE;
+        }
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
         case WM_RBUTTONDOWN:
         case WM_LBUTTONDOWN:
+            self.tooltip.close();
             self.rightPressed = msg == WM_RBUTTONDOWN;
             self.pressed = self.hit(point);
             self.activeRange = self.pressed >= 0 && !self.rightPressed ? self.hitRegions[self.pressed].rangeId : 0;
@@ -357,6 +366,7 @@ struct JsCompatRuntime::Impl {
             return 0;
         }
         case WM_MOUSELEAVE:
+            self.tooltip.close();
             self.hovered = -1;
             self.pointer = {-1, -1};
             self.hoverChanged = true;
@@ -395,6 +405,7 @@ struct JsCompatRuntime::Impl {
     }
 
     void resetPointer() {
+        tooltip.close();
         if (overlay && GetCapture() == overlay) ReleaseCapture();
         activeRange = 0;
         pressed = hovered = -1;
@@ -469,6 +480,7 @@ struct JsCompatRuntime::Impl {
     }
 
     void hideLayer() {
+        tooltip.close();
         setMotionTimer(false);
         if (animating) panelDirty = true;
         if (context) popup.close(context,global);
@@ -1034,7 +1046,7 @@ static bool installPluginApi(JSContext* ctx, JSValue& cleanup, JSValue& pluginTr
         },
         close() { document.popup?.close(); }
     };
-    const ui = { showToast(message) { toast(String(message)); } };
+    const ui = { createTooltip: dom.createTooltip, showToast(message) { toast(String(message)); } };
     const plugins = Object.freeze({isEnabled});
 )JS"
 #include "patcher.inc"
@@ -1687,7 +1699,7 @@ bool JsCompatRuntime::paintCompositorSurface(std::vector<uint8_t>& out, int& wid
                 "<panel-layout>", JS_EVAL_TYPE_GLOBAL);
         }
         const bool painted = JS_IsObject(i->panelLayout) &&
-            panel::paint(i->context, i->panelLayout, i->availableWidth, i->snapshot.cover.get(), out, width, height, i->hitRegions, i->userCss, false, &i->animating);
+            panel::paint(i->context, i->panelLayout, i->availableWidth, i->snapshot.cover.get(), out, width, height, i->hitRegions, i->userCss, false, &i->animating, &i->hint);
         if (JS_HasException(i->context)) {
             panel::Value error(i->context, JS_GetException(i->context));
             const char* message = JS_ToCString(i->context, error.v);
@@ -2127,7 +2139,8 @@ void JsCompatRuntime::tick() {
             if (!i->presentLayer(client, target, changed)) {
                 i->lastSurfaceBuf.clear();
                 i->panelDirty = true;
-            }
+            } else if (i->popup.active() || i->pressed>=0) i->tooltip.close();
+            else i->tooltip.update(i->overlay,target,i->hint);
         }
         return;
     }

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <gdiplus.h>
 #include "js_compat.hpp"
+#include "panel_tooltip.hpp"
 #include "../music.hpp"
 #include "../../../vendor/quickjs-ng/quickjs.h"
 
@@ -187,7 +188,7 @@ struct HitArea : RECT {
     uint32_t rangeId, control;
     std::wstring label, value;
     std::string role;
-    bool focused;
+    bool focused, hand;
 };
 
 inline std::wstring controlText(const Value& field) {
@@ -205,7 +206,7 @@ inline bool reducedMotion() {
 }
 
 inline bool paint(JSContext* ctx, JSValue renderer, int available, const music::Cover* cover,
-                  std::vector<uint8_t>& out, int& width, int& height, std::vector<HitArea>& regions, JSValue userCss, bool popup = false, bool* animating = nullptr) {
+                  std::vector<uint8_t>& out, int& width, int& height, std::vector<HitArea>& regions, JSValue userCss, bool popup = false, bool* animating = nullptr, Hint* hint = nullptr) {
     Value paintFn(ctx, JS_GetPropertyStr(ctx, renderer, "paint"));
     const auto now = std::chrono::steady_clock::now().time_since_epoch();
     JSValue args[]{JS_NewInt32(ctx, available), JS_NewBool(ctx, popup), userCss,
@@ -214,6 +215,19 @@ inline bool paint(JSContext* ctx, JSValue renderer, int available, const music::
     if (JS_IsException(frame.v)) return false;
     const int h = static_cast<int>(frame.number(0));
     if (h < 1 || h > 2048) return false;
+    if (hint) {
+        *hint={};
+        const auto spec=frame.at(4);
+        if (JS_IsArray(spec.v)) {
+            RECT area{static_cast<LONG>(spec.number(0)),static_cast<LONG>(spec.number(1)),0,0};
+            area.right=area.left+static_cast<LONG>(spec.number(2));
+            area.bottom=area.top+static_cast<LONG>(spec.number(3));
+            const RECT viewport{0,0,available,h};
+            if (IntersectRect(&area,&area,&viewport))
+                *hint={area,controlText(spec.at(4)),spec.at(5).text(),spec.at(6).text(),
+                       spec.at(7).u32()!=0,spec.at(8).u32()!=0};
+        }
+    }
     const auto ops = frame.at(1);
     const auto count = ops.get("length").u32();
     if (!count || count > 4096) return false;
@@ -263,7 +277,7 @@ inline bool paint(JSContext* ctx, JSValue renderer, int available, const music::
                   static_cast<LONG>(std::ceil(region.number(2))), static_cast<LONG>(std::ceil(region.number(3)))};
         const RECT viewport{0, 0, width, height};
         if (IntersectRect(&rect, &rect, &viewport)) regions.push_back({rect,region.at(4).u32(),region.at(5).u32(),
-            controlText(region.at(6)),controlText(region.at(8)),region.at(7).text(),region.at(9).u32()!=0});
+            controlText(region.at(6)),controlText(region.at(8)),region.at(7).text(),region.at(9).u32()!=0,region.at(10).u32()!=0});
     }
     if (!regions.empty()) {
         g.Flush(Gdiplus::FlushIntentionSync);

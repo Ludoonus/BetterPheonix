@@ -409,6 +409,8 @@ async function build(config) {
               throw Error('Quick CSS failed to style and restore the original plugin.');
             if (!result.stdout.includes('PASS original keyboard SVG names MSAA bounds timeline menu Tab Enter repeat Escape'))
               throw Error('Missing original component keyboard and accessibility checks.');
+            if (!result.stdout.includes('PASS original title tooltips track artist album delay pixels leave'))
+              throw Error('The original title tooltips did not display or dismiss.');
             if (!result.stdout.includes('PASS original CSS timed reveal'))
               throw Error('The original controls did not transition and restore their height.');
             if (!result.stdout.includes('PASS original slider CSS hover thumb override captured-drag seek'))
@@ -466,6 +468,7 @@ async function build(config) {
             !bd.stdout.includes('PASS isolated Quick CSS startup coalesced preview removal same window') ||
             !bd.stdout.includes('PASS isolated keyboard worker callback visibility and shutdown') ||
             !bd.stdout.includes('PASS DOM ranges input change step coalescing clamp cancellation replacement') ||
+            !bd.stdout.includes('PASS BetterDiscord tooltips enter leave disabled manual placement pixels removal cleanup') ||
             !bd.stdout.includes('PASS BetterDiscord CSS grouped opacity reversal preferences idle timer cleanup') ||
             !bd.stdout.includes('PASS BetterDiscord React Patcher button text pixels state restoration') ||
             !bd.stdout.includes('PASS betterdiscord-react native-click state CSS portal rerender effect-cleanup') ||
