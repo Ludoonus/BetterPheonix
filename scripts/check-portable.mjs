@@ -52,11 +52,38 @@ try {
     const source = await readFile(path.join(project, 'plugins', 'oneko-js', file));
     if (!bundled.equals(source)) throw new Error('Packaged Oneko differs from source: ' + file);
   }
-  const source = path.join(project, 'plugins', 'spotify-controls-js', 'upstream');
-  await execute(path.join(temporary, 'betterphoenix.exe'),
+  const install = source => execute(path.join(temporary, 'betterphoenix.exe'),
     ['--install-plugin', source, '--no-update-check', '--quit-after-ms', '1100'],
     { cwd: base, env: { ...environment, NODE_PATH: '', PATH: path.dirname(tar) }, windowsHide: true, timeout: 15000 });
-  const imported = await readFile(path.join(data, 'plugins', 'vc-SpotifyControls.vencord.js'), 'utf8');
+  await install(path.join(project, 'plugins', 'spotify-controls-js', 'upstream'));
+  const player = path.join(data, 'plugins', 'vc-SpotifyControls.vencord.js');
+  const imported = await readFile(player, 'utf8');
+  const fixtures = path.join(project, 'tests', 'fixtures', 'flux');
+  await install(path.join(fixtures, 'vencord'));
+  await install(path.join(fixtures, 'betterdiscord'));
+  const observer = path.join(data, 'plugins', 'vc-FluxObserver.vencord.js');
+  const listener = path.join(data, 'plugins', 'betterdiscord', 'index.js');
+  const access = text => text.split('*/', 1)[0].match(/^ \* @media (\w+)$/m)?.[1];
+  if (access(imported) !== 'playback' || access(await readFile(observer, 'utf8')) !== 'read')
+    throw Error('The importer must distinguish media events from playback controls.');
+  for (const file of ['plugin.json', 'index.js']) {
+    const original = await readFile(path.join(fixtures, 'betterdiscord', file));
+    if (!(await readFile(path.join(path.dirname(listener), file))).equals(original))
+      throw Error('The portable importer changed the BetterDiscord event fixture.');
+  }
+  if (args.includes('--live-media')) {
+    // The interactive Windows test uses only a muted player owned by this
+    // process. The executable is a build artifact outside the release ZIP.
+    const probe = path.resolve(project, option('--test-dir', 'build/desktop'), 'music-tests.exe');
+    if (await realpath(probe) !== probe || !probe.startsWith(path.join(project, 'build') + path.sep))
+      throw Error('Expected an unlinked Windows media probe in the project build directory.');
+    const live = await execute(probe, ['--live', player, observer, listener],
+      { cwd: temporary, env: environment, windowsHide: true, timeout: 45000, maxBuffer: 65536 });
+    if (!live.stdout.includes('PASS Flux live Windows play pause retirement denied-control both formats') ||
+        !live.stdout.includes('PASS music-live original-component owned-silent-session'))
+      throw Error('Incomplete live media and listener results.');
+    console.log(live.stdout.trim());
+  }
   const sharedHost = (await readFile(path.join(project, 'scripts/vencord-tools/host.min.js'), 'utf8')).replaceAll("\r\n", "\n");
   if (!imported.includes('@betterphoenix-host 1') || imported.includes(sharedHost))
     throw Error('The portable importer must use the shared app runtime.');
@@ -69,7 +96,7 @@ try {
   const after = await readFile(originalPath).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
   if ((original === null) !== (after === null) || (original && !original.equals(after))) throw new Error('Portable first launch changed checkout appearance settings.');
   passed = true;
-  console.log('PASS: portable ZIP extracted by Windows tar, all eleven files verified, Oneko and dependency notices verified, standalone EXE created adjacent data, imported original TSX offline and preserved checkout settings.');
+  console.log('PASS: portable ZIP extracted by Windows tar, all eleven files verified, Oneko and dependency notices verified, standalone EXE created adjacent data, imported original TSX offline, verified read-only event fixtures and preserved checkout settings.');
 } finally {
   if (passed) {
     const physical = await realpath(temporary);

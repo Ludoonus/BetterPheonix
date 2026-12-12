@@ -8,7 +8,7 @@ Use the Windows build from this checkout. A previous release may only offer the 
 
 1. Keep the plugin's source folder together, including its local imports and stylesheets. If you downloaded a repository ZIP, extract it first.
 2. Drop the individual plugin folder onto BetterPhoenix, or choose **Plugins → Add plugin...** and select its **index.ts** or **index.tsx**. JavaScript and JSX entry points are accepted too.
-3. Check the plugin name and access label. **Media controls** means the script can read Windows playback information and send supported playback commands. Choose **Enable** only if you trust the source.
+3. Check the plugin name and access label. **Media information** lets the plugin receive Windows playback updates. **Media controls** also lets it send supported playback commands. Choose **Enable** only if you trust the source.
 4. **Disable** stops the worker. To install a changed source folder, choose **Remove**, then add the folder again. **Undo remove** restores the archived copy with its switch off.
 
 For a first test, use [Oneko's original wrapper](../tests/fixtures/bd-package/ts-fixture/index.ts). Disable the built-in Oneko first to avoid two cats. The app supplies the pinned script and GIF offline. For the player, drop the [SpotifyControls source folder](../plugins/spotify-controls-js/upstream/) or select its `index.tsx`. The player needs a compatible Windows media session and a visible Phoenix account row. [Current limitations](VENCORD_COMPAT.md#placement-in-phoenix) include English account labels and an overlay that can cover the sidebar. SpotifyCrack cannot run because its Webpack patch target is unavailable.
@@ -93,6 +93,17 @@ A `plugin.json` package declares its own relative JavaScript entry. A `manifest.
 | `BdApi.Plugins.isEnabled(idOrFile)` | Check an enabled plugin by ID or an installed script by filename. Also available on `new BdApi(name).Plugins`. |
 | `BdApi.UI.showToast(message)` | A short message in the manager footer. |
 | `BdApi.ContextMenu` | `buildItem`, `buildMenu`, `open` and `close` for plugin-owned elements. Supports text, groups, separators, toggles and radio items. Native Discord menu patching is unavailable. |
+
+## Plugin events
+
+Vencord plugins can declare a `flux` object or import `FluxDispatcher` from `@webpack/common`. BetterDiscord plugins can use `BdApi.Webpack.getByKeys("dispatch", "subscribe")`. Both expose the same dispatcher inside a worker. An event sent by one worker stays there. The host delivers native events separately to each eligible plugin.
+
+The dispatcher supports `subscribe`, `unsubscribe`, `dispatch`, `wait` and `isDispatching`. It takes a snapshot of listeners for each event, runs them in registration order and queues nested dispatches. A handler added during a callback starts receiving subsequent events. Removing a handler leaves the current snapshot intact. The host logs synchronous errors and rejected handler promises and clears subscriptions on shutdown. A worker can register up to 4,096 subscriptions and process up to 1,024 actions and deferred callbacks per dispatch chain.
+
+The native event source currently supplies `SPOTIFY_PLAYER_STATE` from the Windows media provider. Channel, account, stream, message and voice events still need their own native providers. A plugin can register those names, but registering a handler alone cannot make those events arrive.
+
+- The [Vencord example](../tests/fixtures/flux/vencord/index.ts) declares a player-state handler. New imports requesting only that event receive read access. The importer identifies control requests through a literal `vcSpotifyMarker` lookup using `findByProps` or `findByPropsLazy`. Reimport older sources to refresh their access labels.
+- The [BetterDiscord example](../tests/fixtures/flux/betterdiscord/index.js) uses a [JavaScript folder manifest](../tests/fixtures/flux/betterdiscord/plugin.json) with `capabilities: 8` for read-only media access. A standalone `.plugin.js` can dispatch local events and has no media permission.
 
 ## Linked plugins
 

@@ -1,0 +1,9 @@
+{
+  "id": "DispatcherObserver",
+  "name": "Dispatcher observer",
+  "version": "1.0.0",
+  "runtime": "js",
+  "api": 1,
+  "entry": "index.js",
+  "capabilities": 8
+}

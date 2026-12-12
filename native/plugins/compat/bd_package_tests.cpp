@@ -353,6 +353,63 @@ int main(int argc, char** argv) {
         std::puts("PASS source-graph independent local-only duplicate rejection cached-modules");
     }
 
+    if (argc >= 5) {
+        namespace fs = bp::fs;
+        const auto input = fs::path(argv[4]);
+        const auto folder = workspace / L"events";
+        fs::create_directory(folder);
+        bp::PluginHost install(folder);
+        const auto vc = install.installScript(input / L"vencord");
+        const auto bd = install.installScript(input / L"betterdiscord");
+        const auto found = install.scan();
+        if (vc != L"FluxObserver" || bd != L"DispatcherObserver" || found.size() != 2) return 1;
+        for (const auto& plugin : found) {
+            if (!plugin.available || plugin.enabled || plugin.running ||
+                !(plugin.capabilities & BPH_CAP_MEDIA_READ) || (plugin.capabilities & BPH_CAP_MEDIA_CONTROL)) {
+                std::puts("FAIL read-only event access"); return 1;
+            }
+        }
+        bp::compat::JsCompatRuntime a(client, {}, folder / L"plugins/vc-FluxObserver.vencord.js");
+        bp::compat::JsCompatRuntime b(client, {}, folder / L"plugins/betterdiscord/index.js");
+        if (!a.start() || !b.start() || !a.invokeLifecycle("start") || !b.invokeLifecycle("start")) {
+            std::printf("FAIL Flux startup %ls %ls %ls %ls\n", a.error().c_str(), b.error().c_str(),
+                        a.lastError().c_str(), b.lastError().c_str()); return 1;
+        }
+        const auto sequence = a.debugRun(R"JS(
+            emitLocal({type:"THROW_SYNC"});
+            emitLocal({type:"THROW_ASYNC"});
+            emitLocal({type:"LOCAL_TEST",value:7});
+            JSON.stringify(observed);
+        )JS");
+        if (sequence != R"([["FluxObserver",7,true],["follow",8],["wait",false]])" ||
+            b.debugRun("observed.length") != "0") {
+            std::printf("FAIL Flux ordering or isolation %.200s\n",sequence.c_str()); return 1;
+        }
+        a.tick();
+        const auto logged = [&](const std::string& value) {
+            for (const auto& entry : a.pluginLog()) if (entry.find(value) != entry.npos) return true;
+            return false;
+        };
+        if (!logged("THROW_SYNC") || !logged("THROW_ASYNC")) { std::puts("FAIL Flux error reporting"); return 1; }
+        if (b.debugRun("emitLocal({type:'LOCAL_TEST'});emitLocal({eventType:'LOCAL_TEST'});observed.join()") !=
+            "first,second,second,later") { std::puts("FAIL listener mutation"); return 1; }
+        const char* player = "observed.length=0;emitLocal({type:'SPOTIFY_PLAYER_STATE',track:null,isPlaying:false});JSON.stringify(observed)";
+        if (a.debugRun(player) != R"([["FluxObserver",null,false]])" ||
+            b.debugRun(player) != R"([["DispatcherObserver",null,false]])") {
+            std::puts("FAIL duplicate Flux callbacks"); return 1;
+        }
+        a.debugRun("globalThis.failStop=true");
+        if (a.invokeLifecycle("stop") || a.lastError().find(L"stop fixture error") == std::wstring::npos ||
+            !b.invokeLifecycle("stop") || a.debugRun(player) != "[]" || b.debugRun(player) != "[]" ||
+            b.debugRun("emitLocal({type:'LOCAL_TEST'});observed.length") != "0") {
+            std::puts("FAIL cleanup on throwing or normal stop"); return 1;
+        }
+        a.debugRun("globalThis.failStop=false");
+        if (!a.invokeLifecycle("start") || a.debugRun(player) != R"([["FluxObserver",null,false]])" ||
+            !a.invokeLifecycle("stop")) { std::puts("FAIL Flux restart"); return 1; }
+        std::puts("PASS Flux declarations shared lookup order mutation isolation errors cleanup restart read-only media");
+    }
+
     // Dependency order is independent of discovery order. Import a real
     // module graph and exercise the same workers used by the desktop.
     if (argc >= 3) {

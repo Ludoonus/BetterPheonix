@@ -16,7 +16,7 @@ namespace fs = std::filesystem;
 struct Output {
     std::string name;
     std::string script;
-    bool media{};
+    bool media{}, control{};
 };
 
 inline bool entry(const fs::path& file) {
@@ -140,12 +140,13 @@ inline Output compile(fs::path selected) {
     Output package;
     package.name = output.get("name").string();
     package.media = JS_ToBool(ctx, output.get("media").v) == 1;
+    package.control = JS_ToBool(ctx, output.get("control").v) == 1;
     package.script = "/**\n * @name " + package.name + "\n * @source Vencord\n";
     const auto dependencies = output.get("dependencies").string();
     if (!dependencies.empty()) package.script += " * @dependencies " + dependencies + "\n";
     const auto sprite = output.get("sprite").string();
     if (!sprite.empty()) package.script += " * @sprite " + sprite + "\n";
-    if (package.media) package.script += " * @media playback\n";
+    if (package.media) package.script += package.control ? " * @media playback\n" : " * @media read\n";
     package.script += hostMarker;
     package.script += " */\n" + output.get("body").string();
     if (package.script.size() > 8*1024*1024) throw std::runtime_error("Compiled plugin exceeds 8 MiB.");

@@ -24,6 +24,7 @@ globalThis.VencordNative = {
     }
 };
 const modules = [
+    globalThis.BdApi.Webpack.getByKeys("dispatch", "subscribe"),
     { getActiveSocketAndDevice: () => ({ socket: {} }) },
     { vcSpotifyMarker: true, get: unavailable("Player requests"), post: mediaRequest, put: mediaRequest }
 ];

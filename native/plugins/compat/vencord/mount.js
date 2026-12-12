@@ -53,23 +53,15 @@ globalThis.module.exports = {
         const mounts = declaredMounts(plugin);
         if (plugin.patches?.length && !plugin.start && !mounts.size)
             throw new Error("No supported native mount for the requested webpack patches");
-        if (globalThis.BetterPhoenixMedia) {
-            const media = globalThis.BetterPhoenixMedia;
-            media.onChange = state => host.dispatch({
-                type: "SPOTIFY_PLAYER_STATE",
-                track: state.active ? {
-                    id: "", name: state.title, duration: state.duration, isLocal: true,
-                    artists: state.artist ? [{ name: state.artist, id: "" }] : [],
-                    album: { id: "", name: state.album, image: state.cover ?
-                        { url: "betterphoenix:media/cover", width: 80, height: 80 } : null }
-                } : null,
-                device: state.active ? { is_active: true } : null,
-                position: state.position, isPlaying: state.playing, shuffle: state.shuffle,
-                volumePercent: state.volume, actual_repeat: state.repeat
-            });
-            disposers.push(() => { delete media.onChange; });
-        }
+        const handlers = Object.entries(plugin.flux ?? {});
+        for (const [type, handler] of handlers)
+            if (!type || typeof handler !== "function") throw TypeError("Invalid Flux handler for " + type);
         plugin.start?.();
+        for (const [type, handler] of handlers) {
+            const listener = handler.bind(plugin);
+            FluxDispatcher.subscribe(type, listener);
+            disposers.push(() => FluxDispatcher.unsubscribe(type, listener));
+        }
         for (const [slot, { component, prop }] of mounts) {
             const dispose = mount(React.createElement(component, { [prop]: originalSlot }));
             disposers.push(dispose);
@@ -79,11 +71,10 @@ globalThis.module.exports = {
     stop() {
         try {
             host.clearMenus();
-            for (const dispose of disposers.splice(0).reverse()) dispose();
             plugin.stop?.();
         } finally {
-            host.clearStyles();
-            FluxDispatcher.listeners.clear();
+            try { for (const dispose of disposers.splice(0).reverse()) dispose(); }
+            finally { host.clearStyles(); }
         }
     }
 };

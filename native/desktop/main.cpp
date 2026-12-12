@@ -1225,11 +1225,13 @@ private:
             const std::wstring item = plugin.name.empty() ? plugin.id : plugin.name;
             const auto fields = item + L" " + plugin.id + L" " + plugin.author;
             if (filter[0] && FindStringOrdinal(FIND_FROMSTART, fields.c_str(), -1, filter, -1, TRUE) < 0) continue;
-            const auto type = plugin.singleFile && plugin.entryFile.filename().wstring().ends_with(L".vencord.js")
-                ? ((plugin.capabilities & BPH_CAP_MEDIA_CONTROL) ? L"Vencord · media controls" : L"Vencord")
-                : plugin.folderPackage ? L"JS folder" : plugin.runtime == L"js" ? L"JS" : plugin.runtime.empty() && !plugin.available ? L"Folder" : L"Native DLL";
+            const std::wstring type = plugin.singleFile && plugin.entryFile.filename().wstring().ends_with(L".vencord.js")
+                ? L"Vencord" : plugin.folderPackage ? L"JS folder" : plugin.runtime == L"js" ? L"JS" :
+                    plugin.runtime.empty() && !plugin.available ? L"Folder" : L"Native DLL";
+            const auto media = (plugin.capabilities & BPH_CAP_MEDIA_CONTROL) ? L" · media controls" :
+                (plugin.capabilities & BPH_CAP_MEDIA_READ) ? L" · media information" : L"";
             const auto version = plugin.version.empty() ? L"" : L"   v" + plugin.version;
-            const std::wstring line = L"  " + item + version + L"   ·   " + type + L"   ·   " +
+            const std::wstring line = L"  " + item + version + L"   ·   " + type + media + L"   ·   " +
                 (plugin.running ? L"Running" : plugin.status);
             const auto row = SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(line.c_str()));
             if (row < 0) continue;

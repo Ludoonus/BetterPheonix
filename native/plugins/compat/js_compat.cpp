@@ -1027,10 +1027,16 @@ static bool installPluginApi(JSContext* ctx, JSValue& cleanup, JSValue& pluginTr
     }
     let renderer;
     const react = () => renderer ??= loadReact();
+)JS"
+#include "flux.inc"
+R"JS(
     const byKeys = (...keys) => obj => obj != null && keys.every(key => key in obj);
     const webpack = {
         Filters: { byKeys },
-        getModule(filter) { return [react().React, react().ReactDOM].find(m => filter(m)); },
+        getModule(filter) {
+            if (filter(flux.dispatcher)) return flux.dispatcher;
+            return [react().React, react().ReactDOM].find(m => filter(m));
+        },
         getByKeys(...keys) {
             if (typeof keys.at(-1) === "object") keys.pop();
             return webpack.getModule(byKeys(...keys));
@@ -1050,10 +1056,12 @@ static bool installPluginApi(JSContext* ctx, JSValue& cleanup, JSValue& pluginTr
     }
     Api.DOM = dom.scope();
     globalThis.BdApi = window.BdApi = Api;
-    return () => {
+    const dispose = () => {
         try { renderer?.dispose(); }
-        finally { dom.dispose(); }
+        finally { flux.clear(); dom.dispose(); }
     };
+    dispose.media = flux.media;
+    return dispose;
 })
 )JS";
     JSValue factory = JS_Eval(ctx, source, sizeof(source) - 1, "<plugin-api>", JS_EVAL_TYPE_GLOBAL);
@@ -1185,6 +1193,7 @@ void JsCompatRuntime::connectMedia(std::shared_ptr<music::Player> player, bool c
     auto* ctx = i->context;
     auto api = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, api, "request", JS_NewCFunction(ctx, mediaRequest, "request", 2));
+    JS_SetPropertyStr(ctx, api, "onChange", JS_GetPropertyStr(ctx, i->cleanup, "media"));
     JS_SetPropertyStr(ctx, i->global, "BetterPhoenixMedia", api);
 }
 
@@ -2169,9 +2178,18 @@ bool JsCompatRuntime::invokeLifecycle(const char* which) {
     if (!JS_IsFunction(i->context, fn)) { JS_FreeValue(i->context, fn); return false; }
     JSValue returned = JS_Call(i->context, fn, i->lifecycle, 0, nullptr);
     JS_FreeValue(i->context, fn);
-    if (!JS_IsException(returned) && !strcmp(which, "stop") && JS_IsFunction(i->context,i->cleanup)) {
-        JS_FreeValue(i->context,returned);
-        returned = JS_Call(i->context,i->cleanup,JS_UNDEFINED,0,nullptr);
+    const bool failed = JS_IsException(returned);
+    const bool stopping = !strcmp(which, "stop");
+    if ((stopping || failed) && !i->interrupted && JS_IsFunction(i->context, i->cleanup)) {
+        // A throwing stop must not retain subscriptions or hide its own error.
+        JSValue original = failed ? JS_GetException(i->context) : JS_UNDEFINED;
+        JS_FreeValue(i->context, returned);
+        returned = JS_Call(i->context, i->cleanup, JS_UNDEFINED, 0, nullptr);
+        if (failed) {
+            if (JS_IsException(returned)) JS_FreeValue(i->context, JS_GetException(i->context));
+            JS_FreeValue(i->context, returned);
+            returned = JS_Throw(i->context, original);
+        }
     }
     if (JS_IsException(returned)) {
         JSValue exception = JS_GetException(i->context);

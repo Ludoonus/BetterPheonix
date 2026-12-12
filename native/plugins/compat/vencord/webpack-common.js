@@ -2,18 +2,7 @@
 import * as React from "react";
 export { React };
 export const { useEffect, useState } = React;
-export const FluxDispatcher = {
-    listeners: new Map(),
-    subscribe(type, fn) {
-        if (!this.listeners.has(type)) this.listeners.set(type, new Set());
-        this.listeners.get(type).add(fn);
-    },
-    unsubscribe(type, fn) { this.listeners.get(type)?.delete(fn); },
-    dispatch(event) {
-        const listeners = this.listeners.get(event.type ?? event.eventType);
-        if (listeners) for (const fn of [...listeners]) fn(event);
-    }
-};
+export const FluxDispatcher = globalThis.BdApi.Webpack.getByKeys("dispatch", "subscribe");
 
 export const Flux = {
     Store: class {

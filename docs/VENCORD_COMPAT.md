@@ -27,7 +27,7 @@ The [mount adapter](../native/plugins/compat/vencord/mount.js) recognizes one Di
 
 Accessing `BdApi.React` or `BdApi.ReactDOM` starts the [shared renderer](../native/plugins/compat/vencord/betterdiscord.js) in that plugin's worker. The [native test](../native/plugins/compat/bd_package_tests.cpp) mounts a counter, sends a Windows click and checks the new state, CSS pixels, portal, rerender and effect cleanup. It also checks that stopping the plugin releases forgotten roots and styles. This is a test component. Third-party React plugins still need individual checks.
 
-The [plugin tree](../native/plugins/compat/addon_dom.inc) supports basic elements, class lists, simple tag, ID and class queries, child moves and scoped styles. It contains only the plugin's nodes. `Webpack.getModule` and `getByKeys` can resolve React and ReactDOM. Discord's private modules and document are unavailable.
+The [plugin tree](../native/plugins/compat/addon_dom.inc) supports basic elements, class lists, simple tag, ID and class queries, child moves and scoped styles. It contains only the plugin's nodes. `Webpack.getModule` and `getByKeys` can resolve the [Flux dispatcher](LOCAL_PLUGINS.md#plugin-events), React and ReactDOM. Looking up the dispatcher by its keys alone does not load the BetterDiscord React renderer. Discord's private modules and document are unavailable.
 
 ### Quick CSS on plugin panels
 
@@ -82,6 +82,7 @@ node scripts/build-native.mjs --desktop --test --out-dir build/native/verify-dis
 
 Must exit 0 with:
 
+- The package test imports both [event observers](../tests/fixtures/flux/). It checks ordered delivery, nested dispatch, listener mutation, worker isolation, error handling, cleanup, restart and read-only access.
 - The desktop controls test starts two worker processes, forces one test worker to exit and checks recovery and persistence after a manager restart.
 - `isolated-plugin-surface` verifies two concurrent fake-window runtimes, exact pixels, sequence numbers, stale-output rejection and cleanup.
 - `plugin-pixel-readback-warp` checks atlas clipping, BGRA ordering, state restoration and channel retirement. The hardware test is recorded separately when a GPU is available.
@@ -116,6 +117,18 @@ $bundle = (Resolve-Path plugins/spotify-controls-js/bundle/spotify-controls-js-b
 ```
 
 The live probe publishes its own silent Windows media session and checks metadata, cover pixels, pause, seek, play and cleanup. It sends Windows mouse messages through native hit testing on an isolated test window. The 120-second fixture must pause, seek to 30 seconds, drag to 90 seconds and resume. The test reads positions from the Windows player. It also reports the median, p95, p99 and maximum for 100 alternating timeline hover and leave events. Timing starts at window message dispatch and stops when Windows accepts the new layer. Measuring physical input and display latency requires a separate trace. These checks do not exercise a Spotify account. The portable app excludes the two development bundles.
+
+### Check event delivery from the portable ZIP
+
+Run the following in an interactive Windows session with media playback available.
+
+```powershell
+npm run build:desktop
+npm run package:desktop
+npm run package:check -- --live-media
+```
+
+The ordinary package check imports the original player and both observer fixtures with the extracted manager. It checks the media access headers and the BetterDiscord file contents. The optional live step runs those installed files in separate QuickJS contexts in the native test executable. The original player controls a muted Windows test session. Both observers receive playback and retirement events, and their pause requests must fail. The test uses no Discord account or real Spotify device.
 
 ### Placement in Phoenix
 

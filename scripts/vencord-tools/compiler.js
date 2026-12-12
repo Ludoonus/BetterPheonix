@@ -28,8 +28,7 @@ function local(from, request) {
 
 // Read only the exported definition. The pinned Sucrase parser labels
 // object keys with their owning brace, even inside TSX, strings and comments.
-function definition(source, file) {
-    const { tokens } = parseSyntax(source, false, false, false);
+function definition(source, file, tokens) {
     const text = i => tokens[i] ? source.slice(tokens[i].start, tokens[i].end) : "";
     const calls = [];
     for (let i = 0; i < tokens.length; ++i)
@@ -79,7 +78,7 @@ function definition(source, file) {
 globalThis.compilePlugin = function(entry) {
     const sources = new Map();
     const modules = new Map();
-    let metadata, media = false;
+    let metadata, media = false, control = false;
     function resolve(from, specifier) {
         if (allowed.has(specifier)) return specifier;
         const managed = specifier.endsWith(".css?managed");
@@ -113,8 +112,19 @@ globalThis.compilePlugin = function(entry) {
                     item.deps[ref.n] = resolve(file, ref.n);
                 }
                 item.code = transform(esm, { transforms: ["imports"], disableESTransforms: true, filePath: file }).code;
-                if (file === entry) metadata = definition(esm, file);
-                if (/\b(?:SPOTIFY_PLAYER_STATE|vcSpotifyMarker|getActiveSocketAndDevice)\b/.test(esm)) media = true;
+                if (file === entry || /\b(?:SPOTIFY_PLAYER_STATE|vcSpotifyMarker)\b/.test(esm)) {
+                    const { tokens } = parseSyntax(esm, false, false, false);
+                    if (file === entry) metadata = definition(esm, file, tokens);
+                    const token = i => tokens[i] ? esm.slice(tokens[i].start, tokens[i].end) : "";
+                    for (let i = 0; i < tokens.length; ++i) {
+                        const key = token(i);
+                        if (/^(?:SPOTIFY_PLAYER_STATE|["']SPOTIFY_PLAYER_STATE["'])$/.test(key)) media = true;
+                        if (/^["']vcSpotifyMarker["']$/.test(key) && token(i-1) === "(" &&
+                            ["findByProps", "findByPropsLazy"].includes(token(i-2))) {
+                            media = control = true;
+                        }
+                    }
+                }
             }
             return key;
         }
@@ -128,5 +138,5 @@ globalThis.compilePlugin = function(entry) {
     // Each request must match an immutable cached URL. Never execute a
     // network response or copy unrelated files from the source directory.
     const assets = BP_RESOURCES.filter(resource => [...sources.values()].some(s => s.includes(resource.url)));
-    return { ...metadata, media, sprite: assets.find(a => a.sprite)?.sprite ?? "", body };
+    return { ...metadata, media, control, sprite: assets.find(a => a.sprite)?.sprite ?? "", body };
 };

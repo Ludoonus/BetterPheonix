@@ -14,6 +14,8 @@
 #include <chrono>
 #include <cstdio>
 #include <stdexcept>
+#include <memory>
+#include <vector>
 
 namespace {
 using namespace bp::music;
@@ -109,7 +111,7 @@ void hoverSamples(bp::compat::JsCompatRuntime& runtime, HWND window) {
         times[49],times[94],times[98],times.back());
 }
 
-void live(const std::filesystem::path& bundle) {
+void live(const std::filesystem::path& bundle, const std::vector<std::filesystem::path>& observerFiles) {
     using namespace Media::Playback;
     using Playback = MediaPlaybackState;
     const auto id = L"BetterPhoenix.Test.Playback." + std::to_wstring(GetCurrentProcessId());
@@ -156,10 +158,27 @@ void live(const std::filesystem::path& bundle) {
     check(runtime.start() && runtime.hasLifecycle(), "Loading the original plugin");
     runtime.connectMedia(service, true);
     check(runtime.invokeLifecycle("start"), "Starting the original component");
+    // Optional real, read-only addon observers. Use the same test-owned
+    // Windows session as the original component, with independent JS realms.
+    std::vector<std::unique_ptr<bp::compat::JsCompatRuntime>> observers;
+    for (const auto& entry : observerFiles) {
+        auto listener = std::make_unique<bp::compat::JsCompatRuntime>(window, std::filesystem::path{}, entry);
+        check(listener->start() && listener->hasLifecycle(), "Loading event observer");
+        listener->connectMedia(service, false);
+        check(listener->invokeLifecycle("start"), "Starting event observer");
+        observers.push_back(std::move(listener));
+    }
+    const auto observe = [&](const char* condition) {
+        for (const auto& listener : observers) {
+            listener->tick();
+            check(listener->debugRun(condition) == "true", "Playback event missing from observer");
+        }
+    };
     fixture.Play();
     auto actual = fixture.PlaybackSession();
     until([&]{ const auto s = provider.state(); return s.source == id && !s.pending && s.playing &&
         s.supports(Action::pause) && s.title == L"BetterPhoenix silent test" && s.artist == L"Local fixture"; }, "Missing test session or metadata");
+    observe("observed.at(-1)?.[1] === 'BetterPhoenix silent test' && observed.at(-1)[2] === true && !BetterPhoenixMedia.request('pause',0)");
     const auto playing = provider.state();
     check(playing.cover && (playing.cover->pixels[0] & 0xFFFFFF) == 0xf2571f, "Missing or incorrect cover");
     check(!provider.request(playing, Action::seek, -1), "Negative seek");
@@ -194,6 +213,8 @@ void live(const std::filesystem::path& bundle) {
     std::puts("PASS original album menu, artwork pixels and dismissal");
     check(bp::test::clickPanel(runtime, window, 160, 127), "Pause hit test");
     until([&]{ return actual.PlaybackState() == Playback::Paused && provider.state().supports(Action::play); }, "Pause readback");
+    until([&]{return !provider.state().playing && !provider.state().pending;}, "Waiting for pause event");
+    observe("observed.at(-1)?.[1] === 'BetterPhoenix silent test' && observed.at(-1)[2] === false");
     check(!provider.request(playing, Action::pause), "Stale action");
     runtime.tick();
     check(bp::test::clickPanel(runtime, window, 86, 80), "Native seek bar at 25 percent");
@@ -223,6 +244,9 @@ void live(const std::filesystem::path& bundle) {
     runtime.tick();
     check(runtime.debugRun("nodes().every(n => n.id !== 'vc-spotify-player')") == "true", "Original player remained after retirement");
     check(!bp::test::panelFor(window), "Retired player still visible");
+    observe("observed.at(-1)?.[1] === null");
+    for (const auto& listener : observers) check(listener->invokeLifecycle("stop"), "Observer stop");
+    if (observers.size() == 2) std::puts("PASS Flux live Windows play pause retirement denied-control both formats");
     check(runtime.invokeLifecycle("stop"), "Original plugin cleanup");
     check(runtime.debugRun("document.body.childNodes.length === 0 && document.head.childNodes.length === 0") == "true", "Leaked nodes or styles");
     std::puts("PASS music-live original-component owned-silent-session metadata cover pause seek play retirement cleanup pixels native-input");
@@ -232,7 +256,8 @@ void live(const std::filesystem::path& bundle) {
 int wmain(int argc, wchar_t** argv) {
     try {
         offline();
-        if (argc == 3 && std::wstring(argv[1]) == L"--live") live(argv[2]);
+        if (argc == 3 && std::wstring(argv[1]) == L"--live") live(argv[2], {});
+        else if (argc == 5 && std::wstring(argv[1]) == L"--live") live(argv[2], {argv[3], argv[4]});
         else if (argc != 1) return 2;
         return 0;
     } catch (const winrt::hresult_error& e) {

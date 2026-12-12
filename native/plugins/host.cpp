@@ -110,8 +110,11 @@ PluginInfo scriptInfo(const fs::path& file) {
             first = comma + 1;
         }
     }
-    if (vencord::generated(file) && field("@media ") == L"playback")
-        info.capabilities |= BPH_CAP_MEDIA_READ | BPH_CAP_MEDIA_CONTROL;
+    if (vencord::generated(file)) {
+        const auto media = field("@media ");
+        if (media == L"playback" || media == L"read") info.capabilities |= BPH_CAP_MEDIA_READ;
+        if (media == L"playback") info.capabilities |= BPH_CAP_MEDIA_CONTROL;
+    }
     if (info.id.empty() || info.id.size() > 128) {
         info.status = L"Missing or invalid @name";
         return info;
@@ -739,7 +742,8 @@ std::wstring PluginHost::installScript(const fs::path& source, bool undoRemoval)
         compiled = vencord::compile(source);
         candidate.runtime = L"js";
         candidate.capabilities = BPH_CAP_OVERLAY | BPH_CAP_SETTINGS;
-        if (compiled.media) candidate.capabilities |= BPH_CAP_MEDIA_READ | BPH_CAP_MEDIA_CONTROL;
+        if (compiled.media) candidate.capabilities |= BPH_CAP_MEDIA_READ;
+        if (compiled.control) candidate.capabilities |= BPH_CAP_MEDIA_CONTROL;
         candidate.id = narrowToWide(compiled.name);
         filename = L"vc-" + candidate.id + L".vencord.js";
     } else {
