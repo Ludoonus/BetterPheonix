@@ -18,7 +18,7 @@
   <p><a href="docs/GETTING_STARTED.md"><strong>Get started</strong></a> · <a href="docs/COMPATIBILITY.md">Current support</a> · <a href="CONTRIBUTING.md">Contributing</a></p>
 </div>
 
-BetterPhoenix is a native Windows desktop companion for customizing Discord Phoenix. Its compact appearance manager uses Windows controls, file dialogs and image decoding. The executable runs independently of Node.js, browsers and a local server.
+BetterPhoenix aims to run original Vencord and BetterDiscord plugins and themes on native Windows Discord Phoenix, preserving their appearance and behavior. [Compatibility requirements](PLAN.md#what-counts-as-compatible) describe how we verify each addon. Its compact appearance manager uses Windows controls, file dialogs and image decoding. The executable runs independently of Node.js, browsers and a local server.
 
 The current Windows source includes a Quick CSS palette editor and a QuickJS plugin host. Turn on the bundled Oneko or try the [WelcomeBack plugin](examples/WelcomeBack.plugin.js) with **Plugins → Add plugin...**. SpotifyControls and SpotifyCrack are still prototypes. See the [priority specifications](docs/research/PRIORITY_PLUGINS.md).
 

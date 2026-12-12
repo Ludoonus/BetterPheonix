@@ -267,6 +267,9 @@ async function build(config) {
       const jsCompatObject = path.join(obj, 'js-compat.obj');
       await run('compile-js-compat', cl, [...desktopCommon, '/I' + path.join(project, 'vendor', 'quickjs-ng'), '/c', '/Fo' + jsCompatObject, path.join(project, 'native', 'plugins', 'compat', 'js_compat.cpp')]);
       desktopObjects.push(jsCompatObject);
+      const musicObject = path.join(obj, 'music.obj');
+      await run('compile-music', cl, [...desktopCommon, '/c', '/Fo' + musicObject, path.join(project, 'native', 'plugins', 'music.cpp')]);
+      desktopObjects.push(musicObject);
       // Published Windows assembly identity; this is platform linkage metadata.
       // https://learn.microsoft.com/en-us/windows/win32/controls/cookbook-overview
       const commonControlsAssemblyIdentity = '6595b64144ccf1df';
@@ -291,10 +294,11 @@ async function build(config) {
       await run('compile-builtin-resources', path.join(sdkBin, 'rc.exe'), ['/nologo', '/fo', resourceObject, resourceScript]);
       await run('link-desktop', path.join(msvc.bin, 'link.exe'), ['/nologo', '/MACHINE:X64', '/SUBSYSTEM:WINDOWS', '/DYNAMICBASE', '/NXCOMPAT', '/MANIFEST:EMBED', commonControlsDependency, '/OUT:' + path.join(stageDist, 'betterphoenix.exe'), ...desktopObjects, resourceObject, ...desktopLibs]);
       if (config.test) {
+        await run('verify-vencord-fixtures', process.execPath, [path.join(project, 'scripts', 'verify-vencord-fixtures.mjs')]);
         const domObject = path.join(obj, 'plugin-surface.obj');
         await run('compile-plugin-surface', cl, [...desktopCommon, '/I' + path.join(project, 'vendor', 'quickjs-ng'), '/I' + path.join(project, 'native', 'plugins', 'compat'), '/c', '/Fo' + domObject, path.join(project, 'native', 'probe', 'dom_paint_live.cpp')]);
         const domExe = path.join(temp, 'plugin-surface.exe');
-        await run('link-plugin-surface', cl, [domObject, jsCompatObject, quickJsObject, '/Fe' + domExe, '/link', '/SUBSYSTEM:CONSOLE', ...desktopLibs]);
+        await run('link-plugin-surface', cl, [domObject, jsCompatObject, quickJsObject, musicObject, '/Fe' + domExe, '/link', '/SUBSYSTEM:CONSOLE', ...desktopLibs]);
         const fixture = path.join(project, 'tests', 'fixtures', 'plugin-surface.js');
         const sprite = path.join(project, 'plugins', 'oneko', 'assets', 'oneko.gif');
         const roots = [0, 1].map(() => path.join(temp, 'bp-probe-' + randomUUID()));
@@ -321,11 +325,6 @@ async function build(config) {
       const pluginDir = await safeDirectory(stage, path.join(stageDist, 'plugins', 'oneko'));
       await run('compile-plugin-oneko', cl, [...desktopCommon, '/LD', '/Fo' + path.join(obj, 'plugin-oneko.obj'), path.join(project, 'plugins', 'oneko', 'oneko.cpp'), '/Fe' + path.join(pluginDir, 'oneko.dll'), 'user32.lib', 'gdi32.lib', 'gdiplus.lib']);
       await fs.copyFile(path.join(project, 'plugins', 'oneko', 'plugin.json'), path.join(pluginDir, 'plugin.json'));
-      // SC-B increment: native Spotify panel (window-title metadata +
-      // media-key transport; no seek/volume claimed -- see SC_A_FINDINGS).
-      const panelDir = await safeDirectory(stage, path.join(stageDist, 'plugins', 'spotify-panel'));
-      await run('compile-plugin-spotify-panel', cl, [...desktopCommon, '/LD', '/Fo' + path.join(obj, 'plugin-spotify-panel.obj'), path.join(project, 'plugins', 'spotify-panel', 'spotify_panel.cpp'), '/Fe' + path.join(panelDir, 'spotify-panel.dll'), 'user32.lib', 'gdi32.lib']);
-      await fs.copyFile(path.join(project, 'plugins', 'spotify-panel', 'plugin.json'), path.join(panelDir, 'plugin.json'));
       // Packaging check: the pinned original sprite must ship byte-identical.
       const crypto = await import('node:crypto');
       const pinnedSprite = path.join(project, 'plugins', 'oneko', 'assets', 'oneko.gif');
@@ -359,7 +358,7 @@ async function build(config) {
         // Live adapter gate: ORIGINAL oneko.js through the shared JS runtime
         // via the real PluginHost, with start/stop/cleanup and overhead metrics.
         const liveTests = path.join(stage, 'oneko-js-live-tests.exe');
-        await run('compile-oneko-js-live-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'oneko-js-live-tests.obj'), path.join(project, 'native', 'plugins', 'compat', 'oneko_js_live_tests.cpp'), '/Fe' + liveTests, ...desktopObjects.slice(4, 7), ...desktopLibs]);
+        await run('compile-oneko-js-live-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'oneko-js-live-tests.obj'), path.join(project, 'native', 'plugins', 'compat', 'oneko_js_live_tests.cpp'), '/Fe' + liveTests, ...desktopObjects.slice(4), ...desktopLibs]);
         const liveWorkspace = await safeDirectory(stage, path.join(stage, 'oneko-js-live-workspace', 'plugins', 'oneko-js'));
         for (const rel of ['plugin.json', 'assets/oneko-original.js', 'assets/oneko.gif']) {
           const target = path.join(liveWorkspace, rel); await safeFile(stage, target);
@@ -378,8 +377,15 @@ async function build(config) {
         // Live gate for the ORIGINAL Vencord spotifyControls bundle: the
         // unmodified bundle evaluates in the shared JS runtime through the
         // real PluginHost (no browser surface), with start/stop/cleanup.
+        const musicTests = path.join(stage, 'music-tests.exe');
+        await run('compile-music-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'music-tests.obj'), path.join(project, 'native', 'probe', 'music_tests.cpp'), musicObject, jsCompatObject, quickJsObject, '/Fe' + musicTests, ...desktopLibs]);
+        const music = await run('test-music-selection', musicTests, [], [0], 15000);
+        if (!music.stdout.includes('PASS music-selection')) throw new Error('Missing media selection test result.');
+        receipt.checks.push({ name: 'music-selection', passed: true, metrics: music.stdout.trim() });
+        await safeFile(output, path.join(output, 'music-tests.exe'));
+        await fs.copyFile(musicTests, path.join(output, 'music-tests.exe'));
         const spotifyLiveTests = path.join(stage, 'spotify-js-live-tests.exe');
-        await run('compile-spotify-js-live-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'spotify-js-live-tests.obj'), path.join(project, 'native', 'plugins', 'compat', 'spotify_js_live_tests.cpp'), '/Fe' + spotifyLiveTests, ...desktopObjects.slice(4, 7), ...desktopLibs]);
+        await run('compile-spotify-js-live-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'spotify-js-live-tests.obj'), path.join(project, 'native', 'plugins', 'compat', 'spotify_js_live_tests.cpp'), '/Fe' + spotifyLiveTests, ...desktopObjects.slice(4), ...desktopLibs]);
         const spotifyLiveWorkspace = await safeDirectory(stage, path.join(stage, 'spotify-js-live-workspace', 'plugins', 'spotify-controls-js'));
         for (const rel of ['plugin.json', 'bundle/spotify-controls-js-bundle.js']) {
           const target = path.join(spotifyLiveWorkspace, rel); await safeFile(stage, target);
@@ -387,11 +393,9 @@ async function build(config) {
           await fs.copyFile(path.join(project, 'plugins', 'spotify-controls-js', rel), target);
         }
         const spotifyLive = await run('test-spotify-js-live-adapter', spotifyLiveTests, [path.join(stage, 'spotify-js-live-workspace')], [0], 60000);
-        if (!spotifyLive.stdout.includes('PASS')) throw new Error('Spotify JS live adapter did not report PASS; inspect the retained log.');
+        if (!spotifyLive.stdout.includes('PASS spotify-js-live original-tree css svg events retirement')) throw new Error('Spotify JS live adapter did not report PASS; inspect the retained log.');
         receipt.checks.push({ name: 'spotify-js-live-adapter', passed: true, metrics: spotifyLive.stdout.trim() });
-        // Same live gate for the ORIGINAL SpotifyCrack bundle (webpack-patch
-        // plugin: starts/ticks/stops clean; patch application is reported,
-        // never faked).
+        // A patch-only package must report that the requested Webpack target is unavailable.
         const crackWorkspace = await safeDirectory(stage, path.join(stage, 'spotify-crack-live-workspace', 'plugins', 'spotify-crack-js'));
         for (const rel of ['plugin.json', 'bundle/spotify-crack-js-bundle.js']) {
           const target = path.join(crackWorkspace, rel); await safeFile(stage, target);
@@ -399,13 +403,13 @@ async function build(config) {
           await fs.copyFile(path.join(project, 'plugins', 'spotify-crack-js', rel), target);
         }
         const crackLive = await run('test-spotify-crack-js-live-adapter', spotifyLiveTests, [path.join(stage, 'spotify-crack-live-workspace'), 'spotify-crack-js'], [0], 60000);
-        if (!crackLive.stdout.includes('PASS')) throw new Error('SpotifyCrack JS live adapter did not report PASS; inspect the retained log.');
-        receipt.checks.push({ name: 'spotify-crack-js-live-adapter', passed: true, metrics: crackLive.stdout.trim() });
+        if (!crackLive.stdout.includes('PASS unsupported-webpack-patches')) throw new Error('SpotifyCrack JS live adapter did not report PASS; inspect the retained log.');
+        receipt.checks.push({ name: 'spotify-crack-unsupported', passed: true, metrics: crackLive.stdout.trim() });
         // Shared BD/Vencord package gate: generic discovery of
         // manifest.json + index.js packages, shared console/timer/storage
         // contracts, actionable rejection of BdApi and TypeScript sources.
         const bdTests = path.join(stage, 'bd-package-tests.exe');
-        await run('compile-bd-package-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'bd-package-tests.obj'), path.join(project, 'native', 'plugins', 'compat', 'bd_package_tests.cpp'), '/Fe' + bdTests, ...desktopObjects.slice(4, 7), ...desktopLibs]);
+        await run('compile-bd-package-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'bd-package-tests.obj'), path.join(project, 'native', 'plugins', 'compat', 'bd_package_tests.cpp'), '/Fe' + bdTests, ...desktopObjects.slice(4), ...desktopLibs]);
         const bdWorkspace = await safeDirectory(stage, path.join(stage, 'bd-package-workspace', 'plugins'));
         await fs.cp(path.join(project, 'tests', 'fixtures', 'bd-package'), bdWorkspace, { recursive: true });
         await fs.cp(path.join(project, 'examples', 'local-clock'), path.join(bdWorkspace, 'local-clock'), { recursive: true });
@@ -580,13 +584,6 @@ async function build(config) {
         receipt.artifacts.push({ name: path.join('plugins', 'oneko', name), bytes: (await fs.stat(target)).size, sha256: await hash(target) });
       }
       const onekoJsSource = path.join(stageDist, 'plugins', 'oneko-js');
-      const panelSource = path.join(stageDist, 'plugins', 'spotify-panel');
-      const panelTarget = await safeDirectory(output, path.join(dist, 'plugins', 'spotify-panel'));
-      for (const name of ['plugin.json', 'spotify-panel.dll']) {
-        const target = path.join(panelTarget, name); await safeFile(output, target);
-        await fs.copyFile(path.join(panelSource, name), target);
-        receipt.artifacts.push({ name: path.join('plugins', 'spotify-panel', name), bytes: (await fs.stat(target)).size, sha256: await hash(target) });
-      }
       const onekoJsTarget = await safeDirectory(output, path.join(dist, 'plugins', 'oneko-js'));
       const onekoJsAssetsTarget = await safeDirectory(output, path.join(onekoJsTarget, 'assets'));
       for (const rel of ['plugin.json', 'assets/oneko-original.js', 'assets/oneko.gif', 'assets/oneko-LICENSE.txt']) {

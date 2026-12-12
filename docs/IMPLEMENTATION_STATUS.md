@@ -1,6 +1,6 @@
 # Windows implementation status
 
-The goal is a lightweight Windows companion for native Discord Phoenix. Track functional ports separately from original files that work unchanged. The [plan](../PLAN.md) defines the milestones. The [Vencord inventory](COMPATIBILITY_BACKLOG.csv) and [BetterDiscord inventory](BETTERDISCORD_BACKLOG.csv) are worklists.
+The goal is plug-and-play support for original BetterDiscord and Vencord addons on native Phoenix. Only unchanged addons that meet the [compatibility requirements](../PLAN.md#what-counts-as-compatible) count as supported. The [plan](../PLAN.md) defines the milestones. The [Vencord inventory](COMPATIBILITY_BACKLOG.csv) and [BetterDiscord inventory](BETTERDISCORD_BACKLOG.csv) are worklists.
 
 ## What works in the current checkout
 
@@ -31,6 +31,12 @@ The background sampler counted visible client pixels at 11-pixel intervals. The 
 Oneko uses a passive Windows layer that follows the active client. Coverage includes the original JS engine and GIF. The Vencord TypeScript wrapper and arbitrary Discord UI slots remain unverified. The host test also covers hiding, resuming and ten enable/disable cycles. Mixed-DPI transitions, sustained animation cost and input latency remain unmeasured.
 
 The first file-based clock test required a manual redraw to appear and left 52 sampled background pixels after disable. The new manager displays passive JS panels directly. The test above needed no manual redraw.
+
+## Original plugin evidence
+
+- On Phoenix 2.0.101321 at 96 DPI, a portable session showed Oneko at two positions near the window controls and Friends. Both frames belonged to the same JS worker. The installed engine and GIF matched the repo files byte for byte. The full Vencord wrapper remains unverified.
+- [SpotifyControls checks](VENCORD_COMPAT.md#reproduce-the-development-fixtures) run the six unchanged upstream files through the shared React renderer in QuickJS. The component emitted five SVG buttons and switched between Play and Pause. The separate Windows probe verified media actions with an owned silent player. Neither test checks final pixels in Phoenix.
+- SpotifyCrack is unsupported. Its Webpack patches have no corresponding target in this host.
 
 ## Preliminary idle comparison
 
@@ -86,5 +92,5 @@ The [local plugin example](LOCAL_PLUGINS.md) exercises a real package through th
 1. Repeat the palette and two-color wallpaper checks across more Phoenix builds. Measure the rail, sidebar and chat separately after scrolling, resizing, restarting and changing scale. Keep the visible check independent of the status file.
 2. Verify a selectable, keyboard-accessible native control and a selected-row-only style with a same-colored negative control. Geometry or color alone cannot establish a semantic role.
 3. Measure unmodified versus modified Phoenix under identical workloads. Record CPU, private memory, frame latency, input latency, idle wakeups and disk writes. Recheck frame traffic for each new plugin type.
-4. Measure long-running JS workers and test recovery after storage failures. Native DLLs remain in process. Check Oneko across displays with different scale factors. Spotify fixtures currently exercise startup only. Implement and test actual supported media actions before advertising them.
+4. Measure long-running JS workers and test recovery after storage failures. Native DLLs remain in process. Check Oneko across displays with different scale factors. Verify the original SpotifyControls layout, placement, pointer input and real provider behavior against the reference.
 5. Exercise clean setup, updates, rollback and recovery on a separate Windows profile. Publish a signed-off preview only after the applicable release checks pass.

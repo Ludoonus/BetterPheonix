@@ -1,6 +1,6 @@
 # Vencord / BetterDiscord Plugin Compatibility (QuickJS runtime)
 
-The [local plugin guide](LOCAL_PLUGINS.md) documents the current QuickJS subset. Track original-file compatibility separately from equivalent behavior provided by a native port. An original script passing a fixture cannot prove that its UI or actions work in Phoenix.
+The [local plugin guide](LOCAL_PLUGINS.md) documents the current QuickJS subset. Verify the original entry point, UI, styles and event paths against the [compatibility requirements](../PLAN.md#what-counts-as-compatible). Native replacements receive no credit. An original script passing a fixture cannot prove that its UI or actions work in Phoenix.
 
 ## Verification gates
 
@@ -13,13 +13,35 @@ Must exit 0 with:
 - The desktop controls test starts two worker processes, forces one test worker to exit and checks recovery and persistence after a manager restart.
 - `isolated-plugin-surface` verifies two concurrent fake-window runtimes, exact pixels, sequence numbers, stale-output rejection and cleanup.
 - `plugin-pixel-readback-warp` checks atlas clipping, BGRA ordering, state restoration and channel retirement. The hardware test is recorded separately when a GPU is available.
-- `test-spotify-js-live-adapter` → `PASS spotify-js-live` (the real
-  `spotify-controls-js` React 19 bundle boots, mounts, and stops cleanly)
-- `test-spotify-crack-js-live-adapter` → PASS
+- `verify-vencord-fixtures` compares each bundle's recorded source hashes with the complete adjacent upstream folder. This detects stale inputs. Rebuild and compare the generated files to check the bundle itself.
+- `test-spotify-js-live-adapter` exercises the original SpotifyControls React component, imported CSS, SVG buttons, state changes, actions and teardown in QuickJS. The test injects events into the tree.
+- `test-spotify-crack-js-live-adapter` must report `PASS unsupported-webpack-patches`. This checks that the host rejects the package and gives it no compatibility credit.
 
-Plus the repo gates: `npm run check`, `npm run docs:check`, `npm test`.
+Run `npm run check`, `npm run docs:check` and `npm test` as well.
 
-The Spotify fixtures exercise startup and shutdown. They do not verify media actions.
+### Reproduce the development fixtures
+
+From the repo root in PowerShell, use a separate local directory for the build dependencies.
+
+```powershell
+$tools = Join-Path $PWD ".local/vencord-build"
+npm install --prefix $tools --ignore-scripts --no-audit --no-fund --no-save react@19.2.0 react-reconciler@0.33.0 scheduler@0.27.0 esbuild@0.25.11
+node scripts/build-vencord-bundle.mjs --esbuild-root $tools --plugin spotify-controls-js
+node scripts/build-vencord-bundle.mjs --esbuild-root $tools --plugin spotify-crack-js
+node scripts/verify-vencord-fixtures.mjs
+git diff --exit-code -- plugins/spotify-controls-js/bundle plugins/spotify-crack-js/bundle
+```
+
+For a different source directory, use `--source <directory> --out <file.js>`. The bundler resolves a limited set of Vencord imports from `native/plugins/compat/vencord`. New imports may require shared host support. This developer workflow still requires a build step.
+
+After the native test build above, run the following in an interactive Windows session with media controls available.
+
+```powershell
+$bundle = (Resolve-Path plugins/spotify-controls-js/bundle/spotify-controls-js-bundle.js).Path
+./build/native/verify-dist2/music-tests.exe --live $bundle
+```
+
+The live probe publishes its own silent Windows media session and checks metadata, cover art, pause, seek, play and cleanup. It calls the original component handlers programmatically. The account row is a test mount. Layout, CSS paint, pointer input, visual parity and a live Spotify session still need separate verification. The portable app excludes these two development bundles.
 
 ## QuickJS reference-counting rules (the bug that bit us)
 

@@ -1,9 +1,11 @@
 // Bundles unmodified upstream Vencord plugin sources with the shared
-// environment shim into a single CJS file the native QuickJS runtime loads.
+// host modules into a single IIFE the native QuickJS runtime loads.
 //
-// Dev-time only: esbuild, react and react-dom resolve from a dev scratch
+// Dev-time only: esbuild, react and react-reconciler resolve from a dev scratch
 // install (path via --esbuild-root or $VENCORD_ESBUILD_ROOT). Nothing npm is
 // shipped in the distribution; the bundle output is checked in.
+import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,7 +25,11 @@ const { build } = createRequire(path.join(esbuildRoot, "noop.js"))("esbuild");
 
 // Which plugin package to bundle; defaults to spotify-controls-js.
 const pluginId = read("--plugin", "spotify-controls-js");
-const shim = path.join(project, "plugins", pluginId, "shim");
+if (!/^[a-z0-9][a-z0-9-]*$/.test(pluginId)) throw new Error("Invalid package id");
+if (args.includes("--source") && !args.includes("--out")) throw new Error("Supply --out for a custom source folder");
+const source = path.resolve(read("--source", path.join(project, "plugins", pluginId, "upstream")));
+const shim = path.join(project, "native", "plugins", "compat", "vencord");
+const entry = path.join(source, "index");
 const alias = {
     "@api/Settings": path.join(shim, "api-Settings.js"),
     "@api/Styles": path.join(shim, "api-Styles.js"),
@@ -46,21 +52,25 @@ const alias = {
     "@webpack": path.join(shim, "webpack.js"),
     "@plugins/openInApp": path.join(shim, "plugins-openInApp.js"),
 };
-const cssAlias = {
-    "./hoverOnly.css?managed": path.join(shim, "css-hover-only.js"),
-    "./spotifyStyles.css": path.join(shim, "css-spotify-styles.js"),
-};
-
 function shimPlugin() {
     return [
         {
         name: "vencord-env-shim",
         setup(builder) {
-            builder.onResolve({ filter: /\.css(\?managed)?$/ }, a => {
-                const target = cssAlias[a.path];
-                if (!target) return null;
-                return { path: target };
+            builder.onResolve({ filter: /^betterphoenix:entry$/ }, () =>
+                builder.resolve(entry, { resolveDir: source, kind: "import-statement" }));
+            builder.onResolve({ filter: /\.css(\?managed)?$/ }, args => {
+                const [name, query] = args.path.split("?");
+                return { path: path.resolve(args.resolveDir, name), namespace: query || "stylesheet" };
             });
+            for (const namespace of ["managed", "stylesheet"]) {
+                builder.onLoad({ filter: /.*/, namespace }, async ({ path }) => {
+                    const text = JSON.stringify(await readFile(path, "utf8"));
+                    return { loader: "js", contents: namespace === "managed"
+                        ? "export default " + text
+                        : "globalThis.VencordHost.enableStyle(" + text + ");" };
+                });
+            }
             builder.onResolve({ filter: /^@(api|utils|components|webpack|plugins|shared)\// }, a => {
                 const target = alias[a.path];
                 if (!target) return null;
@@ -72,12 +82,24 @@ function shimPlugin() {
     ];
 }
 
+const dependencies = { "react": "19.2.0", "react-reconciler": "0.33.0", scheduler: "0.27.0", esbuild: "0.25.11" };
+for (const [name, version] of Object.entries(dependencies)) {
+    const pkg = JSON.parse(await readFile(path.join(esbuildRoot, "node_modules", name, "package.json"), "utf8"));
+    if (pkg.version !== version) throw new Error("Expected " + name + "@" + version);
+}
+const license = await readFile(path.join(esbuildRoot, "node_modules/react/LICENSE"), "utf8");
 const result = await build({
+    banner: { js: "/*! Plugin sources retain their original licenses. See the adjacent upstream folder.\nReact, React Reconciler and Scheduler\n" + license + "*/" },
     absWorkingDir: project,
     entryPoints: [path.join(shim, "mount.js")],
     bundle: true,
     format: "iife",
-    platform: "browser",
+    platform: "neutral",
+    mainFields: ["module", "main"],
+    minify: true,
+    write: false,
+    metafile: true,
+    legalComments: "inline",
     jsx: "automatic",
     define: { "process.env.NODE_ENV": '"production"' },
     logLevel: "info",
@@ -86,5 +108,16 @@ const result = await build({
     plugins: shimPlugin(),
 });
 
-console.log(result.errors.length ? "FAILED" : "ok");
-process.exit(result.errors.length ? 1 : 0);
+const inputs = {};
+for (const name of Object.keys(result.metafile.inputs).sort()) {
+    const absolute = path.resolve(project, name.replace(/^(stylesheet|managed):/, ""));
+    const rel = path.relative(source, absolute);
+    if (path.isAbsolute(rel) || rel.startsWith("..")) continue;
+    const text = (await readFile(absolute, "utf8")).replaceAll("\r\n", "\n");
+    inputs[rel.split(path.sep).join("/")] = createHash("sha256").update(text).digest("hex");
+}
+if (!Object.keys(inputs).length) throw new Error("No original source files were bundled");
+const { writeFile } = await import("node:fs/promises");
+const file = result.outputFiles[0];
+await writeFile(file.path, "// Upstream SHA-256 " + JSON.stringify(inputs) + "\n" + file.text);
+console.log("Compiled " + Object.keys(inputs).length + " upstream files.");

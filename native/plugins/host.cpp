@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "host.hpp"
+#include "music.hpp"
 #include "plugin_store.hpp"
 #include "worker.hpp"
 #include <memory>
@@ -353,6 +354,15 @@ bool PluginHost::start(const std::wstring& id) {
             p->status = L"Missing module.exports start() and stop()";
             delete runtime;
             return false;
+        }
+        if (p->capabilities & BPH_CAP_MEDIA_READ) {
+            try {
+                runtime->connectMedia(std::make_shared<music::Player>(nullptr), (p->capabilities & BPH_CAP_MEDIA_CONTROL) != 0);
+            } catch (...) {
+                delete runtime;
+                p->status = L"Could not start the Windows media service";
+                return false;
+            }
         }
         p->jsRuntime = runtime;
         p->running = true;

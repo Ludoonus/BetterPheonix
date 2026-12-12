@@ -15,12 +15,14 @@
 #ifndef BETTERPHOENIX_JS_COMPAT_HPP
 #define BETTERPHOENIX_JS_COMPAT_HPP
 #include <filesystem>
+#include <memory>
 #include <functional>
 #include <string>
 #include <vector>
 #include <windows.h>
 
 struct JSContext;
+namespace bp::music { class Player; }
 
 namespace bp::compat {
 
@@ -55,6 +57,7 @@ public:
     // Drives one tick: refreshes the viewport, dispatches mousemove and
     // requestAnimationFrame, then renders the styled element.
     void tick();
+    void connectMedia(std::shared_ptr<music::Player> player, bool control);
     // True when module.exports exposed function-typed start/stop (the
     // classic BetterDiscord plugin contract). The host invokes them.
     bool hasLifecycle() const;
@@ -99,6 +102,7 @@ public:
     Impl* impl() const { return impl_; }
 
 private:
+    void deliverMedia();
     Impl* impl_ = nullptr;
     bool nativePanel_ = false;
     std::wstring error_;

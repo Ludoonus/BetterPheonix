@@ -35,7 +35,7 @@ A stale status file or historical screenshot cannot establish a live connection.
 
 ## Plugins
 
-The source build runs one QuickJS worker per enabled JS package and exposes [a subset of the BetterDiscord API](LOCAL_PLUGINS.md). Oneko is embedded in the manager. Test coverage includes startup, timers, rescan, shutdown and isolated surface rendering. [Oneko followed the pointer](IMPLEMENTATION_STATUS.md) on Phoenix 2.0.101321 at 96 DPI. Other builds and scales need independent confirmation. SpotifyControls and SpotifyCrack have startup fixtures only. Existing Discord React components and webpack patches need native equivalents.
+The source build runs one QuickJS worker per enabled JS package and exposes [a subset of the BetterDiscord API](LOCAL_PLUGINS.md). Oneko is embedded in the manager. Test coverage includes startup, timers, rescan, shutdown and isolated surface rendering. [Oneko followed the pointer](IMPLEMENTATION_STATUS.md) on Phoenix 2.0.101321 at 96 DPI. Other builds and scales need independent confirmation. [SpotifyControls](VENCORD_COMPAT.md) has component and Windows media tests. Its layout and controls in Phoenix remain unverified. SpotifyCrack requires unsupported Webpack patches.
 
 Quick CSS supports a limited palette layer. See [setup](GETTING_STARTED.md) for supported input and [the implementation plan](../PLAN.md) for remaining work.
 

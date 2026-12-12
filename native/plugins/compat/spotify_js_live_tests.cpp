@@ -82,9 +82,15 @@ int main(int argc, char** argv) {
     if (!found) { std::printf("FAIL: plugin not scanned\n"); return 1; }
 
     const auto memBaseline = workingSetKb();
-    host.setEnabled(pluginId, true);
-    if (!host.start(pluginId)) {
-        std::printf("FAIL: host start\n");
+    const bool enabled = host.setEnabled(pluginId, true);
+    if (pluginId == L"spotify-crack-js") {
+        const bool rejected = !enabled && host.status(pluginId).find(L"webpack patches") != std::wstring::npos;
+        DestroyWindow(client); CoUninitialize();
+        std::puts(rejected ? "PASS unsupported-webpack-patches" : "FAIL patch-only package must be reported unsupported");
+        return rejected ? 0 : 1;
+    }
+    if (!enabled) {
+        std::wprintf(L"FAIL: host start %ls\n", host.status(pluginId).c_str());
         DestroyWindow(client); CoUninitialize();
         return 1;
     }
@@ -95,6 +101,48 @@ int main(int argc, char** argv) {
     const auto cpuAfter = processCpuMs();
     const auto memSteady = workingSetKb();
 
+    bp::compat::JsCompatRuntime* runtime = nullptr;
+    for (const auto& p : host.scan()) if (p.id == pluginId)
+        runtime = static_cast<bp::compat::JsCompatRuntime*>(p.jsRuntime);
+    if (!runtime || !runtime->hasLifecycle()) return 1;
+    const auto contract = runtime->debugRun(R"JS((() => {
+        const host = globalThis.VencordHost;
+        const nodes = (n = document.body) => [n, ...(n.childNodes || []).flatMap(nodes)];
+        const find = id => nodes().find(n => n.id === id);
+        const svg = () => nodes().filter(n => n.tagName === "SVG");
+        const icons = () => svg().map(n => n.props["aria-label"]).join(",");
+        const actions = [];
+        // A fixture never sends commands to somebody's player. The optional
+        // --live test verifies these same callbacks against its own source.
+        globalThis.BetterPhoenixMedia.request = (name, value) => { actions.push([name, value]); return true; };
+        const click = name => host.event(svg().find(n => n.props["aria-label"] === name).parentNode, "onClick", {});
+        const state = { type: "SPOTIFY_PLAYER_STATE", device: { is_active: true }, isPlaying: true, position: 12000,
+            track: { id: "", name: "Night Drive", artists: [{ name: "Mina" }], duration: 180000,
+                album: { name: "Echo", image: { url: "local:cover" } } } };
+        host.dispatch(state);
+        if (host.name !== "SpotifyControls" || document.body.childNodes[0].slot !== "accountPanel" ||
+            find("vc-spotify-song-title")?.textContent !== "Night Drive" ||
+            icons() !== "shuffle,previous,pause,next,repeat" ||
+            nodes().filter(n => n.tagName === "PATH" && n.props.d?.length > 30).length !== 5 ||
+            !nodes().some(n => n.props?.type === "range" && n.props.value === 12000 && n.props.max === 180000))
+            return "missing original controls";
+        click("pause"); click("previous"); click("next"); click("repeat"); click("shuffle");
+        host.dispatch({ ...state, isPlaying: false, actual_repeat: "track", shuffle: true });
+        if (icons() !== "shuffle,previous,play,next,repeat" ||
+            !nodes().some(n => n.className?.includes("vc-spotify-shuffle-on"))) return "state update failed";
+        click("play");
+        if (JSON.stringify(actions) !== '[["pause",0],["seek",0],["next",0],["repeat",1],["shuffle",1],["play",0]]')
+            return "callback request mismatch";
+        if (!host.event(find("vc-spotify-album-image"), "onClick", {}) || !find("vc-spotify-album-expanded-wrapper"))
+            return "original cover click failed";
+        host.dispatch({ ...state, track: null, device: null });
+        return !find("vc-spotify-player") && document.head.childNodes.some(n => n.textContent.includes("#vc-spotify-player {"));
+    })())JS");
+    if (contract != "true") {
+        std::printf("FAIL original component: %.220s\n", contract.c_str());
+        host.stopAll(); DestroyWindow(client); CoUninitialize();
+        return 1;
+    }
     host.stop(pluginId);
     const auto memAfterStop = workingSetKb();
     bool stoppedClean = false;
@@ -104,7 +152,7 @@ int main(int argc, char** argv) {
     DestroyWindow(client);
     CoUninitialize();
 
-    std::printf("PASS spotify-js-live cpu_ms=%llu mem_baseline_kb=%llu mem_after_start_kb=%llu "
+    std::printf("PASS spotify-js-live original-tree css svg events retirement cpu_ms=%llu mem_baseline_kb=%llu mem_after_start_kb=%llu "
                 "mem_steady_kb=%llu mem_after_stop_kb=%llu (single-instant working-set samples)\n",
         cpuAfter - cpuBefore, memBaseline, memAfterStart, memSteady, memAfterStop);
     return 0;

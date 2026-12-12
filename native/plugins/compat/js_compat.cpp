@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "js_compat.hpp"
 #include "../plugin_store.hpp"
+#include "../music.hpp"
 #include "../../../vendor/quickjs-ng/quickjs.h"
 #include <algorithm>
 #include <cstring>
@@ -114,6 +115,9 @@ struct JsCompatRuntime::Impl {
     std::filesystem::path spriteFile;
     std::filesystem::path sourceFile;
     JSRuntime* runtime = nullptr;
+    std::shared_ptr<music::Player> media;
+    music::State snapshot;
+    bool allowMediaControl{};
     ULONGLONG deadline = 0;
     bool interrupted = false;
     void budget(DWORD ms) { deadline = GetTickCount64() + ms; }
@@ -868,10 +872,87 @@ JsCompatRuntime::JsCompatRuntime(HWND client, const std::filesystem::path& sprit
 
 JsCompatRuntime::~JsCompatRuntime() { stop(); delete impl_; }
 
-static JSValue bpFindPropsStub(JSContext* ctx, JSValueConst, int, JSValueConst*) {
-        (void)ctx;
-        return JS_UNDEFINED;
+// Only the typed media operations below cross the QuickJS boundary. There
+// are no raw device handles, network requests or service credentials in JS.
+static JSValue mediaRequest(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+    auto* runtime = JsCompatRuntime::fromContext(ctx);
+    if (!runtime || argc != 2 || !JS_IsString(argv[0]) || !JS_IsNumber(argv[1])) return JS_FALSE;
+    auto* state = runtime->impl();
+    if (!state->media || !state->allowMediaControl) return JS_FALSE;
+    double value{};
+    if (JS_ToFloat64(ctx, &value, argv[1]) < 0 || !(value >= 0 && value <= 9007199254740991.0)) return JS_FALSE;
+    const char* key = JS_ToCString(ctx, argv[0]);
+    if (!key) return JS_EXCEPTION;
+    using music::Action;
+    static constexpr std::pair<const char*, Action> commands[] = {
+        {"play", Action::play}, {"pause", Action::pause}, {"next", Action::next},
+        {"previous", Action::previous}, {"seek", Action::seek}, {"volume", Action::volume},
+        {"shuffle", Action::shuffle}, {"repeat", Action::repeat}
+    };
+    const auto match = std::find_if(std::begin(commands), std::end(commands), [&](auto& item) {
+        return std::strcmp(key, item.first) == 0;
+    });
+    JS_FreeCString(ctx, key);
+    if (match == std::end(commands)) return JS_FALSE;
+    const auto& displayed = state->snapshot;
+    if (match->second == Action::shuffle && value != (displayed.shuffle ? 0 : 1)) return JS_FALSE;
+    if (match->second == Action::repeat) {
+        const auto next = displayed.repeat == music::Repeat::off ? 1 : displayed.repeat == music::Repeat::list ? 2 : 0;
+        if (value != next) return JS_FALSE;
     }
+    return JS_NewBool(ctx, state->media->request(displayed, match->second, static_cast<int64_t>(value)));
+}
+
+void JsCompatRuntime::connectMedia(std::shared_ptr<music::Player> player, bool control) {
+    auto* i = impl_;
+    i->media = std::move(player);
+    i->allowMediaControl = control;
+    i->snapshot = {};
+    auto* ctx = i->context;
+    auto api = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, api, "request", JS_NewCFunction(ctx, mediaRequest, "request", 2));
+    JS_SetPropertyStr(ctx, i->global, "BetterPhoenixMedia", api);
+}
+
+void JsCompatRuntime::deliverMedia() {
+    auto* i = impl_;
+    if (!i->media) return;
+    auto snapshot = i->media->state();
+    if (snapshot.revision == i->snapshot.revision || snapshot.pending) return;
+    i->snapshot = std::move(snapshot);
+    const auto& s = i->snapshot;
+    auto* ctx = i->context;
+    JSValue api = JS_GetPropertyStr(ctx, i->global, "BetterPhoenixMedia");
+    JSValue fn = JS_GetPropertyStr(ctx, api, "onChange");
+    if (JS_IsFunction(ctx, fn)) {
+        JSValue event = JS_NewObject(ctx);
+        auto string = [&](const char* key, const std::wstring& text) {
+            JS_SetPropertyStr(ctx, event, key, JS_NewString(ctx, wideToNarrow(text).c_str()));
+        };
+        string("title", s.title); string("artist", s.artist); string("album", s.album);
+        string("repeat", s.repeat == music::Repeat::track ? L"track" : s.repeat == music::Repeat::list ? L"context" : L"off");
+        JS_SetPropertyStr(ctx, event, "active", JS_NewBool(ctx, !s.source.empty()));
+        JS_SetPropertyStr(ctx, event, "playing", JS_NewBool(ctx, s.playing));
+        JS_SetPropertyStr(ctx, event, "shuffle", JS_NewBool(ctx, s.shuffle));
+        JS_SetPropertyStr(ctx, event, "position", JS_NewInt64(ctx, s.elapsed()));
+        JS_SetPropertyStr(ctx, event, "duration", JS_NewInt64(ctx, s.duration));
+        JS_SetPropertyStr(ctx, event, "volume", JS_NewInt32(ctx, s.volume));
+        JS_SetPropertyStr(ctx, event, "cover", JS_NewBool(ctx, !!s.cover));
+        JSValue result = JS_Call(ctx, fn, api, 1, &event);
+        if (JS_IsException(result)) {
+            JSValue exception = JS_GetException(ctx);
+            const char* message = JS_ToCString(ctx, exception);
+            lastError_ = L"Media event failed: " + narrowToWide(message ? message : "unknown");
+            if (message) JS_FreeCString(ctx, message);
+            JS_FreeValue(ctx, exception);
+        }
+        JS_FreeValue(ctx, result);
+        JS_FreeValue(ctx, event);
+        i->panelDirty = true;
+    }
+    JS_FreeValue(ctx, fn);
+    JS_FreeValue(ctx, api);
+}
 
 bool JsCompatRuntime::start() {
     auto* i = impl_;
@@ -1021,15 +1102,6 @@ bool JsCompatRuntime::start() {
     std::string text(static_cast<size_t>(length), 0);
     source.seekg(0);
     if (!source.read(text.data(), length)) { error_ = L"Could not read plugin source."; stop(); return false; }
-
-    // VencordHost stub — the bundle's webpack shim calls globalThis.VencordHost.findByProps
-    JSValue vencordHost = JS_NewObject(i->context);
-    JS_SetPropertyStr(i->context, vencordHost, "findByProps",
-        JS_NewCFunction(i->context, bpFindPropsStub, "findByProps", 2));
-    JS_SetPropertyStr(i->context, vencordHost, "findByPropsLazy",
-        JS_NewCFunction(i->context, bpFindPropsStub, "findByPropsLazy", 2));
-    JS_SetPropertyStr(i->context, i->global, "VencordHost", vencordHost);
-    JS_SetPropertyStr(i->context, i->global, "Flux", JS_NewObject(i->context));
 
     i->budget(500);
     JSValue result = JS_Eval(i->context, text.c_str(), text.size(), "<plugin>", JS_EVAL_TYPE_GLOBAL);
@@ -1431,6 +1503,7 @@ void JsCompatRuntime::tick() {
         }
     }
     i->budget(50);
+    deliverMedia();
     // Drain microtasks (React 19 uses queueMicrotask for scheduling)
     for (int iter = 0; iter < 1000; ++iter) {
         JSContext* drainCtx = i->context;
@@ -1667,6 +1740,8 @@ bool JsCompatRuntime::invokeLifecycle(const char* which) {
 
 void JsCompatRuntime::stop() {
     auto* i = impl_;
+    i->media.reset();
+    i->snapshot = {};
     if (!i->surfaceDir.empty() && !i->lastSurfaceEmpty) {
         std::error_code ec;
         for (const auto* suffix : { ".json", ".bgra", ".json.tmp", ".bgra.tmp" })
