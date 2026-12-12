@@ -8,6 +8,8 @@
 #include "js_compat.hpp"
 #include "player_frame_test.hpp"
 #include <objbase.h>
+#include <oleacc.h>
+#include <wrl/client.h>
 #include <cstdio>
 #include <fstream>
 #include <chrono>
@@ -285,6 +287,109 @@ int main(int argc, char** argv) {
         probe.stop();
         ShowWindow(client,SW_HIDE);
         std::puts("PASS betterdiscord-react native-click state CSS portal rerender effect-cleanup");
+    }
+
+    // A separate BetterDiscord script supplies its own bindings. In particular
+    // Enter must not click when the plugin cancels the keydown event.
+    {
+        const auto source=workspace / L"KeyboardProbe.plugin.js";
+        std::ofstream(source) << R"JS(/** @name KeyboardProbe */
+        module.exports = {
+            start() {
+                const el=BdApi.DOM.createElement;
+                globalThis.calls=[];
+                const button=el("button",{textContent:"Apply",tabIndex:1});
+                button.addEventListener("keydown",e=>{
+                    if(e.key==="Enter") { calls.push("handled"); e.preventDefault(); }
+                });
+                button.addEventListener("click",()=>{ calls.push("apply"); BdApi.UI.showToast("Applied by plugin"); });
+                const range=el("input",{type:"range",min:10,max:50,step:5,value:"20"});
+                range.addEventListener("input",()=>calls.push(range.value));
+                const skip=el("button",{disabled:true});
+                const hidden=el("div",{"aria-hidden":true},el("button",{}));
+                BdApi.DOM.addStyle("focus","button{height:32px;background-color:#112233}button:focus-visible{background-color:#bb5522}");
+                document.body.replaceChildren(button,skip,hidden,range);
+            },
+            stop() { document.body.replaceChildren(); }
+        };
+        )JS";
+        ShowWindow(client,SW_SHOWNOACTIVATE);
+        bp::compat::JsCompatRuntime probe(client,{},source);
+        probe.enableNativePanel();
+        if (!probe.start() || !probe.invokeLifecycle("start")) return 1;
+        probe.tick();
+        const auto panel=probe.keyboardPanel();
+        if (!panel) { std::puts("FAIL keyboard panel"); return 1; }
+        const auto background=[&]() -> int {
+            std::vector<uint8_t> image;
+            int w{},h{};
+            if (!probe.paintCompositorSurface(image,w,h) || w!=320 || h<32) return -1;
+            return image[4*(320*15+280)];
+        };
+        if (background()!=0x33) { std::puts("FAIL initial CSS"); return 1; }
+        SendMessageW(panel,WM_SETFOCUS,0,0);
+        probe.tick();
+        if (background()!=0x22) { std::puts("FAIL focus CSS"); return 1; }
+        for (auto key : {VK_RETURN,VK_SPACE,VK_TAB,VK_RIGHT,VK_END,VK_HOME,VK_ESCAPE}) {
+            SendMessageW(panel,WM_KEYDOWN,key,0);
+            probe.tick();
+        }
+        if (probe.debugRun("calls.join()")!="handled,apply,25,50,10" || background()!=0x33 ||
+            probe.debugRun("document.activeElement===document.body")!="true") {
+            std::printf("FAIL plugin keyboard callbacks %s\n",probe.debugRun("calls.join()").c_str()); return 1;
+        }
+        Microsoft::WRL::ComPtr<IAccessible> reader;
+        if (FAILED(AccessibleObjectFromWindow(panel,static_cast<DWORD>(OBJID_CLIENT),IID_PPV_ARGS(&reader)))) return 1;
+        VARIANT first{};
+        first.vt=VT_I4; first.lVal=1;
+        long count{};
+        if (reader->get_accChildCount(&count)!=S_OK || count!=2 || reader->accDoDefaultAction(first)!=S_OK) return 1;
+        pumpFor(std::chrono::milliseconds(120));
+        probe.tick();
+        if (probe.debugRun("calls.join()")!="handled,apply,25,50,10,apply") return 1;
+        if (reader->accDoDefaultAction(first)!=S_OK) return 1;
+        probe.debugRun("document.body.replaceChildren(BdApi.DOM.createElement('button',{onclick:()=>calls.push('wrong')}))");
+        probe.tick();
+        pumpFor(std::chrono::milliseconds(120));
+        if (probe.debugRun("calls.length")!="6" || !probe.invokeLifecycle("stop")) return 1;
+        probe.stop();
+        if (probe.keyboardPanel() || (SUCCEEDED(reader->get_accChildCount(&count)) && count)) return 1;
+        std::puts("PASS BetterDiscord key cancellation focus CSS range accessibility replacement cleanup");
+
+        if (argc>=3) {
+            bp::PluginHost isolated(workspace,client);
+            isolated.setClientWindowResolver([client]{return client;});
+            isolated.isolateScripts(bp::fs::path(argv[2]));
+            const auto id=isolated.installScript(source);
+            isolated.scan();
+            if (!isolated.setEnabled(id,true)) {
+                std::printf("FAIL keyboard worker start %ls\n",isolated.status(id).c_str()); return 1;
+            }
+            const auto waitFor=[&](auto ready) {
+                for (int i=0;i<80;++i) {
+                    pumpFor(std::chrono::milliseconds(40));
+                    if (!isolated.stopTimedOut().empty()) return false;
+                    if (ready()) return true;
+                }
+                return false;
+            };
+            HWND remote{};
+            DWORD pid{};
+            if (!waitFor([&]{return (remote=isolated.keyboardPanel(id))!=nullptr;}) ||
+                !GetWindowThreadProcessId(remote,&pid) || pid==GetCurrentProcessId()) {
+                std::puts("FAIL worker panel lookup"); return 1;
+            }
+            if (!SendMessageTimeoutW(remote,WM_SETFOCUS,0,0,SMTO_ABORTIFHUNG,1000,nullptr) ||
+                !SendMessageTimeoutW(remote,WM_KEYDOWN,VK_SPACE,0,SMTO_ABORTIFHUNG,1000,nullptr) ||
+                !waitFor([&]{return isolated.takeNotice().find(L"Applied by plugin")!=std::wstring::npos;})) {
+                std::puts("FAIL worker keyboard callback"); return 1;
+            }
+            ShowWindow(client,SW_HIDE);
+            if (isolated.keyboardPanel(id) || !isolated.setEnabled(id,false) || isolated.keyboardPanel(id) || IsWindow(remote))
+                return 1;
+            std::puts("PASS isolated keyboard worker callback visibility and shutdown");
+        }
+        ShowWindow(client,SW_HIDE);
     }
 
     // An ordinary DOM range has no Vencord or React dependency. A control

@@ -8,6 +8,8 @@
 #include "js_compat.hpp"
 #include "player_frame_test.hpp"
 #include <objbase.h>
+#include <oleacc.h>
+#include <wrl/client.h>
 #include <psapi.h>
 #include <gdiplus.h>
 #include <cstdio>
@@ -193,6 +195,69 @@ int main(int argc, char** argv) {
         host.stopAll(); DestroyWindow(client); CoUninitialize();
         return 1;
     }
+    const auto keyboardProbe = [&]() -> const char* {
+        const auto panel = runtime->keyboardPanel();
+        if (!panel || panel!=bp::test::panelFor(client)) return "missing panel";
+        Microsoft::WRL::ComPtr<IAccessible> reader;
+        if (FAILED(AccessibleObjectFromWindow(panel,static_cast<DWORD>(OBJID_CLIENT),IID_PPV_ARGS(&reader)))) return "MSAA provider";
+        long count{};
+        if (FAILED(reader->get_accChildCount(&count)) || count<7 || count>24) return "control count";
+        long pause=0, ranges=0;
+        for (long i=1;i<=count;++i) {
+            VARIANT child{},role{};
+            child.vt=VT_I4; child.lVal=i;
+            if (FAILED(reader->get_accRole(child,&role)) || role.vt!=VT_I4) return "role";
+            BSTR label{};
+            reader->get_accName(child,&label);
+            const std::wstring name=label?label:L"";
+            SysFreeString(label);
+            if (role.lVal==ROLE_SYSTEM_SLIDER) {
+                BSTR value{};
+                reader->get_accValue(child,&value);
+                if (value && *value) ++ranges;
+                SysFreeString(value);
+            }
+            if (name!=L"pause") continue;
+            if (role.lVal!=ROLE_SYSTEM_PUSHBUTTON) return "pause role";
+            pause=i;
+            long x{},y{},w{},h{};
+            POINT pt{160,127};
+            if (!ClientToScreen(panel,&pt) || reader->accLocation(&x,&y,&w,&h,child)!=S_OK ||
+                pt.x<x || pt.y<y || pt.x>=x+w || pt.y>=y+h) return "accessible bounds";
+            VARIANT picked{};
+            if (reader->accHitTest(pt.x,pt.y,&picked)!=S_OK || picked.vt!=VT_I4 || picked.lVal!=i)
+                return "accessible hit";
+        }
+        if (!pause || ranges!=1) return "SVG name or timeline value";
+        // Deliver only to the test layer. Keep the offscreen fixture passive.
+        SendMessageW(panel,WM_SETFOCUS,0,0);
+        runtime->tick();
+        if (runtime->debugRun("document.activeElement?.props?.alt")!="Album Image") return "initial focus";
+        SendMessageW(panel,WM_KEYDOWN,VK_APPS,0);
+        runtime->tick();
+        HWND popup=bp::test::popupFor(panel);
+        if (!popup) return "keyboard menu";
+        SendMessageW(popup,WM_KEYDOWN,VK_ESCAPE,0);
+        runtime->tick();
+        if (IsWindow(popup)) return "keyboard dismiss";
+        for (long i=1;i<pause;++i) SendMessageW(panel,WM_KEYDOWN,VK_TAB,0);
+        runtime->tick();
+        if (runtime->debugRun("document.activeElement?.firstChild?.props?.['aria-label']")!="pause") return "tab order";
+        SendMessageW(panel,WM_KEYDOWN,VK_RETURN,0);
+        SendMessageW(panel,WM_KEYDOWN,VK_RETURN,1LL<<30);
+        runtime->tick();
+        if (runtime->debugRun("JSON.stringify(fixture.actions)")!="[[\"pause\",0],[\"pause\",0]]") return "repeat";
+        runtime->debugRun("fixture.actions.pop()");
+        SendMessageW(panel,WM_KEYDOWN,VK_ESCAPE,0);
+        runtime->tick();
+        if (runtime->debugRun("document.activeElement===document.body")!="true") return "escape";
+        return nullptr;
+    };
+    if (const auto* failure=keyboardProbe()) {
+        std::printf("FAIL original keyboard: %s\n",failure);
+        host.stopAll(); DestroyWindow(client); CoUninitialize(); return 1;
+    }
+    std::puts("PASS original keyboard SVG names MSAA bounds timeline menu Tab Enter repeat Escape");
     // Mutating a runtime stylesheet must change the native pixels without
     // replacing the component, changing its SVG path, or rebuilding a bundle.
     const auto css = runtime->debugRun(R"JS((() => {

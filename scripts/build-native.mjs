@@ -390,7 +390,8 @@ async function build(config) {
         const musicTests = path.join(stage, 'music-tests.exe');
         await run('compile-music-tests', cl, [...desktopCommon, '/Fo' + path.join(obj, 'music-tests.obj'), path.join(project, 'native', 'probe', 'music_tests.cpp'), musicObject, jsCompatObject, quickJsObject, '/Fe' + musicTests, ...desktopLibs]);
         const music = await run('test-music-selection', musicTests, [], [0], 15000);
-        if (!music.stdout.includes('PASS music-selection')) throw new Error('Missing media selection test result.');
+        if (!music.stdout.includes('PASS explicit repeat and shuffle targets independent of current state') ||
+            !music.stdout.includes('PASS music-selection')) throw new Error('Missing media selection test result.');
         receipt.checks.push({ name: 'music-selection', passed: true, metrics: music.stdout.trim() });
         await safeFile(output, path.join(output, 'music-tests.exe'));
         await fs.copyFile(musicTests, path.join(output, 'music-tests.exe'));
@@ -404,6 +405,8 @@ async function build(config) {
               !result.stdout.includes(entry ? 'PASS unsupported-webpack-patches' : 'PASS spotify-js-live original-tree css svg events retirement pixels native-input'))
             throw new Error(id + ' local source gate failed.');
           if (!entry) {
+            if (!result.stdout.includes('PASS original keyboard SVG names MSAA bounds timeline menu Tab Enter repeat Escape'))
+              throw Error('Missing original component keyboard and accessibility checks.');
             if (!result.stdout.includes('PASS original slider CSS hover thumb override captured-drag seek'))
               throw Error('Original slider styles or native drag callbacks did not run.');
             if (!result.stdout.includes('PASS original context menus mouse keyboard icons labels copy link volume escape'))
@@ -443,10 +446,12 @@ async function build(config) {
         await fs.cp(path.join(project, 'tests', 'fixtures', 'bd-package'), bdWorkspace, { recursive: true });
         await fs.cp(path.join(project, 'examples', 'local-clock'), path.join(bdWorkspace, 'local-clock'), { recursive: true });
         await fs.copyFile(path.join(project, 'examples', 'WelcomeBack.plugin.js'), path.join(stage, 'bd-package-workspace', 'WelcomeBack.plugin.js'));
-        const bd = await run('test-bd-package-discovery', bdTests, [path.join(stage, 'bd-package-workspace')], [0], 60000);
+        const bd = await run('test-bd-package-discovery', bdTests, [path.join(stage, 'bd-package-workspace'), path.join(stage, 'dist', 'betterphoenix.exe')], [0], 60000);
         if (!bd.stdout.includes('PASS')) throw new Error('BD package discovery gate did not report PASS; inspect the retained log.');
         if (!bd.stdout.includes('PASS source-graph independent local-only duplicate rejection cached-modules') ||
             !bd.stdout.includes('PASS elapsed timer independent of input frames') ||
+            !bd.stdout.includes('PASS BetterDiscord key cancellation focus CSS range accessibility replacement cleanup') ||
+            !bd.stdout.includes('PASS isolated keyboard worker callback visibility and shutdown') ||
             !bd.stdout.includes('PASS DOM ranges input change step coalescing clamp cancellation replacement') ||
             !bd.stdout.includes('PASS betterdiscord-react native-click state CSS portal rerender effect-cleanup') ||
             !bd.stdout.includes('PASS independent BetterDiscord menu group disabled toggle callbacks hide stop') ||

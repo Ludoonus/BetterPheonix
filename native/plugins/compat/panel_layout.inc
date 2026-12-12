@@ -8,8 +8,8 @@ R"panel((() => {
         "--border-subtle": "#ffffff14", "--radius-sm": "4px", "--font-code": "monospace"
     };
     let sheet, rules, hoverSelectors, hits = [], hover, popupRoot;
-    const rangeIds = new WeakMap();
-    let nextRangeId = 1;
+    const controlIds = new WeakMap();
+    let nextControlId = 1, focused = null;
     const menuCss = [
         ".bp-menu{background:#242429;padding:8px;border-radius:10px;color:#f2f3f5;font-size:14px;}",
         ".bp-menu-item{display:flex;gap:10px;align-items:center;padding:8px 10px;border-radius:5px;}",
@@ -66,7 +66,7 @@ R"panel((() => {
     }
     function compilePart(part) {
         if (part === ">") return part;
-        const tokens = /([#.])?([\w-]+)|:hover|\[([\w-]+)(\*?=)["']?([^"'\]]+)["']?\]|\*/gy;
+        const tokens = /([#.])?([\w-]+)|:hover|:focus-visible|:focus-within|:focus|\[([\w-]+)(\*?=)["']?([^"'\]]+)["']?\]|\*/gy;
         const checks = [];
         let wantsHover = false;
         while (tokens.lastIndex < part.length) {
@@ -75,6 +75,8 @@ R"panel((() => {
             const [,prefix,name,attr,op,expected] = m;
             if (m[0] === "*") continue;
             if (m[0] === ":hover") wantsHover = true;
+            else if (m[0] === ":focus-within") checks.push(n => focused && n.contains(focused));
+            else if (m[0] === ":focus" || m[0] === ":focus-visible") checks.push(n => n===focused);
             else if (attr) {
                 checks.push(n => {
                     const val = attr === "class" ? n.className : (n.props||n)[attr];
@@ -250,10 +252,18 @@ R"panel(    function tree(node, parent, depth, budget) {
         }
         const action=!!(props.onClick||node.onclick||node.listeners?.click?.length||item.range);
         const context=!!(props.onContextMenu||node.oncontextmenu||node.listeners?.contextmenu?.length);
-        if (!props.disabled && item.pointer!=="none" && (action||context||hoverSelectors.some(sel=>sel.test(node,true))))
-        {
-            if (item.range && !rangeIds.has(node)) rangeIds.set(node,nextRangeId++);
-            hits.push({x,y,w,h,node,path,action,context,range:item.range?rangeIds.get(node):0});
+        const tab=Number(props.tabIndex??0);
+        const enabled=!props.disabled && String(props["aria-disabled"])!=="true";
+        const focusable=!popupRoot && enabled && tab>=0 &&
+            (action||context||tag==="BUTTON"||props.tabIndex!=null) &&
+            !path.some(n => { const p=n.props||n; return p.inert || String(p["aria-hidden"])==="true"; });
+        if (enabled && item.pointer!=="none" && (action||context||focusable||hoverSelectors.some(sel=>sel.test(node,true)))) {
+            if ((item.range||focusable) && !controlIds.has(node)) controlIds.set(node,nextControlId++);
+            const id=focusable ? controlIds.get(node) : 0;
+            const role=item.range ? "slider" : props.role==="link" || tag==="A" ? "link" : "button";
+            const value=item.range ? String(props["aria-valuetext"]??props.value??props.min??0).slice(0,128) : "";
+            hits.push({x,y,w,h,node,path,action,context,tab,id,role,value,
+                label:id ? controlName(item) : "",range:item.range?controlIds.get(node):0});
         }
         if (tag==="SVG") {
             const vb=(props.viewBox||"0 0 24 24").split(/[ ,]+/).map(Number);
@@ -295,7 +305,22 @@ R"panel(    function tree(node, parent, depth, budget) {
         if (root.children.some(item=>item.node.slot==="accountPanel"))
             ops.push([0,0,0,width,root.outerH,color("#1c1c1f"),0]);
         draw(root,0,0,ops,[]);
-        return [Math.ceil(root.outerH),ops,hits.map(r=>[r.x,r.y,r.x+r.w,r.y+r.h,r.range])];
+        if (!popup && focused) {
+            const target=hits.find(h=>h.id && h.node===focused);
+            if (!target) {
+                // Do not call back into a removed plugin component during paint.
+                focused=null;
+                document.activeElement=document.body;
+            }
+            else {
+                const {x,y,w,h}=target;
+                const ink=color(target.node.style?.outlineColor)||color("#93beff");
+                for (const box of [[x,y,w,2],[x,y+h-2,w,2],[x,y,2,h],[x+w-2,y,2,h]])
+                    ops.push([0,...box,ink,0]);
+            }
+        }
+        return [Math.ceil(root.outerH),ops,hits.map(r=>[r.x,r.y,r.x+r.w,r.y+r.h,r.range,
+            r.id,r.label,r.role,r.value,focused===r.node?1:0])];
     }
 )panel"
 R"panel(    function send(node,prop,value) {
@@ -322,12 +347,65 @@ R"panel(    function send(node,prop,value) {
         node.valueAsNumber=Math.max(min,Math.min(max,Number(amount.toPrecision(14))));
         node.value=String(node.valueAsNumber);
         const value={type:"input",target:node,currentTarget:node};
-        if(type==="drag" || type==="click") send(node,"onInput",value);
+        send(node,"onInput",value);
         if(type!=="drag" || node.props?.onChange)
             send(node,"onChange",{...value,type:type==="drag"?"input":"change"});
         return true;
     }
+    function controlName(item, depth=0) {
+        const {props,text}=item;
+        const name=props["aria-label"] || props.alt || props.title || text;
+        if (name) return String(name).slice(0,256);
+        if (depth<6) for (const child of item.children) {
+            const value=controlName(child, depth+1);
+            if (value) return value;
+        }
+        return "";
+    }
+    function focus(node) {
+        if (node===focused) return false;
+        const previous=focused;
+        focused=node;
+        document.activeElement=node || document.body;
+        if (previous) send(previous,"onBlur",{type:"blur",target:previous,currentTarget:previous,relatedTarget:node});
+        if (node) send(node,"onFocus",{type:"focus",target:node,currentTarget:node,relatedTarget:previous});
+        return true;
+    }
+    function keyboard(key,id) {
+        if (key==="blur") return focus(null);
+        const choices=hits.filter(h=>h.id && h.node.isConnected && !(h.node.props||h.node).disabled)
+            .sort((a,b)=>(a.tab||Infinity)-(b.tab||Infinity));
+        const hit=choices.find(h=>id ? h.id===id : h.node===focused);
+        if (id && !hit) return false;
+        if (!choices.length) return focus(null);
+        if (key==="focus") return focus((hit||choices[0]).node);
+        const node=hit?.node;
+        const backwards=key==="BackTab";
+        const e={type:"keydown",key:backwards?"Tab":key,shiftKey:backwards,target:node,currentTarget:node,
+            defaultPrevented:false,preventDefault(){this.defaultPrevented=true;},stopPropagation(){}};
+        if (node && !id) {
+            send(node,"onKeyDown",e);
+            if (e.defaultPrevented || !node.isConnected || (node.props||node).disabled) return true;
+        }
+        if (key==="Tab" || backwards) {
+            const at=choices.indexOf(hit);
+            const next=!backwards ? at+1 : at<=0 ? choices.length-1 : at-1;
+            return focus(choices[next%choices.length].node);
+        }
+        if (!hit) return false;
+        if (hit.range && ["ArrowLeft","ArrowDown","ArrowRight","ArrowUp","Home","End"].includes(key)) {
+            if (key==="Home"||key==="End") return moveRange(hit,key==="Home"?hit.x:hit.x+hit.w,"click");
+            return moveRange(hit,0,key==="ArrowLeft"||key==="ArrowDown"?"left":"right");
+        }
+        const context=key==="ContextMenu";
+        if (context ? !hit.context : !hit.action || hit.range || (key!=="Enter"&&key!==" ")) return true;
+        const x=hit.x+hit.w/2, y=hit.y+hit.h/2;
+        send(node,context?"onContextMenu":"onClick",{...e,type:context?"contextmenu":"click",
+            button:context?2:0,clientX:x,clientY:y,detail:0});
+        return context ? [x,y] : true;
+    }
     function event(x,y,type,rangeId=0) {
+        if (type.startsWith("key:")) return keyboard(type.slice(4),rangeId);
         if(rangeId) {
             const active=hits.find(h=>h.range===rangeId);
             return !!active && (popupRoot ?? document.body).contains(active.node) && moveRange(active,x,type);

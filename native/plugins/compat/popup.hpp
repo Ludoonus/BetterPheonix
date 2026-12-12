@@ -21,7 +21,7 @@ class Popup {
     int width_ = 0, height_ = 0;
     int pressed_ = -1;
     bool dismiss_ = false, requested_ = false, local_ = false;
-    HWND foreground_ = nullptr;
+    HWND foreground_ = nullptr, returnFocus_ = nullptr;
 
     int hit(POINT pt) const {
         for (int i = static_cast<int>(areas_.size())-1; i >= 0; --i)
@@ -161,16 +161,23 @@ public:
     bool active() const { return window_ || requested_; }
     void request(HWND parent, POINT pt) {
         if (!parent || !ClientToScreen(parent,&pt)) return;
+        returnFocus_ = GetFocus()==parent ? parent : nullptr;
         anchor_ = pt;
         requested_ = true;
     }
     void close(JSContext* ctx, JSValue global) {
         if (!active() && JS_IsUndefined(layout_)) return;
         if (window_) {
+            const bool restore=returnFocus_ && !local_ && GetForegroundWindow()==window_ && IsWindowVisible(returnFocus_);
             RemovePropW(window_,L"BetterPhoenix.PopupOwner");
             DestroyWindow(window_);
             window_ = nullptr;
+            if (restore) {
+                SetActiveWindow(returnFocus_);
+                SetFocus(returnFocus_);
+            }
         }
+        returnFocus_=nullptr;
         input_.clear();
         areas_.clear();
         std::vector<uint8_t>().swap(frame_);

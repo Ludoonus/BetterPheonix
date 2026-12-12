@@ -15,6 +15,7 @@
 #include <dwmapi.h>
 #include <commctrl.h>
 #include "panel_paint.hpp"
+#include "panel_access.hpp"
 #include "popup.hpp"
 #include <shellapi.h>
 #include "vencord_runtime.hpp"
@@ -201,6 +202,46 @@ struct JsCompatRuntime::Impl {
     bool rightPressed = false;
     bool userAction = false;
 
+    std::shared_ptr<panel::Controls> controls;
+    struct Key { const char* type; uint32_t control; };
+    std::vector<Key> keys;
+    bool keyboard = false;
+    void queueKey(const char* type, uint32_t control = 0) {
+        if (keys.size() < 32) keys.push_back({type,control});
+        requestInputFrame();
+    }
+    void endFocus() {
+        keys.clear();
+        if (keyboard) queueKey("key:blur");
+        keyboard = false;
+    }
+    void returnToClient() {
+        if (!overlay || !keyboard || GetForegroundWindow()!=overlay) return;
+        const HWND target=static_cast<HWND>(GetPropW(overlay,L"BetterPhoenix.LayerClient"));
+        if (target && IsWindowVisible(target) && !IsIconic(target)) SetForegroundWindow(target);
+    }
+    void processKeys() {
+        if (!JS_IsObject(panelLayout) || keys.empty()) return;
+        panel::Value fn(context, JS_GetPropertyStr(context,panelLayout,"event"));
+        auto pending=std::move(keys);
+        keys.clear();
+        for (const auto& key:pending) {
+            if (!keyboard && !key.control && strcmp(key.type,"key:blur")) continue;
+            panel::Value type(context,JS_NewString(context,key.type));
+            JSValue args[]{JS_NewInt32(context,0),JS_NewInt32(context,0),type.v,JS_NewUint32(context,key.control)};
+            userAction = !key.control && (!strcmp(key.type,"key:Enter") || !strcmp(key.type,"key: "));
+            panel::Value handled(context,JS_Call(context,fn.v,panelLayout,4,args));
+            userAction=false;
+            if (JS_IsException(handled.v)) {
+                panel::Value error(context,JS_GetException(context));
+                break;
+            }
+            if (JS_IsObject(handled.v) && !strcmp(key.type,"key:ContextMenu"))
+                popup.request(overlay,{static_cast<LONG>(handled.number(0)),static_cast<LONG>(handled.number(1))});
+            if (JS_ToBool(context,handled.v)) panelDirty=true;
+        }
+    }
+
     int hit(POINT p) const {
         for (int n = static_cast<int>(hitRegions.size()) - 1; n >= 0; --n)
             if (PtInRect(&hitRegions[n], p)) return n;
@@ -213,6 +254,45 @@ struct JsCompatRuntime::Impl {
         auto& self = *reinterpret_cast<Impl*>(data);
         POINT point{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
         switch (msg) {
+        case WM_GETOBJECT:
+            if (static_cast<LONG>(lp)==OBJID_CLIENT && self.controls && !self.controls->items.empty())
+                return panel::AccessiblePanel::result(wp,self.controls);
+            break;
+        case panel::accessAction:
+            if (self.controls && IsWindowVisible(w) && wp && (!lp || GetFocus()==w))
+                self.queueKey(lp ? "key:focus" : "key:Enter",static_cast<uint32_t>(wp));
+            return 0;
+        case WM_SETFOCUS:
+            self.keyboard = true;
+            self.queueKey("key:focus");
+            return 0;
+        case WM_KILLFOCUS:
+            if (GetPropW(reinterpret_cast<HWND>(wp),L"BetterPhoenix.PopupOwner")!=w) self.endFocus();
+            return 0;
+        case WM_GETDLGCODE:
+            return DLGC_WANTALLKEYS;
+        case WM_KEYDOWN:
+            if (!self.keyboard || self.popup.active()) return 0;
+            switch (wp) {
+            case VK_ESCAPE: self.returnToClient(); self.endFocus(); return 0;
+            case VK_TAB: self.queueKey(GetKeyState(VK_SHIFT)<0?"key:BackTab":"key:Tab"); break;
+            case VK_RETURN: case VK_SPACE:
+                if (!(lp & (1LL<<30))) self.queueKey(wp==VK_RETURN?"key:Enter":"key: ");
+                break;
+            case VK_LEFT: self.queueKey("key:ArrowLeft"); break;
+            case VK_RIGHT: self.queueKey("key:ArrowRight"); break;
+            case VK_UP: self.queueKey("key:ArrowUp"); break;
+            case VK_DOWN: self.queueKey("key:ArrowDown"); break;
+            case VK_HOME: self.queueKey("key:Home"); break;
+            case VK_END: self.queueKey("key:End"); break;
+            case VK_F10: if (GetKeyState(VK_SHIFT)<0) self.queueKey("key:ContextMenu"); break;
+            case VK_APPS: self.queueKey("key:ContextMenu"); break;
+            }
+            return 0;
+        case WM_CLOSE:
+            self.returnToClient();
+            self.endFocus();
+            return 0;
         case WM_NCHITTEST:
             ScreenToClient(w, &point);
             return self.hit(point) >= 0 ? HTCLIENT : HTTRANSPARENT;
@@ -341,11 +421,18 @@ struct JsCompatRuntime::Impl {
             clearLayer();
             return false;
         }
+        if (interactive) {
+            controls = std::make_shared<panel::Controls>();
+            controls->window=overlay;
+        }
         acceptsInput = interactive;
         return true;
     }
 
     void clearLayer() {
+        returnToClient();
+        endFocus();
+        controls.reset();
         if (context) popup.close(context,global);
         resetPointer();
         acceptsInput = false;
@@ -371,7 +458,7 @@ struct JsCompatRuntime::Impl {
 
     void hideLayer() {
         if (context) popup.close(context,global);
-        if (overlay && IsWindowVisible(overlay)) { resetPointer(); ShowWindow(overlay, SW_HIDE); }
+        if (overlay && IsWindowVisible(overlay)) { endFocus(); resetPointer(); ShowWindow(overlay, SW_HIDE); }
     }
 
     bool presentLayer(HWND client, POINT target, bool changed) {
@@ -395,7 +482,7 @@ struct JsCompatRuntime::Impl {
             if (GetPropW(sibling, L"BetterPhoenix.LayerClient") != client) break;
             sibling = GetWindow(sibling, GW_HWNDPREV);
         }
-        const bool reorder = sibling != overlay;
+        const bool reorder = sibling != overlay && !(keyboard && GetForegroundWindow()==overlay);
         if (!reorder && !moved && IsWindowVisible(overlay)) return true;
         if (!before || (GetWindowLongPtrW(before, GWL_EXSTYLE) & WS_EX_TOPMOST)) before = HWND_TOP;
         const UINT flags = SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSIZE |
@@ -459,6 +546,11 @@ struct JsCompatRuntime::Impl {
 JsCompatRuntime* JsCompatRuntime::fromContext(JSContext* ctx) {
     auto it = registry().byContext.find(ctx);
     return it == registry().byContext.end() ? nullptr : it->second;
+}
+
+HWND JsCompatRuntime::keyboardPanel() const {
+    auto* i=impl_;
+    return i && i->controls && !i->controls->items.empty() && IsWindowVisible(i->overlay) ? i->overlay : nullptr;
 }
 
 bool JsCompatRuntime::timedOut() const { return impl_->interrupted; }
@@ -1050,13 +1142,9 @@ static JSValue mediaRequest(JSContext* ctx, JSValueConst, int argc, JSValueConst
     });
     JS_FreeCString(ctx, key);
     if (match == std::end(commands)) return JS_FALSE;
-    const auto& displayed = state->snapshot;
-    if (match->second == Action::shuffle && value != (displayed.shuffle ? 0 : 1)) return JS_FALSE;
-    if (match->second == Action::repeat) {
-        const auto next = displayed.repeat == music::Repeat::off ? 1 : displayed.repeat == music::Repeat::list ? 2 : 0;
-        if (value != next) return JS_FALSE;
-    }
-    return JS_NewBool(ctx, state->media->request(displayed, match->second, static_cast<int64_t>(value)));
+    const auto argument = static_cast<int64_t>(value);
+    if (static_cast<double>(argument) != value) return JS_FALSE;
+    return JS_NewBool(ctx, state->media->request(state->snapshot, match->second, argument));
 }
 
 void JsCompatRuntime::connectMedia(std::shared_ptr<music::Player> player, bool control) {
@@ -1709,6 +1797,7 @@ void JsCompatRuntime::tick() {
         }
     }
     i->budget(50);
+    i->processKeys();
     i->processPointer();
     deliverMedia();
     // Drain microtasks (React 19 uses queueMicrotask for scheduling)
@@ -1850,6 +1939,8 @@ void JsCompatRuntime::tick() {
             i->budget(50);
             if (i->popup.tick(i->context, i->global, i->overlay, client, i->snapshot.cover.get(),
                               i->panelDirty, i->userAction)) i->panelDirty = true;
+            if (!i->popup.active() && i->keyboard && clientPid!=GetCurrentProcessId() && GetFocus()!=i->overlay)
+                i->endFocus();
         }
         const int available = needsAccount ? account.right - account.left : 320;
         if (i->availableWidth != available) {
@@ -1891,6 +1982,7 @@ void JsCompatRuntime::tick() {
                 }
                 changed = true;
             }
+            if (i->controls) i->controls->update(i->hitRegions);
             if (changed || next != i->lastSurfaceBuf) {
                 // The layered window expects premultiplied BGRA.
                 std::memcpy(i->pixels, next.data(), next.size());

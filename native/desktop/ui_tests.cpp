@@ -340,7 +340,8 @@ int wmain(int argc, wchar_t** argv) {
         require(text(control(app, 700)).find(L"Enabled Oneko") == 0, "Enable should start the packaged plugin");
         click(app, 811);
         require(text(control(app, 700)).find(L"Disabled Oneko") == 0, "Disable should stop the packaged plugin");
-        require(workers(app, portableExecutable).empty(), "A disabled plugin started a worker");
+        require(workers(app, portableExecutable).empty() && !IsWindowVisible(control(app,819)),
+                "A disabled plugin started a worker or offered panel focus");
         require(!IsWindowEnabled(control(app, 816)) && !IsWindowEnabled(control(app, 817)), "The bundled plugin cannot be removed");
         require(IsWindowVisible(control(app, 812)) && IsWindowVisible(control(app, 813)), "Add and search must be available");
         const auto filter = [&](const wchar_t* value) {

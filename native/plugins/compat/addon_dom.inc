@@ -95,7 +95,7 @@ R"DOM((function(document, window) {
         querySelector(selector) { return search(this, selector, true); },
         querySelectorAll(selector) { return search(this, selector, false); },
         addEventListener(type, fn) {
-            if (!["click","contextmenu","input","change"].includes(type) || typeof fn !== "function") return;
+            if (!["click","contextmenu","input","change","focus","blur","keydown"].includes(type) || typeof fn !== "function") return;
             const list = ((this.listeners ??= {})[type] ??= []);
             if (!list.includes(fn)) list.push(fn);
             document.interactive = true;
@@ -122,6 +122,7 @@ R"DOM((function(document, window) {
     document.querySelector = selector => search(root,selector,true);
     document.querySelectorAll = selector => search(root,selector,false);
     window.document = document;
+    document.activeElement = document.body;
     const styles = new Map();
     function scope(name) {
         return {

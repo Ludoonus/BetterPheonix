@@ -45,6 +45,7 @@ public:
     bool loadStorage(const std::filesystem::path& workspace, const std::wstring& id);
     // A failed module or start callback must not commit partially initialized settings.
     bool flushStorage(bool accept = false);
+    HWND keyboardPanel() const;
     bool hasSettings();
     std::string editSettings(const std::string& request);
     std::wstring takeNotice();

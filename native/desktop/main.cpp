@@ -86,6 +86,7 @@ constexpr int kPluginList = 810;
 constexpr int kPluginToggle = 811;
 constexpr int kPluginAdd = 812, kPluginSearch = 813, kPluginReload = 814, kPluginFolder = 815;
 constexpr int kPluginRemove = 816, kPluginUndo = 817;
+constexpr int kPluginFocus = 819;
 constexpr int kPluginSettings = 818, kOptionsBack = 830, kOptionsPrev = 831, kOptionsNext = 832;
 constexpr int kOptionAction = 840, kOptionText = 843, kOptionChoice = 846;
 constexpr int kCss = 820, kImportCss = 821, kClearCss = 822;
@@ -538,6 +539,7 @@ private:
         add(L"LISTBOX", L"Installed plugins", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL, kPluginList, WS_EX_CLIENTEDGE);
         button(L"Enable / Disable", kPluginToggle);
         button(L"Settings", kPluginSettings);
+        button(L"Focus controls", kPluginFocus);
         button(L"Back to plugins", kOptionsBack);
         button(L"Previous", kOptionsPrev);
         button(L"Next", kOptionsNext);
@@ -627,10 +629,21 @@ private:
         move(kPluginReload, left + 236, 490, 96, 38); show(kPluginReload, listing);
         move(kPluginRemove, left + 344, 490, 100, 38); show(kPluginRemove, listing);
         move(kPluginUndo, left + 456, 490, 144, 38); show(kPluginUndo, listing);
+        move(kPluginFocus, left + content - 154, 536, 154, 34);
         layoutOptions(left, content);
         refreshEnabled(); invalidate();
     }
+    void refreshPanelAction() {
+        const auto* plugin = page_==2 && optionsId_.empty() ? selectedPlugin() : nullptr;
+        const bool available = plugin && plugin->running && plugins_.keyboardPanel(plugin->id);
+        const HWND buttonWindow=control(kPluginFocus);
+        if (available != ((GetWindowLongPtrW(buttonWindow,GWL_STYLE)&WS_VISIBLE)!=0)) {
+            show(kPluginFocus,available);
+            invalidate();
+        }
+    }
     void refreshEnabled() {
+        refreshPanelAction();
         for (HWND child : controls_) {
             const int id = GetDlgCtrlID(child);
             const bool permanent = (id >= kNavFirst && id < kNavFirst + static_cast<int>(kPageNames.size())) || id == kOpenFiles || id == kMessage || id == kConnection;
@@ -1371,6 +1384,14 @@ private:
         case kAutomaticUpdates: changeAutomaticUpdates(); break;
         case kCheckUpdates: checkUpdates(); break;
         case kApplyUpdate: applyUpdate(); break;
+        case kPluginFocus:
+            if (const auto* plugin=selectedPlugin(); plugin && plugin->running) {
+                const auto panel=plugins_.keyboardPanel(plugin->id);
+                if (!panel || !SetForegroundWindow(panel))
+                    setMessage(L"Keep Discord and the plugin controls visible, then try again.",true);
+                else setMessage(L"Tab moves between controls. Enter activates. Escape returns to Discord.");
+            }
+            break;
         case kPluginSettings:
             if (const auto* plugin = selectedPlugin(); plugin && plugins_.hasSettings(plugin->id)) {
                 optionsId_ = plugin->id;
@@ -1527,7 +1548,7 @@ private:
         } else if (page_ == 2) {
             const bool empty = SendMessageW(control(kPluginList), LB_GETCOUNT, 0, 0) == 0;
             label(dc, empty ? L"No matches. Clear the search or add a plugin."
-                            : L"Drop a Vencord folder or BetterDiscord .plugin.js file here.", left, 542, content, 24);
+                            : L"Drop a Vencord folder or BetterDiscord .plugin.js file here.", left, 542, content - 164, 24);
             label(dc, L"Keep BetterPhoenix open while using plugins. Native DLLs have full app access.", left, 570, content, 24);
         } else if (page_ == 3) {
             roundedRect(dc, rect(left, 118, content, 178), kCard, kBorder, scale(14));
@@ -1671,6 +1692,7 @@ private:
             if (wparam == kStatusTimer) {
                 updateNativeStatus(); maybeCheckUpdates();
                 auto warning = plugins_.stopTimedOut();
+                if (page_==2) refreshPanelAction();
                 if (!warning.empty()) { if (!optionsId_.empty() && !plugins_.hasSettings(optionsId_)) { closeOptions(); layout(); } if (page_ == 2) refreshPlugins(); setMessage(std::move(warning), true); }
                 else if (auto notice = plugins_.takeNotice(); !notice.empty() && !busy_ && !messageError_)
                     setMessage(std::move(notice));

@@ -53,6 +53,7 @@ public:
     void startEnabled();
     std::wstring stopTimedOut();
     std::wstring takeNotice();
+    HWND keyboardPanel(const std::wstring& id);
     bool hasSettings(const std::wstring& id);
     std::string editSettings(const std::wstring& id, const std::string& request);
     bool requestSettings(const std::wstring& id, const std::string& request);

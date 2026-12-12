@@ -44,7 +44,20 @@ void offline() {
     State s;
     s.capabilities = 1u << static_cast<unsigned>(Action::play);
     check(s.supports(s.transport()) && !s.supports(Action::next), "Capabilities");
+    s.capabilities |= (1u << static_cast<unsigned>(Action::repeat)) | (1u << static_cast<unsigned>(Action::shuffle));
+    for (const auto mode : {Repeat::off, Repeat::track, Repeat::list}) {
+        s.repeat = mode;
+        for (const bool shuffle : {false,true}) {
+            s.shuffle = shuffle;
+            for (int value = -1; value <= 3; ++value) {
+                check(s.accepts(Action::shuffle,value) == (value == 0 || value == 1), "Explicit shuffle target");
+                check(s.accepts(Action::repeat,value) == (value >= 0 && value <= 2), "Explicit repeat target");
+            }
+        }
+    }
     s.pending = true;
+    check(!s.accepts(Action::repeat,0) && !s.accepts(Action::shuffle,1), "Pending media request");
+    std::puts("PASS explicit repeat and shuffle targets independent of current state");
     check(!s.supports(Action::play), "Command overlap");
     s.duration = 60000; s.position = 59000; s.sampledMs = GetTickCount64() - 2000;
     check(s.elapsed() == 59000, "Paused clock");

@@ -37,6 +37,14 @@ The worker queues a frame on interaction. Continuous drags share a bounded queue
 
 The native tests change a CSS variable and verify both the hover fill and the visible handle in the rendered image. The menu test exercises volume changes and cancellation. These tests use a local request collector. The independent [BetterDiscord test](../native/plugins/compat/bd_package_tests.cpp) checks step rounding, clamping, queued input, replacement and cancellation.
 
+### Plugin input and playback
+
+[SpotifyControls](../plugins/spotify-controls-js/upstream/PlayerComponent.tsx) builds the buttons, picks the next repeat and shuffle settings, and decides when Previous should restart a track. Its [store](../plugins/spotify-controls-js/upstream/SpotifyStore.ts) makes the requests. The shared adapter translates supported requests to Windows media operations. It validates permissions, the session revision, capabilities and argument ranges. Any valid repeat or shuffle target is accepted for an available, idle control, including its current value. Actual playback depends on the selected player accepting the request.
+
+The [shared panel](../native/plugins/compat/panel_layout.inc) dispatches keydown to the focused element before applying button, range and Tab defaults. Plugins can cancel those defaults with `preventDefault()`. The adapter exposes `document.activeElement`, focus and blur handlers, and the `:focus`, `:focus-visible` and `:focus-within` selectors. The [Windows accessibility provider](../native/plugins/compat/panel_access.hpp) exposes names, roles, values and bounds from the same layout used for mouse input. Queued actions identify a specific node and expire if that node disappears.
+
+[Focus controls](LOCAL_PLUGINS.md#keyboard-controls) requests [Windows foreground activation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow) for the selected worker’s visible panel. Windows can decline the request. Standard text editing, full browser event propagation and full ARIA support remain open.
+
 ### Plugin-owned context menus
 
 The [Vencord components](../native/plugins/compat/vencord/menu.jsx) mount the plugin’s own React menu in a separate root. An independent [BetterDiscord ContextMenu](https://docs.betterdiscord.app/api/contextmenu) subset accepts declarative items and groups. Both use the same [native popup window](../native/plugins/compat/popup.hpp), CSS layout and input queue. The worker runs callbacks on its normal tick. No browser or extra process is created per menu.
@@ -144,7 +152,7 @@ Other API notes that cost time:
 
 ## Native layers
 
-Sprites and unstyled text remain passive Windows layers. For documents with stylesheets, the shared renderer handles a subset of CSS variables, selectors, flex rows and columns, spacing, positioning, text and colors. It supports local media cover art, range controls and filled SVG paths using M, L, H, V, C, S and Z commands. Only hit-tested controls receive pointer events. CSS transitions, arbitrary image URLs, full browser layout, panel keyboard navigation and drag gestures outside range inputs remain incomplete. No browser engine ships with the app.
+Sprites and unstyled text remain passive Windows layers. For documents with stylesheets, the shared renderer handles a subset of CSS variables, selectors, flex rows and columns, spacing, positioning, text and colors. It supports local media cover art, range controls and filled SVG paths using M, L, H, V, C, S and Z commands. Only hit-tested controls receive pointer events. CSS transitions, arbitrary image URLs, full browser layout, keyboard text input and drag gestures outside range inputs remain incomplete. No browser engine ships with the app.
 
 Text layout is limited to 2,048 nodes, 48 levels and 2,048 pixels of height. Oversized panels are hidden when they cannot fit the window. Multiple text panels share a fixed origin and can overlap. The [live checks](IMPLEMENTATION_STATUS.md) cover Oneko and the [Local clock](LOCAL_PLUGINS.md) fixture.
 

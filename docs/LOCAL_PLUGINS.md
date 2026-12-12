@@ -29,6 +29,12 @@ You can also open the manager with a local folder from PowerShell. The path must
 .\betterphoenix.exe --install-plugin "D:\Plugins\spotifyControls"
 ```
 
+### Keyboard controls
+
+In **Plugins**, select a running plugin. When its interactive panel is visible over Discord, choose **Focus controls**. Use **Tab** and **Shift+Tab** to move, **Enter** or **Space** to activate a button, and **Escape** to return to Discord. Use the arrow keys, **Home** and **End** on sliders. The **Menu** key or **Shift+F10** opens a control’s menu if the plugin provides one.
+
+Plugins can handle keys themselves. If you cannot see a control, check the plugin’s visibility settings. For example, turn off **Hover Controls** to keep the player buttons visible.
+
 ### Context menus
 
 Right-click an interactive element that the plugin owns. Use the arrow keys and Enter to select an action, or press Escape to dismiss the popup. Volume controls accept clicks, drags and arrow keys. Closing the plugin or hiding the client retires the popup.

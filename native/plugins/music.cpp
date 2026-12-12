@@ -54,7 +54,7 @@ std::shared_ptr<const Cover> artwork(const winrt::Windows::Storage::Streams::IRa
     return cover;
 }
 
-struct Command { Action action; int64_t position; uint64_t revision; };
+struct Command { Action action; int64_t value; uint64_t revision; };
 struct Queue {
     std::mutex lock;
     std::condition_variable wake;
@@ -124,22 +124,23 @@ void playback(const Session& player, State& s) {
 }
 
 bool send(const Session& session, const Command& command, const State& now) {
-    if (!now.supports(command.action)) return false;
+    if (!now.accepts(command.action, command.value)) return false;
     switch (command.action) {
     case Action::volume: return false; // Handled by the app mixer.
     case Action::play: return result(session.TryPlayAsync());
     case Action::pause: return result(session.TryPauseAsync());
     case Action::previous: return result(session.TrySkipPreviousAsync());
     case Action::next: return result(session.TrySkipNextAsync());
-    case Action::shuffle: return result(session.TryChangeShuffleActiveAsync(!now.shuffle));
-    case Action::repeat:
-        return result(session.TryChangeAutoRepeatModeAsync(now.repeat == Repeat::off ? Mode::List :
-                      now.repeat == Repeat::list ? Mode::Track : Mode::None));
+    case Action::shuffle: return result(session.TryChangeShuffleActiveAsync(command.value == 1));
+    case Action::repeat: {
+        // Wire order is off, context, track. The caller chooses the target.
+        constexpr Mode modes[]{Mode::None, Mode::List, Mode::Track};
+        return result(session.TryChangeAutoRepeatModeAsync(modes[command.value]));
+    }
     case Action::seek: {
-        if (command.position < 0 || command.position > now.duration) return false;
         const auto t = session.GetTimelineProperties();
         if (!t) return false;
-        const auto ticks = command.position * 10000;
+        const auto ticks = command.value * 10000;
         if (ticks < t.MinSeekTime().count() || (t.MaxSeekTime().count() > 0 && ticks > t.MaxSeekTime().count())) return false;
         return result(session.TryChangePlaybackPositionAsync(ticks));
     }
@@ -266,7 +267,7 @@ struct Player::Impl {
                         bool declined = false;
                         if (mixerAction) {
                             declined = rebound || superseded(selected) || command->revision != displayed.revision ||
-                                !mixer.set(mixerId, static_cast<int>(command->position));
+                                !mixer.set(mixerId, static_cast<int>(command->value));
                             mixer = Mixer::find();
                         }
                         mixerId = mixer.instance;
@@ -345,13 +346,11 @@ State Player::state() const {
     return q.shown;
 }
 
-bool Player::request(const State& displayed, Action action, int64_t seekMs) {
+bool Player::request(const State& displayed, Action action, int64_t value) {
     auto& q = *impl_->queue;
     std::lock_guard guard(q.lock);
-    if (action == Action::volume && (seekMs < 0 || seekMs > 100)) return false;
-    if (displayed.revision != q.shown.revision || !q.shown.supports(action) ||
-        (action == Action::seek && (seekMs < 0 || seekMs > q.shown.duration))) return false;
-    q.command = Command{action, seekMs, displayed.revision};
+    if (displayed.revision != q.shown.revision || !q.shown.accepts(action, value)) return false;
+    q.command = Command{action, value, displayed.revision};
     q.shown.pending = true;
     q.wake.notify_one();
     return true;

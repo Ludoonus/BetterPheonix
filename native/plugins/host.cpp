@@ -338,6 +338,13 @@ std::vector<PluginInfo> PluginHost::scan() {
     return {impl_->plugins.begin(), impl_->plugins.end()};
 }
 
+HWND PluginHost::keyboardPanel(const std::wstring& id) {
+    const auto it = impl_->workers.find(id);
+    if (it != impl_->workers.end()) return it->second->keyboardPanel();
+    const auto* p = impl_->byId(id);
+    return p && p->jsRuntime ? static_cast<compat::JsCompatRuntime*>(p->jsRuntime)->keyboardPanel() : nullptr;
+}
+
 bool PluginHost::hasSettings(const std::wstring& id) {
     const auto it = impl_->workers.find(id);
     if (it != impl_->workers.end()) return it->second->hasSettings();

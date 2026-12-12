@@ -38,6 +38,16 @@ struct State {
     bool supports(Action action) const {
         return !pending && (capabilities & (1u << static_cast<unsigned>(action)));
     }
+    bool accepts(Action action, int64_t value) const {
+        if (!supports(action)) return false;
+        switch (action) {
+        case Action::seek: return value >= 0 && value <= duration;
+        case Action::volume: return value >= 0 && value <= 100;
+        case Action::shuffle: return value == 0 || value == 1;
+        case Action::repeat: return value >= 0 && value <= 2;
+        default: return value == 0;
+        }
+    }
     Action transport() const { return playing ? Action::pause : Action::play; }
 };
 
@@ -55,7 +65,7 @@ public:
     Player& operator=(const Player&) = delete;
     void select(std::wstring source);
     State state() const;
-    bool request(const State& displayed, Action action, int64_t seekMs = 0);
+    bool request(const State& displayed, Action action, int64_t value = 0);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

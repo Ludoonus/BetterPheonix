@@ -177,7 +177,21 @@ inline void draw(Gdiplus::Graphics& g, const Value& op, const music::Cover* cove
 }
 
 // Node identity survives a relayout. A replacement control cannot inherit a drag.
-struct HitArea : RECT { uint32_t rangeId; };
+struct HitArea : RECT {
+    uint32_t rangeId, control;
+    std::wstring label, value;
+    std::string role;
+    bool focused;
+};
+
+inline std::wstring controlText(const Value& field) {
+    const auto text=field.text();
+    if (text.empty()) return {};
+    const int length=MultiByteToWideChar(CP_UTF8,0,text.data(),static_cast<int>(text.size()),nullptr,0);
+    std::wstring out(length,L'\0');
+    if (length) MultiByteToWideChar(CP_UTF8,0,text.data(),static_cast<int>(text.size()),out.data(),length);
+    return out;
+}
 
 inline bool paint(JSContext* ctx, JSValue renderer, int available, const music::Cover* cover,
                   std::vector<uint8_t>& out, int& width, int& height, std::vector<HitArea>& regions, bool popup = false) {
@@ -212,7 +226,8 @@ inline bool paint(JSContext* ctx, JSValue renderer, int available, const music::
         RECT rect{static_cast<LONG>(std::floor(region.number(0))), static_cast<LONG>(std::floor(region.number(1))),
                   static_cast<LONG>(std::ceil(region.number(2))), static_cast<LONG>(std::ceil(region.number(3)))};
         const RECT viewport{0, 0, width, height};
-        if (IntersectRect(&rect, &rect, &viewport)) regions.push_back({rect,region.at(4).u32()});
+        if (IntersectRect(&rect, &rect, &viewport)) regions.push_back({rect,region.at(4).u32(),region.at(5).u32(),
+            controlText(region.at(6)),controlText(region.at(8)),region.at(7).text(),region.at(9).u32()!=0});
     }
     if (!regions.empty()) {
         g.Flush(Gdiplus::FlushIntentionSync);
@@ -220,7 +235,7 @@ inline bool paint(JSContext* ctx, JSValue renderer, int available, const music::
         // regions coverage, including the gaps between an icon's strokes.
         auto alpha = out.data() + 3;
         size_t remaining = static_cast<size_t>(width) * height * 8;
-        for (auto r : regions) {
+        for (const auto& r : regions) {
             const size_t area = static_cast<size_t>(r.right - r.left) * (r.bottom - r.top);
             if (area > remaining) return false;
             remaining -= area;
