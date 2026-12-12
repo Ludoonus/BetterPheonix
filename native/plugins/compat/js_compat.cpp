@@ -962,9 +962,9 @@ bool JsCompatRuntime::start() {
     std::string text(static_cast<size_t>(length), 0);
     source.seekg(0);
     if (!source.read(text.data(), length)) { error_ = L"Could not read plugin source."; stop(); return false; }
-    
+
     // VencordHost stub — the bundle's webpack shim calls globalThis.VencordHost.findByProps
-        JSValue vencordHost = JS_NewObject(i->context);
+    JSValue vencordHost = JS_NewObject(i->context);
     JS_SetPropertyStr(i->context, vencordHost, "findByProps",
         JS_NewCFunction(i->context, bpFindPropsStub, "findByProps", 2));
     JS_SetPropertyStr(i->context, vencordHost, "findByPropsLazy",
